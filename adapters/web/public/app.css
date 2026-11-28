@@ -13,6 +13,7 @@
   --mono: 'JetBrains Mono', ui-monospace, monospace;
   /* the terminals: JetBrains Mono ExtraLight (as in a terminal set to it), bold for bold */
   --term-font-weight: 200; --term-font-weight-bold: 700; --term-font-size: 13;
+  --term-mirror-scale: 1; /* herdr's panes, mirrored: their font, times the terminals' (they scroll when bigger) */
   /* content in monospace (live views, logs, raw output, files, diffs, the cards' glance,
      code blocks) is light as in the terminals; ids, keys and labels keep the regular weight */
   --content-weight: var(--term-font-weight);
@@ -480,4 +481,4 @@ dialog.dlg .field:focus { outline: none; border-color: var(--accent); }
 #term-list .who .hd { color: var(--overlay1); font-size: 10.5px; }
 /* a mirrored herdr pane: at herdr's size; wider than the panel: it scrolls sideways */
 .term.mirror { overflow: auto; }
-.term.mirror .xterm { width: max-content; }
+.term.mirror .xterm { width: max-content; margin-bottom: 14px; } /* room for an overlaid scrollbar: the last line stays visible */

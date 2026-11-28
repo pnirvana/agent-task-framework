@@ -210,9 +210,13 @@ const stripAnsi = (s) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*(\x0
 export function frameOf(text, rows) {
   const lines = text.replace(/\r/g, '').split('\n');
   if (lines.at(-1) === '') lines.pop();
+  // more lines than rows (herdr's read can have one more): the last ones, where the prompt is
+  const shown = rows && lines.length > rows ? lines.slice(-rows) : lines;
   let out = '\x1b[?25l';
-  for (let i = 0; i < Math.min(lines.length, rows || lines.length); i++) out += `\x1b[${i + 1};1H\x1b[0m${lines[i]}\x1b[0m\x1b[K`;
-  out += `\x1b[${Math.min(lines.length, rows || lines.length) + 1};1H\x1b[0m\x1b[J`;
+  for (let i = 0; i < shown.length; i++) out += `\x1b[${i + 1};1H\x1b[0m${shown[i]}\x1b[0m\x1b[K`;
+  // clear what is below (a full screen has nothing below: moving past the last row would
+  // land on it, and clear it)
+  if (!rows || shown.length < rows) out += `\x1b[${shown.length + 1};1H\x1b[0m\x1b[J`;
   return out;
 }
 

@@ -53,16 +53,21 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
 
   /**
    * A herdr pane (adapters/web/herdr.mjs): whole screens at herdr's size, drawn in place.
-   * The browser does not size it (herdr does): the font shrinks when the pane is wider than
-   * the panel (down to 10px: a wider pane scrolls sideways).
+   * The browser does not size it (herdr does). Its font is the terminals' font size times
+   * --term-mirror-scale (app.css); a pane bigger than the panel scrolls, and stays at its
+   * bottom (where agents prompt) unless you scrolled away.
    */
   function mirrored(id, t, m) {
     const first = m.ev === 'replay' || !t.mirror;
     t.mirror = { cols: m.cols, rows: m.rows };
-    t.el.classList.add('mirror');
-    if (first) t.term.reset();
+    if (first) {
+      t.el.classList.add('mirror');
+      t.term.reset();
+      t.stick = true;
+      t.el.onscroll = () => (t.stick = t.el.scrollTop + t.el.clientHeight >= t.el.scrollHeight - 4);
+    }
     if (t.term.cols !== m.cols || t.term.rows !== m.rows) t.term.resize(m.cols, m.rows), fit(id, true);
-    t.term.write(m.data);
+    t.term.write(m.data, () => t.stick && (t.el.scrollTop = t.el.scrollHeight));
     t.attached = true;
   }
 
@@ -129,14 +134,11 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
     const t = open.get(id);
     if (!t || !t.attached || !t.el.isConnected || !t.el.offsetWidth || !t.el.offsetHeight) return;
     if (t.mirror) {
-      // herdr's size; the largest font (up to the usual) that fits the panel, but readable
-      // (10px at least): a wider pane scrolls sideways
-      const base = fontOpts().fontSize;
-      const cell = t.term._core?._renderService?.dimensions?.css?.cell;
-      const per = cell?.width ? cell.width / t.term.options.fontSize : 0.6;
-      const perH = cell?.height ? cell.height / t.term.options.fontSize : 1.2;
-      const size = Math.max(10, Math.min(base, Math.floor(t.el.clientWidth / (t.mirror.cols * per)), Math.floor(t.el.clientHeight / (t.mirror.rows * perH))));
+      // herdr's size, the terminals' font times --term-mirror-scale; the panel scrolls
+      const scale = Number(css('--term-mirror-scale', '1')) || 1;
+      const size = Math.max(6, Math.round(fontOpts().fontSize * scale));
       if (size !== t.term.options.fontSize) t.term.options.fontSize = size;
+      if (t.stick) t.el.scrollTop = t.el.scrollHeight;
       return;
     }
     t.fit.fit();

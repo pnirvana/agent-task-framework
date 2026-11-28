@@ -73,5 +73,6 @@ model is the human's (plan, else config). herdr: `[<kind>.models]` in its plugin
    visible screen, ANSI) for the panes on screen, every 120 ms while they change or are
    typed into, 800 ms while quiet (about 20 ms a read), and draws each screen in place.
    Keystrokes go back with `pane.send_input`: text as text, keys by name; Home, End,
-   Delete, Page Up/Down have no herdr name and are dropped. The pane keeps herdr's size:
-   the font shrinks to fit, down to 10 px, then it scrolls sideways.
+   Delete, Page Up/Down have no herdr name and are dropped. The pane keeps herdr's size,
+   at the terminals' font size times `--term-mirror-scale` (app.css, default 1); a bigger
+   pane scrolls and stays at its bottom unless scrolled away.
