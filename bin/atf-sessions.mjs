@@ -21,7 +21,7 @@ const HELP = `atf-sessions — run ATF agents in ATF's session daemon (no herdr,
   atf-sessions shell [--name N] a shell session in the current directory
   atf-sessions spawn <task> [--name NAME] [--kind pi] [--agent DEF] [--model M] [--thinking L] [--early] [--fresh|--resume] [--dry-run]
       (the coordinator's tool, as \`atf spawn\`) start an agent for a task or work package
-  atf-sessions coordinate [--plan ID] [--fresh] [--kind pi] [--dry-run]
+  atf-sessions coordinate [--plan ID] [--fresh] [--kind pi] [--model M] [--thinking L] [--dry-run]
       start the plan's coordinator (resumes its session; --fresh: a new one, after a handoff)
   atf-sessions supervise [--interval S]   close finished agents, nudge an idle coordinator,
                                           file sessions on tasks (the web UI runs this itself)
@@ -185,7 +185,7 @@ function coordinateCmd() {
   const root = resolveRoot();
   const planId = flags.plan || pos[1] || planOf(root);
   try {
-    const r = launchCoordinator({ backend: sessionsBackend(), root, planId, fresh: !!flags.fresh, kind: flags.kind, dryRun: !!flags['dry-run'], say, handoffMs: flags.timeout ? Number(flags.timeout) * 1000 : undefined });
+    const r = launchCoordinator({ backend: sessionsBackend(), root, planId, fresh: !!flags.fresh, kind: flags.kind, model: str(flags.model), thinking: str(flags.thinking), dryRun: !!flags['dry-run'], say, handoffMs: flags.timeout ? Number(flags.timeout) * 1000 : undefined });
     if (flags['dry-run']) return say(`coordinator ${r.name}: ${r.mode === 'running' ? `running (session ${r.pane})` : `would start ${r.mode}`}${r.session ? ` (session ${r.session})` : ''}`);
     if (r.mode === 'running') return say(`coordinator ${r.name} is running (session ${r.pane}); --fresh replaces it`);
     say(`coordinator ${r.hname} (${r.mode}) in session ${r.pane}: atf-sessions attach ${r.hname}`);

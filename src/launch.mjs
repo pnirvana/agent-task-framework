@@ -243,7 +243,7 @@ function runArgs(backend, s, kind, kindCfg, role, agent, cwd, over = {}) {
     }
     if (def?.model && !taskModel) set.model = null; // the definition's own model decides
   }
-  return [...harnessArgs(kindCfg, kind, set), ...defArgs];
+  return { args: [...harnessArgs(kindCfg, kind, set), ...defArgs], model: set.model, thinking: set.thinking };
 }
 
 /** Fill a kind's placeholders. */
@@ -329,14 +329,14 @@ export function launchAgent({ backend, root, planId, taskId, name, kind, agent, 
       note(`${leaf.id}: ${e.message}; the plan's or the config's setting is used`);
     }
   }
-  const setArgs = runArgs(backend, s, kind, kindCfg, 'agent', agent, path.dirname(root), over);
+  const run = runArgs(backend, s, kind, kindCfg, 'agent', agent, path.dirname(root), over);
 
   const env = agentEnv(backend, root, { ATF_PLAN: planId, ATF_ACTOR: name, ATF_ROLE: 'subagent', ATF_LIFECYCLE: lifecycle(backend), ...kindEnv(kindCfg) });
   const newSession = crypto.randomUUID();
   const kindArgs = [...withoutSkill(mode === 'resume' ? kindCfg.resume : kindCfg.start || []), ...(kindCfg.agent || [])];
   const known = mode === 'resume' ? session : kindArgs.includes('{newsession}') ? newSession : null;
-  const args = [...fill(kindArgs, { skill: SKILL_DIR, session, newsession: newSession, live: LIVE_EXT }), ...setArgs, ...extraArgs];
-  const opened = backend.open({ role: 'subagent', name, label: name, kind, kindCfg, args, env, cwd: path.dirname(root), root, task: target.id, place });
+  const args = [...fill(kindArgs, { skill: SKILL_DIR, session, newsession: newSession, live: LIVE_EXT }), ...run.args, ...extraArgs];
+  const opened = backend.open({ role: 'subagent', name, label: name, kind, kindCfg, model: run.model, thinking: run.thinking, args, env, cwd: path.dirname(root), root, task: target.id, place });
   // register before anything writes to the plan: hooks fired by the assignment below
   // must already know this agent was just launched (no duplicate kickoff nudge)
   updateRegistry(backend, (reg) => {
@@ -374,7 +374,7 @@ function runningCoordinator(backend, root, s, name) {
  * backend's (herdr: workspace, inPlaceOf, reusePane). Returns {name, hname, pane, mode,
  * created, leftover}; mode 'running' if one runs already (nothing started).
  */
-export function launchCoordinator({ backend, root, planId, fresh = false, kind, agent, handoffMs = 180_000, say = () => {}, dryRun = false, place = {}, prompt = null }) {
+export function launchCoordinator({ backend, root, planId, fresh = false, kind, agent, model, thinking, handoffMs = 180_000, say = () => {}, dryRun = false, place = {}, prompt = null }) {
   const s = loadPlan(root, planId);
   const name = s.coordinator || resolveActor().id;
   const prev = readRegistry(backend)[regKey(root, name)];
@@ -388,7 +388,8 @@ export function launchCoordinator({ backend, root, planId, fresh = false, kind, 
   running = where.running;
   // (a session of another harness is not resumed: fresh, from the checkpoint)
   const mode = !fresh && s.session?.ref && kindCfg.resume && (!s.session.kind || s.session.kind === kind) ? 'resume' : 'fresh';
-  const setArgs = runArgs(backend, s, kind, kindCfg, 'coordinator', agent, path.dirname(root));
+  // model / thinking: this start's own (the cockpit's), else the plan's, the config's
+  const run = runArgs(backend, s, kind, kindCfg, 'coordinator', agent, path.dirname(root), { model, thinking });
   if (dryRun) return { name, pane: running?.handle ?? null, mode: running && !fresh ? 'running' : mode, session: mode === 'resume' ? s.session.ref : null, leftover: where.leftover ?? null };
   if (running) {
     if (!fresh) return { name, pane: running.handle, mode: 'running' };
@@ -415,8 +416,8 @@ export function launchCoordinator({ backend, root, planId, fresh = false, kind, 
   const hname = backend.nameTaken(name) ? `${name}-${s.id.slice(-4)}` : name;
   const newSession = crypto.randomUUID();
   const kindArgs = [...withoutSkill(mode === 'resume' ? kindCfg.resume : kindCfg.start || []), ...(kindCfg.coordinator || [])];
-  const args = [...fill(kindArgs, { skill: SKILL_DIR, session: mode === 'resume' ? s.session.ref : '', newsession: newSession, wake: WAKE_EXT }), ...setArgs];
-  const opened = backend.open({ role: 'coordinator', name: hname, actor: name, label: `plan: ${s.title}`, kind, kindCfg, args, env, cwd: path.dirname(root), root, place: where });
+  const args = [...fill(kindArgs, { skill: SKILL_DIR, session: mode === 'resume' ? s.session.ref : '', newsession: newSession, wake: WAKE_EXT }), ...run.args];
+  const opened = backend.open({ role: 'coordinator', name: hname, actor: name, label: `plan: ${s.title}`, kind, kindCfg, model: run.model, thinking: run.thinking, args, env, cwd: path.dirname(root), root, place: where });
   updateRegistry(backend, (reg) => {
     reg[regKey(root, name)] = { name: hname, actor: name, role: 'coordinator', kind, agent: agent || null, root, plan: planId, pane: opened.handle, workspace: opened.workspace ?? null, socket: backend.socket(), launchedAt: Date.now() };
   });
@@ -438,10 +439,11 @@ export function launchNewCoordinator({ backend, root, place = {}, kind, agent, p
   const kindCfg = agentKinds(backend)[kind] || { start: [] };
   const newSession = crypto.randomUUID();
   const kindArgs = withoutSkill([...(kindCfg.start || []), ...(kindCfg.coordinator || [])]);
-  const args = [...fill(kindArgs, { skill: SKILL_DIR, newsession: newSession, wake: WAKE_EXT }), ...runArgs(backend, null, kind, kindCfg, 'coordinator', agent, path.dirname(root))];
+  const run = runArgs(backend, null, kind, kindCfg, 'coordinator', agent, path.dirname(root));
+  const args = [...fill(kindArgs, { skill: SKILL_DIR, newsession: newSession, wake: WAKE_EXT }), ...run.args];
   const hname = backend.nameTaken(name) ? `${name}-${crypto.randomUUID().slice(0, 4)}` : name;
   const env = newCoordinatorEnv(backend, root, kind);
-  const opened = backend.open({ role: 'new', name: hname, actor: name, label: 'new plan', kind, kindCfg, args, env, cwd: path.dirname(root), root, place });
+  const opened = backend.open({ role: 'new', name: hname, actor: name, label: 'new plan', kind, kindCfg, model: run.model, thinking: run.thinking, args, env, cwd: path.dirname(root), root, place });
   updateRegistry(backend, (reg) => {
     reg[regKey(root, name)] = { name: hname, actor: name, role: 'coordinator', kind, agent: agent || null, root, plan: null, pane: opened.handle, workspace: opened.workspace ?? null, socket: backend.socket(), launchedAt: Date.now(), session: kindArgs.includes('{newsession}') ? newSession : null };
   });

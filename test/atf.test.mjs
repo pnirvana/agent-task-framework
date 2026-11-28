@@ -2597,6 +2597,10 @@ test('harness settings: the plan’s harness and its model / thinking, else the 
     let o = opened.at(-1);
     assert.equal(o.kind, 'copilot');
     assert.ok(o.args.join(' ').includes('--model claude-sonnet-5.5 --reasoning-effort high'), o.args.join(' '));
+    assert.equal(o.model, 'claude-sonnet-5.5', 'the session knows what runs in it');
+    // this start's own choice (the cockpit's dialog) wins over the plan's
+    launchCoordinator({ backend, root, planId, model: 'auto', thinking: 'low' });
+    assert.ok(opened.at(-1).args.join(' ').includes('--model auto --reasoning-effort low'), opened.at(-1).args.join(' '));
     launchAgent({ backend, root, planId, taskId: 'T1', name: 'be' });
     o = opened.at(-1);
     assert.equal(o.kind, 'copilot');
@@ -2994,6 +2998,24 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     assert.equal((await (await post('/api/shell/close', { id: sh.id })).json()).ok, true);
     sov = await get('/api/overview');
     assert.ok(!sov.shells.some((x) => x.id === sh.id), 'ended and gone');
+
+    // what runs the coordinator: the dialog's choices; a choice kept on the plan
+    const hq = `/api/harness?root=${encodeURIComponent(plan.root)}&plan=${plan.id}`;
+    let hv = await get(hq);
+    assert.equal(hv.plan, null);
+    const cop = hv.kinds.find((k) => k.kind === 'copilot');
+    assert.ok(cop.levels.includes('high') && cop.model);
+    assert.deepEqual(hv.kinds.find((k) => k.kind === 'opencode').levels, [], 'opencode takes no thinking level');
+    assert.equal((await post('/api/coordinator', { root: plan.root, plan: plan.id, kind: 'copilot', thinking: 'off' })).status, 400, 'a level copilot does not take');
+    assert.equal((await post('/api/coordinator', { root: plan.root, plan: plan.id, kind: 'nope' })).status, 400);
+    assert.equal((await post('/api/coordinator', { root: plan.root, plan: plan.id, kind: 'pi', model: 'x; rm -rf /' })).status, 400);
+    const { saveCoordinatorHarness } = await import('../src/actions.mjs');
+    run(['plan', 'update', '--harness', 'copilot', '--agent-model', 'gpt-5-mini']);
+    saveCoordinatorHarness(plan.root, plan.id, { kind: 'copilot', model: 'auto', thinking: null });
+    hv = await get(hq);
+    assert.deepEqual(hv.plan, { kind: 'copilot', coordinator: { model: 'auto' }, agent: { model: 'gpt-5-mini' } }, 'the agents’ settings stay');
+    saveCoordinatorHarness(plan.root, plan.id, { kind: 'pi', model: null, thinking: 'high' });
+    assert.deepEqual((await get(hq)).plan, { kind: 'pi', coordinator: { thinking: 'high' }, agent: {} }, 'another harness: its ids go');
   } finally {
     await w.close();
     try {

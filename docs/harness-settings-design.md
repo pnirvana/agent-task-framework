@@ -59,5 +59,9 @@ model is the human's (plan, else config). herdr: `[<kind>.models]` in its plugin
 
 ## Then
 
-4. The cockpit: model and thinking when starting a coordinator; the task's model shown.
+4. The cockpit (built): Start / Replace coordinator asks for the harness, model and thinking
+   level, prefilled with the plan's (the config's shows as the default); "Keep for this
+   plan" saves them on the plan (`POST /api/coordinator` `save`), otherwise they apply to
+   that start only. Sessions record the model and level they run with; a task's page shows
+   its agent's, else the coordinator's choice for it.
 5. herdr: the cockpit reads herdr's state; herdr in a browser terminal.

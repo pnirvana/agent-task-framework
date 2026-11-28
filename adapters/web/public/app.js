@@ -316,11 +316,69 @@ async function act(action, p, task, message, status) {
     S.busy = false;
   }
 }
+/**
+ * Start / replace the plan's coordinator: a dialog for what runs it (the harness, its model
+ * and thinking level), prefilled with the plan's choice; the config's shows as the default.
+ * "Keep for this plan" saves the choice on the plan (its agents' settings stay).
+ */
+function coordinatorDialog(p, fresh) {
+  return new Promise(async (resolve) => {
+    let hv;
+    try {
+      hv = await api(`harness?${q({ root: p.root, plan: p.id })}`);
+    } catch (e) {
+      toast(e.message, true);
+      return resolve(null);
+    }
+    const d = $('#coord-dlg');
+    const kindOf = (k) => hv.kinds.find((x) => x.kind === k) || { kind: k, model: true, levels: [], config: { coordinator: {} }, models: [] };
+    const start = hv.plan?.kind || hv.running || hv.default;
+    const sel = h('select', { class: 'btn' }, hv.kinds.map((k) => h('option', { value: k.kind, selected: k.kind === start ? true : null }, k.kind + (k.kind === hv.default ? '  (default)' : ''))));
+    const model = h('input', { class: 'field mono', list: 'coord-models', spellcheck: 'false', autocomplete: 'off' });
+    const models = h('datalist', { id: 'coord-models' });
+    const think = h('select', { class: 'btn' });
+    const keep = h('input', { type: 'checkbox' });
+    const note = h('p', { class: 'dim', style: 'margin:6px 0 0;min-height:1.4em' });
+    const thinkRow = h('label', { class: 'row' }, h('span', {}, 'Thinking'), think);
+    const fill = () => {
+      const k = kindOf(sel.value);
+      const mine = hv.plan?.kind === k.kind ? hv.plan.coordinator || {} : {};
+      const cfg = k.config.coordinator || {};
+      model.value = mine.model || '';
+      model.placeholder = cfg.model ? `${cfg.model}  (the config’s)` : `${k.kind}’s own default`;
+      model.disabled = !k.model;
+      models.replaceChildren(...[...new Set([cfg.model, ...k.models.map((m) => m.model)].filter(Boolean))].map((m) => h('option', { value: m })));
+      think.replaceChildren(h('option', { value: '' }, cfg.thinking ? `${cfg.thinking}  (the config’s)` : 'default'), ...k.levels.map((l) => h('option', { value: l, selected: l === mine.thinking ? true : null }, l)));
+      thinkRow.hidden = !k.levels.length;
+      keep.checked = hv.plan?.kind === k.kind && !!hv.plan;
+      note.textContent = hv.running && hv.running !== k.kind ? `Its last session ran in ${hv.running}: ${k.kind} starts a new one from the plan checkpoint.` : '';
+    };
+    sel.onchange = fill;
+    fill();
+    const done = (v) => (d.close(), resolve(v));
+    const go = () => done({ kind: sel.value, model: model.value.trim() || null, thinking: think.value || null, save: keep.checked });
+    d.replaceChildren(
+      h('h2', { style: 'margin:0 0 4px;font-size:16px' }, `${fresh ? 'Replace' : 'Start'} the coordinator`),
+      h('p', { class: 'dim', style: 'margin:0 0 12px' }, fresh ? `"${planTitle(p)}": it writes a checkpoint first; a new session takes over.` : `"${planTitle(p)}": resumes its last session, or starts fresh from the plan checkpoint.`),
+      h('div', { class: 'form' }, h('label', { class: 'row' }, h('span', {}, 'Harness'), sel), h('label', { class: 'row' }, h('span', {}, 'Model'), model, models), thinkRow, h('label', { class: 'row' }, h('span', {}, ''), h('span', {}, keep, ' Keep for this plan'))),
+      note,
+      h('div', { style: 'margin-top:14px;display:flex;gap:8px;justify-content:flex-end' }, h('button', { class: 'btn', onclick: () => done(null) }, 'Cancel'), h('button', { class: 'btn primary', onclick: go }, fresh ? 'Replace' : 'Start', h('kbd', {}, '↵'))),
+    );
+    d.onkeydown = (e) => {
+      if (e.key === 'Enter' && e.target.tagName !== 'SELECT') e.preventDefault(), go();
+    };
+    d.oncancel = (e) => (e.preventDefault(), done(null));
+    d.showModal();
+    model.focus();
+  });
+}
+
 async function coordinator(p, fresh) {
-  if (fresh && !confirm(`Replace the coordinator of "${planTitle(p)}"? It writes a checkpoint first; a new session takes over.`)) return;
+  const how = await coordinatorDialog(p, fresh);
+  if (!how) return false;
   toast(fresh ? 'asking the coordinator for a checkpoint, then starting a new one… (up to a few minutes)' : 'starting the coordinator…');
   try {
-    const r = await api('coordinator', { root: p.root, plan: p.id, fresh });
+    const r = await api('coordinator', { root: p.root, plan: p.id, fresh, ...how });
     toast(r.ok ? (/running/.test(r.message) ? 'the coordinator is already running' : `coordinator ${fresh ? 'replaced' : 'started'}`) : r.message.split('\n').pop(), !r.ok);
     await load();
     const np = planByKey(p.key);

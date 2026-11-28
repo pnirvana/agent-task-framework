@@ -107,6 +107,14 @@ export function compose(t, action, p, task, label, extra = {}) {
 }
 
 // ---------------------------------------------------------------- the task page
+/** The model a task runs on: its running agent's, else the coordinator's choice for it. */
+function modelFact(t, agent) {
+  const lv = (x) => (x ? ` · thinking ${x}` : '');
+  if (agent?.model || agent?.thinking) return h('span', { class: 'mono', title: `${agent.kind || 'the agent'} runs on it${t.model ? ` (chosen: ${t.model})` : ''}` }, `${agent.model || `${agent.kind}’s default`}${lv(agent.thinking)}`);
+  if (t.agent || t.model || t.thinking) return h('span', { class: 'mono', title: 'the coordinator’s choice for it: the agent definition, the model menu entry' }, [t.agent && `agent ${t.agent}`, t.model && `model ${t.model}`].filter(Boolean).join(' · ') + lv(t.thinking));
+  return '';
+}
+
 function taskPage(tab, p) {
   const st = p.st;
   const t = ctx.taskFull(p, tab.task); // with its history, notes, artifacts
@@ -120,6 +128,7 @@ function taskPage(tab, p) {
     h('a', { onclick: () => ctx.openPlan(p, { preview: false }) }, `▣ ${ctx.planTitle(p)}`),
     t.owner ? h('span', {}, 'owner ', agent ? h('a', { onclick: () => ctx.showTerminal(agent.handle, true, p) }, h('span', { class: `dot ${agent.status}` }), ' ', t.owner) : t.owner === ctx.human ? 'you' : t.owner) : t.children.length ? '' : h('span', {}, t.ready ? 'ready, not started' : 'not started'),
     t.reviewer ? h('span', {}, `reviewer ${t.reviewer === ctx.human ? 'you' : t.reviewer}`) : '',
+    modelFact(t, agent),
     t.status === 'in_progress' && t.percent != null ? h('span', {}, `${t.percent}%`) : '',
     h('span', {}, `updated ${ago(t.updated_at)} ago`),
   );

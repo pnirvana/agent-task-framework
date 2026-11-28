@@ -15,7 +15,10 @@
 //   GET  /api/diff          ?root&plan[&task][&file]  the patch of a task / the plan / a file
 //   GET  /api/file          ?root&path          a file of the project (the file viewer)
 //   POST /api/action        {root, plan, action, task?, message?, status?}  as the human
-//   POST /api/coordinator   {root, plan, fresh?, kind?}  start / resume / replace it
+//   POST /api/coordinator   {root, plan, fresh?, kind?, model?, thinking?, save?}  start / resume /
+//                           replace it; save: the harness, model and level are kept on the plan
+//   GET  /api/harness       ?root&plan   what can run its coordinator: the harnesses, their
+//                           thinking levels, the config's settings and model menus, the plan's
 //   GET  /api/stream        server-sent events: {plans: [key], sessions: bool} on changes
 //   GET  /api/overview?only=<key>\t<seq>\n…   only those plans (the rest {key, same}); of each,
 //                          the tasks changed since the version (seq) the page has (`delta`)
@@ -35,12 +38,13 @@ import { fileURLToPath } from 'node:url';
 import { knownRoots, listPlanIds, readEvents, eventsPath, readConfig } from '../../src/store.mjs';
 import { fold, brief, HUMAN } from '../../src/core.mjs';
 import { attentionOf, liveAgent } from '../../src/attention.mjs';
-import { humanAction, ACTIONS } from '../../src/actions.mjs';
+import { humanAction, ACTIONS, saveCoordinatorHarness } from '../../src/actions.mjs';
+import { AGENT_KINDS, modelMenu } from '../../src/launch.mjs';
 import { liveDir, activeRuns, taskLive, liveBadge, liveView, liveItem, hasView, hasItem, readTail, earlierText, loadLiveKinds, enableAutoRefresh } from '../../src/live.mjs';
 import { planChanges, changeMode, levelSets, totals, onlyFile, patchText, projectPath } from '../../src/changes.mjs';
 import { keyOf, describe } from '../../src/notify.mjs';
 import { userConfigDir } from '../../src/config.mjs';
-import { sessionsBackend, sessionsLiveness, sessionAgent, socketPath, ensureDaemon, connect } from '../../src/sessions.mjs';
+import { sessionsBackend, sessionsLiveness, sessionAgent, socketPath, ensureDaemon, connect, sessionsConfig } from '../../src/sessions.mjs';
 import { startSupervisor } from '../../src/supervisor.mjs';
 import { wsAccept } from './ws.mjs';
 import { relay } from './relay.mjs';
@@ -536,9 +540,10 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     });
 
   /** Start / resume / replace a coordinator: in a child process (a handoff can take minutes). */
-  const coordinate = (root, id, { fresh, kind }) =>
+  const coordinate = (root, id, { fresh, kind, model, thinking }) =>
     new Promise((resolve) => {
-      const args = [SESSIONS_CLI, 'coordinate', '--plan', id, ...(fresh ? ['--fresh'] : []), ...(kind ? ['--kind', String(kind)] : [])];
+      const opt = (flag, v) => (v ? [flag, String(v)] : []);
+      const args = [SESSIONS_CLI, 'coordinate', '--plan', id, ...(fresh ? ['--fresh'] : []), ...opt('--kind', kind), ...opt('--model', model), ...opt('--thinking', thinking)];
       const env = { ...process.env, ATF_DIR: root, ATF_SESSIOND_SOCKET: socket };
       for (const k of ['ATF_PLAN', 'ATF_ACTOR', 'ATF_ROLE', 'ATF_BACKEND']) delete env[k];
       execFile(process.execPath, args, { cwd: path.dirname(root), env, timeout: 300_000 }, (err, stdout, stderr) => {
@@ -651,9 +656,33 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         poll().catch(() => {});
         return json(res, 200, { ok: true });
       }
+      case 'GET /api/harness': {
+        // what the Start / Replace coordinator dialog offers
+        const st = plan(known(q.root, q.plan), q.plan);
+        const cfg = sessionsConfig();
+        const kinds = { ...AGENT_KINDS, ...(cfg.agents || {}) };
+        return json(res, 200, {
+          default: cfg.agent_kind || 'pi',
+          plan: st.harness || null,
+          running: st.session?.kind || null,
+          kinds: Object.entries(kinds).map(([kind, k]) => ({
+            kind,
+            model: !!k.model,
+            levels: k.thinking ? k.levels || [] : [],
+            config: { coordinator: cfg[kind]?.coordinator || {}, agent: cfg[kind]?.agent || {} },
+            models: Object.entries(modelMenu(cfg, kind)).map(([name, e]) => ({ name, model: e.model, thinking: e.thinking || null, use: e.use || '' })),
+          })),
+        });
+      }
       case 'POST /api/coordinator': {
         const b = await readBody(req);
         const root = known(b.root, b.plan);
+        const clean = (v) => (typeof v === 'string' && /^[\w.:/@+-]{1,100}$/.test(v) ? v : null);
+        for (const k of ['kind', 'model', 'thinking']) if (b[k] != null && b[k] !== '' && !clean(b[k])) return json(res, 400, { ok: false, message: `bad ${k}` });
+        if (b.kind && !(b.kind in { ...AGENT_KINDS, ...(sessionsConfig().agents || {}) })) return json(res, 400, { ok: false, message: `unknown harness ${b.kind}` });
+        const levels = (AGENT_KINDS[b.kind || ''] || {}).levels;
+        if (b.thinking && levels && !levels.includes(b.thinking)) return json(res, 400, { ok: false, message: `${b.kind} takes no thinking level ${b.thinking} (${levels.join(', ')})` });
+        if (b.save) saveCoordinatorHarness(root, b.plan, { kind: b.kind || null, model: clean(b.model), thinking: clean(b.thinking) });
         const r = await coordinate(root, b.plan, b);
         poll().catch(() => {});
         return json(res, r.ok ? 200 : 409, r);

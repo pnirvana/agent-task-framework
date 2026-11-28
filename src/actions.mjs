@@ -9,6 +9,20 @@ import { transact, resolveActor, reviewEvents, loadPlan } from './store.mjs';
 /** The human's identity for writes (frontends write as the human, never as an agent). */
 export const humanActor = () => resolveActor({ id: HUMAN, role: 'human' });
 
+/**
+ * The human's choice of what runs the plan's coordinator, kept on the plan (`harness`): the
+ * harness, its model and thinking level. The agents' settings stay when the harness does
+ * (model ids are a harness's own: another harness clears them). Empty values: the config's.
+ */
+export function saveCoordinatorHarness(root, planId, { kind, model, thinking }, actor = humanActor()) {
+  transact(root, planId, actor, (s) => {
+    const cur = s.harness || {};
+    const coordinator = Object.fromEntries(Object.entries({ model, thinking }).filter(([, v]) => v));
+    const harness = { kind: kind || null, coordinator, agent: cur.kind === kind ? cur.agent || {} : {} };
+    return [{ type: 'plan.updated', data: { harness: kind ? harness : null } }];
+  });
+}
+
 export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'finish', 'close-plan'];
 
 /**
