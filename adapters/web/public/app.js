@@ -508,10 +508,10 @@ function renderTerminals() {
         g.items.map((x) =>
           h(
             'div',
-            { class: `tl-item${x.id === S.pane ? ' on' : ''}${x.a ? '' : ' off'}${x.sh ? ' sh' : ''}`, title: x.sh ? `${x.sh.name} · ${x.sh.cwd} · ${shellState(x.sh)}` : x.a ? `${x.a.name} · ${x.a.kind ?? ''} · ${x.a.status} ${ago(x.a.since)}` : 'no coordinator runs this plan', onclick: () => showTerminal(x.id, !!x.a && !x.a.exited) },
+            { class: `tl-item${x.id === S.pane ? ' on' : ''}${x.a ? '' : ' off'}${x.sh ? ' sh' : ''}`, title: x.sh ? `${x.sh.name} · ${x.sh.cwd} · ${shellState(x.sh)}` : x.a ? `${x.a.name} · ${x.a.kind ?? ''}${x.a.herdr ? ` · herdr pane ${x.a.handle.slice(6)}` : ''} · ${x.a.status} ${ago(x.a.since)}` : 'no coordinator runs this plan', onclick: () => showTerminal(x.id, !!x.a && !x.a.exited) },
             h('span', { class: `dot ${x.a?.status ?? 'off'}` }),
             h('span', { class: 'l' }, termLabel(x, g.p)),
-            x.sh ? h('span', { class: 'who' }, x.sh.fg ? h('span', { class: 'fg' }, x.sh.fg) : '', h('button', { class: 'icon tl-x', title: x.sh.exited ? 'remove it' : 'end this shell', onclick: (e) => (e.stopPropagation(), closeShell(x.sh)) }, '×')) : h('span', { class: 'who' }, x.a ? x.a.name : g.p.coordinator?.away ? 'elsewhere' : 'not running'),
+            x.sh ? h('span', { class: 'who' }, x.sh.fg ? h('span', { class: 'fg' }, x.sh.fg) : '', h('button', { class: 'icon tl-x', title: x.sh.exited ? 'remove it' : 'end this shell', onclick: (e) => (e.stopPropagation(), closeShell(x.sh)) }, '×')) : h('span', { class: 'who' }, x.a ? [x.a.name, x.a.herdr ? h('span', { class: 'hd', title: 'runs in a herdr pane: mirrored here (herdr keeps its size)' }, ' herdr') : ''] : g.p.coordinator?.away ? 'elsewhere' : 'not running'),
           ),
         ),
         !g.p && !g.items.length ? h('div', { class: 'tl-empty' }, h('a', { onclick: () => newShell() }, '+ new shell'), ' in your home folder') : '',

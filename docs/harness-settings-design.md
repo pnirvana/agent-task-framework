@@ -64,4 +64,14 @@ model is the human's (plan, else config). herdr: `[<kind>.models]` in its plugin
    plan" saves them on the plan (`POST /api/coordinator` `save`), otherwise they apply to
    that start only. Sessions record the model and level they run with; a task's page shows
    its agent's, else the coordinator's choice for it.
-5. herdr: the cockpit reads herdr's state; herdr in a browser terminal.
+5. herdr (built): atf-web finds herdr's socket (`$HERDR_SOCKET_PATH`, else
+   `~/.config/herdr/herdr.sock`; `$ATF_HERDR_SOCKET` overrides it, `''` turns it off) and
+   reads its agents (`agent.list` every 2 s): a plan's coordinator or agent running in a
+   herdr pane counts as running (needs you, In flight) and is listed with the terminals
+   ("herdr"). Its pane is mirrored (adapters/web/herdr.mjs): herdr's API has no output
+   stream (`events.wait` takes agent status only), so the relay polls `pane.read` (the
+   visible screen, ANSI) for the panes on screen, every 120 ms while they change or are
+   typed into, 800 ms while quiet (about 20 ms a read), and draws each screen in place.
+   Keystrokes go back with `pane.send_input`: text as text, keys by name; Home, End,
+   Delete, Page Up/Down have no herdr name and are dropped. The pane keeps herdr's size:
+   the font shrinks to fit, down to 10 px, then it scrolls sideways.

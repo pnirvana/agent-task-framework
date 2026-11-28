@@ -38,6 +38,7 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
   function onEvent(m) {
     const t = open.get(m.id);
     if (!t) return;
+    if (m.mirror) return mirrored(m.id, t, m);
     if (m.ev === 'replay') {
       t.term.reset();
       if (m.cols && m.rows) t.term.resize(m.cols, m.rows); // replay at the size it was written
@@ -48,6 +49,21 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
       if (m.exited) t.term.write(`\r\n\x1b[2m[session ended: exit ${m.code}]\x1b[0m\r\n`);
     } else if (m.ev === 'out') t.term.write(m.data);
     else if (m.ev === 'exit') t.term.write(`\r\n\x1b[2m[session ended: exit ${m.code}]\x1b[0m\r\n`);
+  }
+
+  /**
+   * A herdr pane (adapters/web/herdr.mjs): whole screens at herdr's size, drawn in place.
+   * The browser does not size it (herdr does): the font shrinks when the pane is wider than
+   * the panel (down to 10px: a wider pane scrolls sideways).
+   */
+  function mirrored(id, t, m) {
+    const first = m.ev === 'replay' || !t.mirror;
+    t.mirror = { cols: m.cols, rows: m.rows };
+    t.el.classList.add('mirror');
+    if (first) t.term.reset();
+    if (t.term.cols !== m.cols || t.term.rows !== m.rows) t.term.resize(m.cols, m.rows), fit(id, true);
+    t.term.write(m.data);
+    t.attached = true;
   }
 
   // the symbols of shell prompts (Nerd Font icons) come from a font of their own, after it
@@ -112,6 +128,17 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
   function fit(id, force = false) {
     const t = open.get(id);
     if (!t || !t.attached || !t.el.isConnected || !t.el.offsetWidth || !t.el.offsetHeight) return;
+    if (t.mirror) {
+      // herdr's size; the largest font (up to the usual) that fits the panel, but readable
+      // (10px at least): a wider pane scrolls sideways
+      const base = fontOpts().fontSize;
+      const cell = t.term._core?._renderService?.dimensions?.css?.cell;
+      const per = cell?.width ? cell.width / t.term.options.fontSize : 0.6;
+      const perH = cell?.height ? cell.height / t.term.options.fontSize : 1.2;
+      const size = Math.max(10, Math.min(base, Math.floor(t.el.clientWidth / (t.mirror.cols * per)), Math.floor(t.el.clientHeight / (t.mirror.rows * perH))));
+      if (size !== t.term.options.fontSize) t.term.options.fontSize = size;
+      return;
+    }
     t.fit.fit();
     const size = `${t.term.cols}x${t.term.rows}`;
     if (force || size !== t.size) (t.size = size), send({ op: 'resize', id, cols: t.term.cols, rows: t.term.rows });

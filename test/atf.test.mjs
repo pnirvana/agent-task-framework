@@ -16,7 +16,9 @@ function sandbox({ outline = false } = {}) {
   const env = { ...process.env, ATF_DIR: '', ATF_PLAN: '', ATF_ACTOR: 'lead', ATF_ROLE: 'coordinator', NO_COLOR: '1', ATF_REGISTRY: path.join(dir, 'registry.json'), HERDR_PLUGIN_CONFIG_DIR: path.join(dir, 'herdr-config'), XDG_CONFIG_HOME: path.join(dir, 'xdg-config'), ATF_SESSIOND_SOCKET: path.join(dir, 'no-sessiond.sock'), ATF_SESSIONS_STATE_DIR: path.join(dir, 'sessions-state') };
   delete env.ATF_VI_MODE; // the user's own board settings stay out of the tests
   delete env.ATF_DIFF_TOOL; // and their diff viewer (~/.config/atf/config.json, via XDG_CONFIG_HOME above)
-  delete env.HERDR_PANE_ID;
+  // nor the user's herdr (atf-web mirrors herdr's panes): tests that need one fake it
+  for (const k of ['HERDR_PANE_ID', 'HERDR_SOCKET_PATH', 'HERDR_ENV', 'HERDR_TAB_ID', 'HERDR_WORKSPACE_ID']) delete env[k];
+  env.ATF_HERDR_SOCKET = '';
   const run = (args, extraEnv = {}) =>
     JSON.parse(execFileSync('node', [ATF, ...args, '--json'], { cwd: dir, env: { ...env, ...extraEnv } }).toString());
   const runFail = (args, extraEnv = {}) => {
@@ -3018,6 +3020,91 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     assert.deepEqual((await get(hq)).plan, { kind: 'pi', coordinator: { thinking: 'high' }, agent: {} }, 'another harness: its ids go');
   } finally {
     await w.close();
+    try {
+      call({ op: 'shutdown' });
+    } catch {}
+    process.env = saved;
+  }
+});
+
+test('atf-web: herdr’s agents count as running; their panes are mirrored and typed into', async () => {
+  const { inputOf, frameOf } = await import('../adapters/web/herdr.mjs');
+  assert.deepEqual(inputOf('ab\r\x1b[A\x03x'), [{ text: 'ab' }, { keys: ['enter', 'up', 'ctrl+c'] }, { text: 'x' }]);
+  assert.deepEqual(inputOf('\x1b[200~two\nlines\x1b[201~'), [{ text: 'two\nlines' }], 'a paste as one');
+  assert.deepEqual(inputOf('\x1bb\x1b[3~'), [{ keys: ['alt+b'] }], 'keys herdr has no name for are dropped');
+  assert.match(frameOf('a\nb\n', 5), /\x1b\[1;1H\x1b\[0ma\x1b\[0m\x1b\[K\x1b\[2;1H/);
+
+  const { dir, env, run } = sandbox(); // coordinator "lead"
+  run(['add', 'api']);
+  // a fake herdr: the coordinator "lead" runs in pane w1:p1, in the project's folder
+  const hdir = fs.mkdtempSync(path.join('/tmp', 'atfh-'));
+  const hsock = path.join(hdir, 'h.sock');
+  let screen = 'hello\nworld';
+  const inputs = [];
+  const net = await import('node:net');
+  const fake = net.createServer((c) => {
+    let buf = '';
+    c.on('data', (d) => {
+      buf += d;
+      const i = buf.indexOf('\n');
+      if (i < 0) return;
+      const { method, params } = JSON.parse(buf.slice(0, i));
+      const result =
+        method === 'agent.list' ? { agents: [{ name: 'lead', pane_id: 'w1:p1', workspace_id: 'w1', agent: 'pi', agent_status: 'idle', cwd: fs.realpathSync(dir) }] }
+        : method === 'pane.layout' ? { layout: { panes: [{ pane_id: 'w1:p1', rect: { width: 40, height: 5 } }] } }
+        : method === 'pane.get' ? { pane: { pane_id: 'w1:p1', scroll: { viewport_rows: 5 } } }
+        : method === 'pane.read' ? { read: { pane_id: 'w1:p1', text: screen, revision: 0 } }
+        : method === 'pane.send_input' ? (inputs.push(params), params.text && (screen += `\n${params.text}`), { type: 'ok' })
+        : null;
+      c.end(JSON.stringify(result ? { id: '1', result } : { id: '1', error: { code: 'unknown', message: method } }) + '\n');
+    });
+  });
+  await new Promise((res) => fake.listen(hsock, res));
+  const sock = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'atfw-')), 'sd.sock');
+  const saved = { ...process.env };
+  Object.assign(process.env, env, { ATF_SESSIOND_SOCKET: sock, ATF_SESSIONS_STATE_DIR: path.join(dir, 'sessions-state'), ATF_ACTOR: '', ATF_ROLE: '' });
+  const { startWebServer } = await import('../adapters/web/server.mjs');
+  const { call } = await import('../src/sessions.mjs');
+  const w = await startWebServer({ port: 0, token: 'tok', supervise: false, pollMs: 150, herdr: hsock });
+  const base = `http://127.0.0.1:${w.port}`;
+  const H = { cookie: 'atf_token=tok' };
+  const get = async (p) => (await fetch(base + p, { headers: H })).json();
+  const until = async (f, ms = 5000) => {
+    for (const t0 = Date.now(); Date.now() - t0 < ms; await new Promise((r) => setTimeout(r, 50))) {
+      const v = await f();
+      if (v) return v;
+    }
+    return null;
+  };
+  try {
+    const plan = await until(async () => {
+      const p = (await get('/api/overview')).projects.find((x) => x.dir === fs.realpathSync(dir))?.plans[0];
+      return p?.coordinator?.live ? p : null;
+    });
+    assert.ok(plan, 'the coordinator in herdr counts as running');
+    assert.ok(!plan.attention.mine.some((i) => i.kind === 'no-coordinator'));
+    const a = plan.agents.find((x) => x.handle === 'herdr:w1:p1');
+    assert.equal(a?.role, 'coordinator');
+    assert.equal(a.herdr, true);
+
+    await until(() => w.relay().ready);
+    const ws = new WebSocket(`ws://127.0.0.1:${w.port}/ws`, { headers: { ...H, origin: base } });
+    const msgs = [];
+    await new Promise((resolve, reject) => ((ws.onopen = resolve), (ws.onerror = reject)));
+    ws.onmessage = (e) => msgs.push(JSON.parse(e.data));
+    ws.send(JSON.stringify({ op: 'attach', id: 'herdr:w1:p1' }));
+    const first = await until(() => msgs.find((m) => m.ev === 'replay'));
+    assert.equal(first.mirror, 'herdr');
+    assert.deepEqual([first.cols, first.rows], [40, 5], 'at herdr’s size');
+    assert.match(first.data, /hello/);
+    ws.send(JSON.stringify({ op: 'input', id: 'herdr:w1:p1', data: 'yes\r' }));
+    const next = await until(() => msgs.find((m) => m.ev === 'screen' && /yes/.test(m.data)));
+    assert.ok(next, 'the typed text shows');
+    assert.deepEqual(inputs, [{ pane_id: 'w1:p1', text: 'yes' }, { pane_id: 'w1:p1', keys: ['enter'] }]);
+    ws.close();
+  } finally {
+    await w.close();
+    fake.close();
     try {
       call({ op: 'shutdown' });
     } catch {}

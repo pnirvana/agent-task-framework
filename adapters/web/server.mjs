@@ -25,6 +25,7 @@
 //   GET  /api/task         one task in full (history, notes, artifacts), for its page
 //   POST /api/shell        a new shell (in a plan's project, or home); /api/shell/close ends one
 //   WS   /ws                the agents' terminals and the shells, relayed to atf-sessiond
+//                           (and herdr's panes, `herdr:<pane>`, mirrored: ./herdr.mjs)
 //
 // Reads go through store/core, writes through src/actions.mjs (the same events as the
 // board and the CLI). The server also runs the supervisor (src/supervisor.mjs).
@@ -48,6 +49,7 @@ import { sessionsBackend, sessionsLiveness, sessionAgent, socketPath, ensureDaem
 import { startSupervisor } from '../../src/supervisor.mjs';
 import { wsAccept } from './ws.mjs';
 import { relay } from './relay.mjs';
+import { herdrSocket, herdrWatch } from './herdr.mjs';
 import { fork } from 'node:child_process';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -156,7 +158,7 @@ const MAX_FILE = 2 << 20; // the file viewer shows at most this much of a file
  * Start the server. Returns {server, url, port, close()}. Options: port (0: any free),
  * token, supervise (run the supervisor; default true), pollMs (change detection).
  */
-export async function startWebServer({ port = 7420, host = '127.0.0.1', token = webToken(), supervise = true, pollMs = 1000, log = () => {} } = {}) {
+export async function startWebServer({ port = 7420, host = '127.0.0.1', token = webToken(), supervise = true, pollMs = 1000, herdr = herdrSocket(), log = () => {} } = {}) {
   const socket = socketPath();
   ensureDaemon(socket);
   // live kinds from plugins (docs/live-plugins.md); their refresh (e.g. a CI API) runs in
@@ -185,6 +187,12 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     }
   };
   await refreshSessions();
+
+  // ---------- herdr: plans whose agents run in herdr panes (adapters/web/herdr.mjs) ----------
+  const hw = herdr ? herdrWatch(herdr) : null;
+  if (hw) log(`herdr: ${herdr}`);
+  /** Who runs: ATF's sessions, and herdr's agents. */
+  const liveness = () => (hw ? hw.liveness(sessionsLiveness(sessions, socket)) : sessionsLiveness(sessions, socket));
 
   // ---------- plans: folded once per change of their log ----------
   const planCache = new Map(); // key -> {sig, st}
@@ -285,7 +293,10 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     return repoCache.get(root);
   }
 
-  const agentsOf = (root, id) => sessions.filter((x) => x.meta?.root && real(x.meta.root) === root && (x.meta.plan === id || (!x.meta.plan && x.meta.role === 'coordinator'))).map(sessionAgent);
+  const agentsOf = (root, id) => [
+    ...sessions.filter((x) => x.meta?.root && real(x.meta.root) === root && (x.meta.plan === id || (!x.meta.plan && x.meta.role === 'coordinator'))).map(sessionAgent),
+    ...(hw ? hw.agentsOf({ ...plan(root, id), root }) : []),
+  ];
 
   /**
    * Per task in progress with an agent owner and no session of it here: `elsewhere` when
@@ -308,7 +319,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
   }
 
   /** One plan for the client: its state, attention, agents. Closed plans: no attention. */
-  function planView(root, id, lv = sessionsLiveness(sessions, socket), seq = null) {
+  function planView(root, id, lv = liveness(), seq = null) {
     const st = plan(root, id);
     const key = `${root}#${id}`;
     const open = ['active', 'paused'].includes(st.status);
@@ -332,7 +343,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
 
   /** `only`: the keys of the plans to send (the others the page has: {key, same: true}). */
   function overview(only = null) {
-    const lv = sessionsLiveness(sessions, socket);
+    const lv = liveness();
     const projects = roots().map((root) => {
       const plans = listPlanIds(root).map((id) => {
         const key = `${root}#${id}`;
@@ -485,7 +496,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     // sessions: which exist, and what their agents do
     await pollShells();
     // (a shell: whether a command runs, not its output)
-    const sSig = sessions.map((x) => `${x.id}:${x.exited}:${isShell(x) ? shellFg.get(x.id)?.fg ?? '' : sessionAgent(x).status}`).join(',');
+    const sSig = sessions.map((x) => `${x.id}:${x.exited}:${isShell(x) ? shellFg.get(x.id)?.fg ?? '' : sessionAgent(x).status}`).join(',') + (hw ? `|${hw.sig}` : '');
     const sChanged = sSig !== lastSessions;
     lastSessions = sSig;
     const first = !lastSigs.size;
@@ -741,7 +752,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
   let closing = false;
   const startRelay = () => {
     relayReady = false;
-    relayProc = fork(path.join(HERE, 'relay.mjs'), [socket], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'], serialization: 'json' });
+    relayProc = fork(path.join(HERE, 'relay.mjs'), [socket, herdr || ''], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'], serialization: 'json' });
     relayProc.on('message', (m) => m?.type === 'ready' && (relayReady = true));
     relayProc.on('exit', (code) => {
       relayReady = false;
@@ -760,7 +771,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       return relayProc.send({ type: 'ws', headers: { 'sec-websocket-key': req.headers['sec-websocket-key'] } }, sock, (err) => err && sock.destroy());
     }
     relayStats.here++;
-    relay(wsAccept(req, sock), socket);
+    relay(wsAccept(req, sock), socket, herdr);
   });
 
   await new Promise((resolve, reject) => {
@@ -779,6 +790,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         closing = true;
         relayProc?.kill();
         clearInterval(pollTimer);
+        hw?.stop();
         clearInterval(keepAlive);
         stopSupervisor();
         daemon?.close();
