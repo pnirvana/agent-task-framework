@@ -24,7 +24,7 @@ import {
 } from '../src/core.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { backendName, AGENT_KINDS } from '../src/launch.mjs';
+import { backendName, AGENT_KINDS, modelMenu, menuChoice } from '../src/launch.mjs';
 import { daemonUp as sessionsDaemonUp } from '../src/sessions.mjs';
 import { buildPrompt } from '../src/prompts.mjs';
 import { planChanges, levelSets, totals, onlyFile, projectPath, viewerCommand, patchText, changeMode, diffTool, fileOrigin } from '../src/changes.mjs';
@@ -94,6 +94,8 @@ Tasks (coordinator)
   atf add <title> [--desc D] [--accept A]... [--dep T1]... [--parent T1]
                   [--label L]... [--priority N] [--assign WHO] [--resume fresh|auto|resume]
                   [--agent NAME]   agent definition to run the task with (e.g. reviewer)
+                  [--model NAME] [--thinking L]  a model from the harness's menu (atf models)
+                                   and a thinking level for it (- clears one)
                   [--from T3]      follow-up of T3 (scope found in review); placed under T3's
                                    parent; copies nothing else from T3 (not its assignee,
                                    --agent, --review, labels): pass what it needs
@@ -131,7 +133,10 @@ Tasks (worker)
   atf agents [--kind K]                 agent definitions the plan's harness offers (Copilot:
                                         .github/agents, ~/.copilot/agents; Claude Code: .claude/agents;
                                         opencode: .opencode/agent; pi: .pi/agents): for --agent
-  atf spawn <task> [--name N] [--kind K] [--agent A] [--early] [--fresh|--resume]
+  atf models [--kind K]                 the models the human offers for the plan's harness
+                                        ([sessions.<kind>.models]): for --model
+  atf spawn <task> [--name N] [--kind K] [--agent A] [--model M] [--thinking L]
+                   [--early] [--fresh|--resume]
                                         coordinator: start a new agent for the task in its own
                                         session (herdr pane, or ATF's sessions); it is assigned
                                         the task and given its prompt
@@ -345,6 +350,23 @@ function ctx({ needPlan = true } = {}) {
   return { root, planId, actor: written, roleSource: role_source };
 }
 
+/** The current plan's state, if there is one. */
+function currentPlanState(root) {
+  const planId = root && (FLAGS.plan || getCurrentPlan(root));
+  return planId && fs.existsSync(eventsPath(root, planId)) ? loadPlan(root, planId) : null;
+}
+
+/**
+ * The harness that runs plan `s`'s agents and its launcher's settings: --kind, else the
+ * plan's harness, else the launcher's default (herdr's plugin config inside herdr, else the
+ * session daemon's [sessions]). -> {kind, cfg, why}
+ */
+function harnessHere(s) {
+  const cfg = (backendName(process.env) === 'herdr' ? readConfigFile(pluginConfigDir()).data : readConfigFile(userConfigDir()).data?.sessions) || {};
+  const kind = FLAGS.kind || s?.harness?.kind || process.env.ATF_AGENT_KIND || cfg.agent_kind || 'pi';
+  return { kind, cfg, why: FLAGS.kind ? '' : s?.harness?.kind ? ' (the plan’s harness)' : ' (the default)' };
+}
+
 /** Refuse writes that would create a dependency cycle (it would deadlock the tasks in it). */
 function rejectCycles(st, evs) {
   if (FLAGS.force) return;
@@ -402,6 +424,16 @@ function taskFieldsFromFlags(f, state, selfId) {
   if (f.accept) d.acceptance = f.accept;
   if (f.label) d.labels = f.label.flatMap((l) => l.split(',')).map((s) => s.trim()).filter(Boolean);
   if (f.agent !== undefined) d.agent = f.agent === '-' || f.agent === '' ? null : f.agent;
+  // a model from the harness's menu (atf models), checked against the menu of the harness here
+  for (const k of ['model', 'thinking']) if (f[k] !== undefined) d[k] = f[k] === '-' || f[k] === '' || f[k] === true ? null : String(f[k]);
+  if (d.model || d.thinking) {
+    const { kind, cfg } = harnessHere(state);
+    try {
+      menuChoice(cfg, kind, d.model, d.thinking);
+    } catch (e) {
+      die(`--${d.model ? 'model' : 'thinking'}: ${e.message}`);
+    }
+  }
   if (f.reviewer !== undefined) d.reviewer = f.reviewer === '-' || f.reviewer === '' ? null : f.reviewer;
   if (f.review !== undefined) d.review = !!f.review;
   if (f.from !== undefined) {
@@ -612,6 +644,7 @@ function renderTask(t, state) {
   L.push(`${bold(t.id)} ${badge(t.rollup_status ?? t.status)}  ${bold(t.title)}`);
   if (t.assignee) L.push(`assignee: ${cyan(t.assignee)}${t.children.length ? dim(' (owns this work package)') : ''}`);
   if (t.agent) L.push(`agent:    ${magenta(t.agent)} ${dim('(agent definition to run it with)')}`);
+  if (t.model || t.thinking) L.push(`model:    ${magenta([t.model, t.thinking && `thinking ${t.thinking}`].filter(Boolean).join(', '))} ${dim('(from the model menu: atf models)')}`);
   if (t.reviewer) L.push(`reviewer: ${magenta(t.reviewer)} ${dim('(must approve it, not the coordinator)')}`);
   else if (t.review) L.push(`review:   ${magenta('required')} ${dim(`(finish with atf review ${t.id} -m "what to check", not done)`)}`);
   if (t.origin) L.push(`follow-up of: ${t.origin} ${dim(state.tasks[t.origin]?.title ?? '')}`);
@@ -1354,13 +1387,28 @@ const commands = {
     // the agent definitions the plan's harness offers (docs/harness-settings-design.md): for
     // the coordinator to pick one per task (atf add|spawn --agent NAME)
     const root = findRoot();
-    const planId = root && (FLAGS.plan || getCurrentPlan(root));
-    const plan = planId && fs.existsSync(eventsPath(root, planId)) ? loadPlan(root, planId) : null;
-    // else the default kind of the launcher here (herdr's plugin config, else the session daemon's)
-    const launcherCfg = () => (backendName(process.env) === 'herdr' ? readConfigFile(pluginConfigDir()).data : readConfigFile(userConfigDir()).data?.sessions) || {};
-    const kind = FLAGS.kind || plan?.harness?.kind || process.env.ATF_AGENT_KIND || launcherCfg().agent_kind || 'pi';
+    const { kind, why } = harnessHere(currentPlanState(root));
     const defs = [...agentsFor(root ? path.dirname(root) : process.cwd(), kind).values()].map(({ systemPrompt, ...d }) => d);
-    out({ kind, agents: defs }, `${dim(`${kind}${FLAGS.kind ? '' : plan?.harness?.kind ? ' (the plan’s harness)' : ' (the default)'}:`)}\n${agentsText(defs, kind)}`);
+    out({ kind, agents: defs }, `${dim(`${kind}${why}:`)}\n${agentsText(defs, kind)}`);
+  },
+
+  models() {
+    // the models the human offers the coordinator for the plan's harness: for it to pick one
+    // per task (atf add|spawn --model NAME [--thinking L]); without one, the plan's or config's
+    const s = currentPlanState(findRoot());
+    const { kind, cfg, why } = harnessHere(s);
+    const menu = modelMenu(cfg, kind);
+    const levels = AGENT_KINDS[kind]?.levels || [];
+    const plan = s?.harness?.kind === kind ? s.harness.agent || {} : {};
+    const dflt = { model: plan.model || cfg[kind]?.agent?.model || null, thinking: plan.thinking || cfg[kind]?.agent?.thinking || null };
+    const models = Object.entries(menu).map(([name, e]) => ({ name, model: e.model, thinking: e.thinking || null, use: e.use || '' }));
+    const fmt = (m) => [m.model || '(the harness’s own)', m.thinking && `thinking ${m.thinking}`].filter(Boolean).join(', ');
+    out({ kind, models, levels, default: dflt }, [
+      dim(`${kind}${why}:`),
+      ...(models.length ? models.map((m) => `${bold(m.name.padEnd(12))} ${fmt(m)}${m.use ? `\n${' '.repeat(13)}${m.use}` : ''}`) : [`no model menu for ${kind}: [sessions.${kind}.models] in ~/.config/atf/config.toml (herdr: [${kind}.models] in its plugin config)`]),
+      '',
+      dim(`without a choice: ${fmt(dflt)}${levels.length ? `  ·  thinking levels: ${levels.join(', ')}` : '  ·  no thinking levels'}`),
+    ].join('\n'));
   },
 
   'live-kinds'() {

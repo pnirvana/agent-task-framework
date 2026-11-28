@@ -23,7 +23,7 @@ const PLUGIN_ID = 'atf.herdr';
 const HELP = `atf-herdr — run and watch ATF agents inside herdr
 
   atf-herdr spawn <task> [--name NAME] [--kind pi] [--placement tab|split] [--direction right|down]
-                  [--agent DEF] [--early] [--target-pane ID | --workspace WS] [--fresh|--resume]
+                  [--agent DEF] [--model M] [--thinking L] [--early] [--target-pane ID | --workspace WS] [--fresh|--resume]
                   [--dry-run] [-- <agent args>]
       (the coordinator's tool) start an agent for a task or work package: place a pane
       (default: in the workspace's "agents" tab, so your tab keeps its layout; --placement
@@ -195,6 +195,8 @@ function spawnAgent() {
       name,
       kind: flags.kind,
       agent: agentName,
+      model: typeof flags.model === 'string' && flags.model ? flags.model : undefined,
+      thinking: typeof flags.thinking === 'string' && flags.thinking ? flags.thinking : undefined,
       early: !!flags.early,
       refPane: flags['target-pane'] || workspacePane(flags.workspace) || process.env.HERDR_PANE_ID,
       direction: flags.direction,
@@ -205,7 +207,7 @@ function spawnAgent() {
     });
     sync(root);
     scheduleSweep(root, 20);
-    process.stdout.write(`${t.id} → ${r.name} (${r.kind}${r.agent ? `, agent ${r.agent}` : ''}, ${r.mode}) in pane ${r.pane}\n`);
+    process.stdout.write(`${t.id} → ${r.name} (${r.kind}${r.agent ? `, agent ${r.agent}` : ''}${r.model || r.thinking ? `, ${[r.model, r.thinking && `thinking ${r.thinking}`].filter(Boolean).join(' ')}` : ''}, ${r.mode}) in pane ${r.pane}\n`);
   } catch (e) {
     fail(e.message);
   }

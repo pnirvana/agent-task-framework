@@ -2668,6 +2668,62 @@ test('agent definitions: the harness’s NAME.agent.md files, passed as --agent 
   }
 });
 
+test('model menu: the coordinator picks a model per task from the human’s menu; recorded, resolved per harness', async () => {
+  const sb = sandbox(); // coordinator "lead"
+  const { dir } = sb;
+  // the session daemon's config, also when the tests run inside herdr
+  const run = (a) => sb.run(a, { ATF_BACKEND: 'sessions' });
+  const runFail = (a) => sb.runFail(a, { ATF_BACKEND: 'sessions' });
+  const menu = { fast: { model: 'gpt-5-mini', thinking: 'low', use: 'mechanical edits' }, deep: { model: 'claude-opus-5.5', thinking: 'high' } };
+  fs.mkdirSync(path.join(dir, 'xdg-config', 'atf'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'xdg-config', 'atf', 'config.toml'), '[sessions.copilot.models]\nfast = { model = "gpt-5-mini", thinking = "low", use = "mechanical edits" }\ndeep = { model = "claude-opus-5.5", thinking = "high" }\n');
+  run(['plan', 'update', '--harness', 'copilot', '--agent-model', 'gpt-5']);
+  const m = run(['models']);
+  assert.equal(m.kind, 'copilot');
+  assert.deepEqual(m.models.map((x) => x.name), ['fast', 'deep']);
+  assert.equal(m.default.model, 'gpt-5');
+  run(['add', 'rename things', '--model', 'fast']); // T1
+  run(['add', 'design', '--thinking', 'medium']); // T2: only a level
+  run(['add', 'plain']); // T3
+  assert.equal(run(['show', 'T1']).model, 'fast');
+  runFail(['add', 'x', '--model', 'huge']);
+  runFail(['add', 'x', '--thinking', 'off']); // pi's, not copilot's
+  const root = path.join(dir, '.atf');
+  const planId = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  const { launchAgent } = await import('../src/launch.mjs');
+  const opened = [];
+  let cfg = { copilot: { models: menu } };
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-mm-'));
+  const backend = {
+    name: 'fake', config: () => cfg, stateDir: () => state, socket: () => null, agents: () => new Map(), local: () => true, find: () => null,
+    nameTaken: () => false, sessionRef: () => null, begin: () => true, prompt: () => true, close: () => {}, interrupt: () => {},
+    open: (o) => (opened.push(o), { handle: `h${opened.length}` }),
+  };
+  const saved = { ...process.env };
+  Object.assign(process.env, { ATF_ACTOR: 'lead', ATF_ROLE: 'coordinator', ATF_AGENT_KIND: '' });
+  const args = () => opened.at(-1).args.join(' ');
+  try {
+    launchAgent({ backend, root, planId, taskId: 'T1', name: 'a1' });
+    assert.ok(args().includes('--model gpt-5-mini --reasoning-effort low'), args());
+    launchAgent({ backend, root, planId, taskId: 'T2', name: 'a2' });
+    assert.ok(args().includes('--model gpt-5 --reasoning-effort medium'), 'the plan’s model, the task’s level');
+    // chosen at spawn: wins, and is recorded on the task
+    const r = launchAgent({ backend, root, planId, taskId: 'T3', name: 'a3', model: 'deep' });
+    assert.ok(args().includes('--model claude-opus-5.5 --reasoning-effort high'), args());
+    assert.equal(r.model, 'claude-opus-5.5');
+    assert.equal(run(['show', 'T3']).model, 'deep');
+    assert.throws(() => launchAgent({ backend, root, planId, taskId: 'T3', name: 'a4', model: 'huge' }), /not on copilot's model menu/);
+    // another harness: a recorded name its menu lacks is dropped, not fatal
+    run(['plan', 'update', '--harness', 'pi']);
+    cfg = {};
+    launchAgent({ backend, root, planId, taskId: 'T1', name: 'a5' });
+    assert.equal(opened.at(-1).kind, 'pi');
+    assert.ok(!args().includes('gpt-5-mini'), args());
+  } finally {
+    process.env = saved;
+  }
+});
+
 test('backendName: $ATF_BACKEND, then herdr, then a running session daemon', async () => {
   const { backendName } = await import('../src/launch.mjs');
   const up = () => true;

@@ -48,6 +48,10 @@ export const USER_TEMPLATE = `# ATF: your own settings (atf config shows the fil
 # [sessions.copilot]
 # coordinator = { model = "claude-sonnet-5.5", thinking = "high" }
 # agent = { model = "gpt-5-mini", thinking = "low" }
+# The models the coordinator may choose per task (atf models; atf add|spawn --model NAME):
+# [sessions.copilot.models]
+# fast = { model = "gpt-5-mini", thinking = "low", use = "mechanical edits, renames, docs" }
+# deep = { model = "claude-opus-5.5", thinking = "high", use = "design, tricky bugs, reviews" }
 # [sessions.pi]
 # coordinator = { model = "anthropic/claude-opus-5.5", thinking = "high" }
 `;

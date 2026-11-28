@@ -196,7 +196,11 @@ show it, or they ask you). Two rules make that work:
    definitions the plan's harness offers (the human's `NAME.agent.md` files, e.g.
    `reviewer`, `worker`, with what each is for); `atf spawn T7 --agent reviewer` (or
    `atf add … --agent reviewer`) runs a task with one where its description fits the
-   task; without one, the task gets the plain agent. Delegate **work packages, not loose lists**: put related tasks under
+   task; without one, the task gets the plain agent. **Models**: `atf models` shows the
+   models the human offers for the plan's harness, each with when to use it; pick one
+   where a task clearly calls for it (`atf add … --model fast`, `atf spawn T7 --model deep
+   [--thinking high]`; the choice is recorded on the task); otherwise leave it out and the
+   plan's default applies. Only names on the menu are accepted. Delegate **work packages, not loose lists**: put related tasks under
    a parent and spawn the parent (`atf spawn T2 --name backend`); the agent works
    through it. `atf list --ready` shows what can start now.
    **Starting a dependent task early**: if a meaningful part of a waiting task can be done

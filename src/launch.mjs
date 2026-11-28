@@ -124,6 +124,28 @@ export function harnessArgs(kindCfg, kind, { model, thinking }, say = (m) => pro
   return out;
 }
 
+/** The models the coordinator chooses from for `kind`: [sessions.<kind>.models] (herdr: [<kind>.models]), name -> {model, thinking, use}. */
+export const modelMenu = (cfg, kind) => cfg?.[kind]?.models || {};
+
+/**
+ * A choice from `kind`'s menu: a menu name and/or a thinking level -> {model, thinking}
+ * (the entry's thinking level unless one is given). Names not on the menu and levels the
+ * harness does not take are refused.
+ */
+export function menuChoice(cfg, kind, name, thinking, kindCfg = AGENT_KINDS[kind] || {}) {
+  const menu = modelMenu(cfg, kind);
+  let model = null;
+  let level = thinking || null;
+  if (name) {
+    const e = menu[name];
+    if (!e?.model) throw new Error(`"${name}" is not on ${kind}'s model menu (${Object.keys(menu).join(', ') || `it has none: [sessions.${kind}.models] in ~/.config/atf/config.toml`}; see atf models)`);
+    model = e.model;
+    level = level || e.thinking || null;
+  }
+  if (level && kindCfg.levels && !kindCfg.levels.includes(level)) throw new Error(`thinking level "${level}" is not one ${kind} takes (${kindCfg.levels.join(', ')})`);
+  return { model, thinking: level };
+}
+
 /** The plan's harness, if it names one: what starts its coordinator and agents. */
 const planKind = (s) => s?.harness?.kind || null;
 
@@ -272,7 +294,7 @@ export function recordSession(backend, root, planId, taskIds, name, kind, handle
  * launchPlan unless forced. `place` is the backend's placement (herdr: refPane,
  * direction, workspace, placement). Returns {name, pane, mode, kind, agent, leaf, reason}.
  */
-export function launchAgent({ backend, root, planId, taskId, name, kind, agent, early = false, place = {}, force, extraArgs = [], assign = true }) {
+export function launchAgent({ backend, root, planId, taskId, name, kind, agent, model, thinking, early = false, place = {}, force, extraArgs = [], assign = true }) {
   const s = loadPlan(root, planId);
   const target = s.tasks[taskId];
   if (!target) throw new Error(`unknown task ${taskId}`);
@@ -295,7 +317,19 @@ export function launchAgent({ backend, root, planId, taskId, name, kind, agent, 
   const session = lp.session?.ref;
   if (mode === 'resume' && (!kindCfg.resume || !session)) mode = 'fresh'; // agent kind can't resume: fresh + checkpoint
   if (mode === 'resume' && lp.session?.kind && lp.session.kind !== kind && !force) mode = 'fresh'; // another harness's session
-  const setArgs = runArgs(backend, s, kind, kindCfg, 'agent', agent, path.dirname(root));
+  // the coordinator's model choice: given now (recorded on the task), else the task's, its package's
+  let over = {};
+  const chosen = model || thinking;
+  if (chosen) over = menuChoice(backend.config(), kind, model, thinking, kindCfg);
+  else {
+    const pick = (k) => leaf[k] || target[k] || null;
+    try {
+      over = menuChoice(backend.config(), kind, pick('model'), pick('thinking'), kindCfg);
+    } catch (e) {
+      note(`${leaf.id}: ${e.message}; the plan's or the config's setting is used`);
+    }
+  }
+  const setArgs = runArgs(backend, s, kind, kindCfg, 'agent', agent, path.dirname(root), over);
 
   const env = agentEnv(backend, root, { ATF_PLAN: planId, ATF_ACTOR: name, ATF_ROLE: 'subagent', ATF_LIFECYCLE: lifecycle(backend), ...kindEnv(kindCfg) });
   const newSession = crypto.randomUUID();
@@ -308,6 +342,8 @@ export function launchAgent({ backend, root, planId, taskId, name, kind, agent, 
   updateRegistry(backend, (reg) => {
     reg[regKey(root, name)] = { name, kind, agent, root, plan: planId, task: target.id, pane: opened.handle, workspace: opened.workspace ?? null, socket: backend.socket(), launchedAt: Date.now(), idleSince: null, session: known };
   });
+  if (chosen && (target.model !== (model || null) || target.thinking !== (thinking || null)))
+    transact(root, planId, { ...resolveActor(), role: 'coordinator' }, () => [{ type: 'task.updated', task: target.id, data: { model: model || null, thinking: thinking || null } }]);
   if (assign && target.assignee !== name && !(target.owner === name && !isPackage)) {
     // write as whoever called spawn, with the same identity the atf CLI uses for them
     // (ATF_ACTOR, else the user name), so the coordinator appears under one name
@@ -318,7 +354,7 @@ export function launchAgent({ backend, root, planId, taskId, name, kind, agent, 
   // file the session on what was spawned (the package or the task), not on a guess of
   // which leaf the agent will pick: leaves get it when the agent works on them (hook)
   recordSession(backend, root, planId, [target.id], name, kind, opened.handle, known);
-  return { name, pane: opened.handle, mode, kind, agent, leaf: leaf.id, reason: lp.reason };
+  return { name, pane: opened.handle, mode, kind, agent, model: over.model || null, thinking: over.thinking || null, leaf: leaf.id, reason: lp.reason };
 }
 
 // ---------- the coordinator ----------

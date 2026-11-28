@@ -41,7 +41,7 @@ export function canTransition(from, to) {
   return from === to ? false : (TRANSITIONS[from] || []).includes(to);
 }
 
-const TASK_FIELDS = ['title', 'description', 'acceptance', 'deps', 'parent', 'labels', 'priority', 'meta', 'resume', 'agent', 'origin', 'reviewer', 'review'];
+const TASK_FIELDS = ['title', 'description', 'acceptance', 'deps', 'parent', 'labels', 'priority', 'meta', 'resume', 'agent', 'model', 'thinking', 'origin', 'reviewer', 'review'];
 const PLAN_FIELDS = ['title', 'goal', 'description', 'labels', 'meta', 'resume', 'coordinator', 'docs', 'parent_review', 'outline_ids', 'harness'];
 /** Who a question-block is for: the coordinator (default) or the human (an escalation). */
 export const BLOCK_FOR = ['coordinator', 'human'];
@@ -70,6 +70,8 @@ function newTask(id, ev) {
     recommend: null, // the coordinator's recommendation on a question for the human
     resume: null, // per-task resume policy (overrides the plan's)
     agent: null, // name of the agent definition to run this task with (opaque; launchers resolve it)
+    model: null, // the coordinator's choice from the harness's model menu (a menu name; launchers resolve it)
+    thinking: null, // and the thinking level for it (else the menu entry's)
     origin: null, // task this one is a follow-up of (scope found while reviewing it)
     reviewer: null, // who must review it: null/'coordinator' (default) or e.g. 'human'
     review: false, // must go through review before done (implied by a reviewer)

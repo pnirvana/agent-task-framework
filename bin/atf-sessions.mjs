@@ -19,7 +19,7 @@ const HELP = `atf-sessions — run ATF agents in ATF's session daemon (no herdr,
   atf-sessions kill <name|id>   end a session (it stays listed until removed)
   atf-sessions rm <name|id>     end and forget a session
   atf-sessions shell [--name N] a shell session in the current directory
-  atf-sessions spawn <task> [--name NAME] [--kind pi] [--agent DEF] [--early] [--fresh|--resume] [--dry-run]
+  atf-sessions spawn <task> [--name NAME] [--kind pi] [--agent DEF] [--model M] [--thinking L] [--early] [--fresh|--resume] [--dry-run]
       (the coordinator's tool, as \`atf spawn\`) start an agent for a task or work package
   atf-sessions coordinate [--plan ID] [--fresh] [--kind pi] [--dry-run]
       start the plan's coordinator (resumes its session; --fresh: a new one, after a handoff)
@@ -152,6 +152,9 @@ function attach(ref) {
   });
 }
 
+const str = (v) => (typeof v === 'string' && v ? v : undefined);
+const modelText = (r) => (r.model || r.thinking ? `, ${[r.model, r.thinking && `thinking ${r.thinking}`].filter(Boolean).join(' ')}` : '');
+
 function spawnCmd() {
   if (!pos[1]) fail('usage: atf-sessions spawn <task> [--name NAME] [--kind K] [--agent DEF] [--early]');
   const root = resolveRoot();
@@ -171,8 +174,8 @@ function spawnCmd() {
     return say(`${target.t.id} → ${target.name} (${kind}): ${force || lp.mode} (${lp.reason})\n  bin: ${agentKinds(B)[kind]?.bin || kind}`);
   }
   try {
-    const r = launchAgent({ backend: B, root, planId, taskId: target.t.id, name: target.name, kind: flags.kind, agent: target.agent, early: !!flags.early, force, extraArgs: flags['--'] || [] });
-    say(`${target.t.id} → ${r.name} (${r.kind}${r.agent ? `, agent ${r.agent}` : ''}, ${r.mode}) in session ${r.pane}`);
+    const r = launchAgent({ backend: B, root, planId, taskId: target.t.id, name: target.name, kind: flags.kind, agent: target.agent, model: str(flags.model), thinking: str(flags.thinking), early: !!flags.early, force, extraArgs: flags['--'] || [] });
+    say(`${target.t.id} → ${r.name} (${r.kind}${r.agent ? `, agent ${r.agent}` : ''}${modelText(r)}, ${r.mode}) in session ${r.pane}`);
   } catch (e) {
     fail(e.message);
   }

@@ -51,7 +51,11 @@ definition's own `model` wins over the plan's and the config's (ATF then passes 
 The coordinator chooses a model per task from a menu the human defines per harness
 (`[sessions.<kind>.models]`: name -> model, thinking, a note on when to use it):
 `atf models`, `atf add|spawn --model NAME [--thinking L]`; outside the menu is refused.
-The choice is recorded on the task. Its own model is the human's (plan, else config).
+The choice is recorded on the task (`model`: the menu name, `thinking`) and resolved by the
+launcher against the menu of the harness that runs it; a recorded name that menu lacks is
+dropped with a note (the plan's or the config's model runs), a name given to `spawn` is
+refused. A work package's choice applies to its leaves unless they have their own. Its own
+model is the human's (plan, else config). herdr: `[<kind>.models]` in its plugin config.
 
 ## Then
 
