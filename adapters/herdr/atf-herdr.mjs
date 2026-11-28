@@ -12,7 +12,7 @@ import { herdr, inHerdr, notify, pluginContext, pluginConfig, discoverRoots, isB
 import { sync } from './lib/sync.mjs';
 import { notifyTick, notifyConfig, clientTtys, SEQ } from './lib/notify.mjs';
 import { chooseBoardSplit, tabLayout, planRebuild, withPlacementLock } from './lib/layout.mjs';
-import { discoverAgents, resolveAgentDef, piArgsForAgent } from './lib/agents.mjs';
+import { agentsFor, agentsText, resolveAgentDef, piArgsForAgent } from './lib/agents.mjs';
 import { agentKinds, agentPlacement, launchAgent, launchCoordinator, lifecycle, lifecycleSweep, stateDir, recordSessionsForEvents, linkNewPlan, launchNewCoordinator, newCoordinatorEnv } from './lib/launch.mjs';
 import { restore, restoreOnStartup, restoreSummary } from './lib/restore.mjs';
 
@@ -52,8 +52,7 @@ const HELP = `atf-herdr — run and watch ATF agents inside herdr
                                agents), report plans without a coordinator
   atf-herdr board              open the task board (toggle) for this project
   atf-herdr overview           open the overview of all known projects (popup)
-  atf-herdr agents             agent definitions spawn --agent can use (pi: ~/.pi/agent/agents/*.md,
-                               .pi/agents/*.md, agents.json); a task's --agent picks one by default
+  atf-herdr agents [--kind K]  agent definitions spawn --agent can use (as atf agents)
   atf-herdr discover           register ATF projects found in any herdr pane
   atf-herdr recover            repair an interrupted board rearrangement (parked panes)
   atf-herdr tui                run the board in the current terminal (also outside herdr,
@@ -163,17 +162,21 @@ function spawnAgent() {
       fail(e.message);
     }
     const lp = launchPlan(s, t.id, name);
-    const kind = flags.kind || pluginConfig().agent_kind || 'pi';
+    const kind = flags.kind || s.harness?.kind || process.env.ATF_AGENT_KIND || pluginConfig().agent_kind || 'pi';
     const cfg = agentKinds()[kind] || {};
     const raw = ((force || lp.mode) === 'resume' ? cfg.resume : cfg.start) || [];
     let used = [...(skillInstalled() ? raw.filter((a, i) => a !== '{skill}' && raw[i + 1] !== '{skill}') : raw), ...(cfg.agent || [])];
     if (agentName) {
-      const def = resolveAgentDef(agentName, path.dirname(root));
-      if (!def) fail(`unknown agent definition "${agentName}" (see \`atf-herdr agents\`)`);
-      const r = piArgsForAgent(def, stateDir());
-      used = [...used, ...r.args];
-      for (const n of r.notes) process.stdout.write(`  note: ${n}\n`);
-      process.stdout.write(`  agent: ${agentName} (${def.source})\n`);
+      if (!cfg.agentDef) fail(`${kind} takes no agent definitions ("${agentName}")`);
+      const pi = cfg.agentDef === 'convert';
+      const def = resolveAgentDef(agentName, path.dirname(root), pi ? 'pi' : kind);
+      if (!def && pi) fail(`unknown agent definition "${agentName}" (see \`atf agents --kind ${kind}\`)`);
+      if (pi) {
+        const r = piArgsForAgent(def, stateDir());
+        used = [...used, ...r.args];
+        for (const n of r.notes) process.stdout.write(`  note: ${n}\n`);
+      } else used = [...used, ...cfg.agentDef.map((a) => a.replace('{agent}', agentName))];
+      process.stdout.write(`  agent: ${agentName} (${def ? def.source : `not in ${kind}'s usual places: ${kind} resolves it`})\n`);
     }
     process.stdout.write(
       `${t.id} → ${name} (${kind}): ${force || lp.mode} (${lp.reason})\n` +
@@ -611,14 +614,10 @@ switch (pos[0]) {
   case 'agents': {
     // agent definitions spawn can use: atf-herdr spawn <task> --agent NAME
     const cwd = flags.root ? path.dirname(flags.root) : resolveRoot({ optional: true }) ? path.dirname(resolveRoot({ optional: true })) : process.cwd();
-    const defs = [...discoverAgents(cwd).values()];
+    const kind = flags.kind || pluginConfig().agent_kind || 'pi';
+    const defs = [...agentsFor(cwd, kind).values()];
     if (flags.json !== undefined || process.argv.includes('--json')) process.stdout.write(JSON.stringify(defs.map(({ systemPrompt, ...d }) => d), null, 2) + '\n');
-    else
-      process.stdout.write(
-        (defs.length
-          ? defs.map((d) => `${d.name.padEnd(16)} ${d.description}\n${' '.repeat(17)}${[d.model && `model ${d.model}`, d.tools?.length && `tools ${d.tools.join(',')}`, d.source].filter(Boolean).join(' · ')}`).join('\n')
-          : 'no agent definitions found (~/.pi/agent/agents/*.md, .pi/agents/*.md, agents.json)') + '\n',
-      );
+    else process.stdout.write(agentsText(defs, kind) + '\n');
     break;
   }
   case 'restore':

@@ -2294,7 +2294,7 @@ n = 2
   const tpl = fs.readFileSync(made.file, 'utf8');
   assert.match(tpl, /^# tool = "git"$/m);
   assert.match(tpl, /^# terminal = \["toast", "bell", "progress"\]/m);
-  assert.deepEqual(parseToml(tpl), { diff: {}, notify: {} }, 'all defaults: nothing set');
+  assert.deepEqual(parseToml(tpl), { diff: {}, notify: {}, sessions: {} }, 'all defaults: nothing set');
   fs.rmSync(path.join(plugin, 'config.toml'));
   assert.deepEqual(parseToml(fs.readFileSync(run(['config', 'init', 'plugin']).file, 'utf8')), {});
   // the project's: written by atf init, commented; ATF's own changes keep the comments
@@ -2612,6 +2612,57 @@ test('harness settings: the plan’s harness and its model / thinking, else the 
     const notes = [];
     assert.deepEqual(harnessArgs(AGENT_KINDS.opencode, 'opencode', { model: 'm', thinking: 'high' }, (m) => notes.push(m)), ['--model', 'm']);
     assert.match(notes[0], /opencode takes no thinking level/);
+  } finally {
+    process.env = saved;
+  }
+});
+
+test('agent definitions: the harness’s NAME.agent.md files, passed as --agent NAME; pi’s converted', async () => {
+  const { dir, run } = sandbox(); // coordinator "lead"
+  run(['add', 'api', '--agent', 'reviewer']);
+  run(['add', 'docs', '--agent', 'ghost']);
+  const root = path.join(dir, '.atf');
+  const planId = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-agents-'));
+  const put = (f, text) => (fs.mkdirSync(path.dirname(f), { recursive: true }), fs.writeFileSync(f, text));
+  put(path.join(home, 'copilot', 'agents', 'helper.agent.md'), '---\ndescription: helps\n---\nbe helpful\n');
+  put(path.join(home, 'copilot', 'agents', 'reviewer.agent.md'), '---\ndescription: the user’s reviewer\n---\n');
+  put(path.join(dir, '.github', 'agents', 'reviewer.agent.md'), '---\ndescription: reviews changes\nmodel: claude-opus-5.5\ntools: [read, search]\n---\nreview\n');
+  put(path.join(dir, '.claude', 'agents', 'r.md'), '---\nname: rev\ndescription: reviews\nmodel: inherit\n---\n');
+  const saved = { ...process.env };
+  const homes = { COPILOT_HOME: path.join(home, 'copilot'), CLAUDE_CONFIG_DIR: path.join(home, 'claude') };
+  Object.assign(process.env, homes, { ATF_ACTOR: 'lead', ATF_ROLE: 'coordinator', ATF_AGENT_KIND: '' });
+  try {
+    const { agentsFor } = await import('../src/agents.mjs');
+    const cop = agentsFor(dir, 'copilot');
+    assert.deepEqual([...cop.keys()].sort(), ['helper', 'reviewer']);
+    assert.equal(cop.get('reviewer').description, 'reviews changes', 'the project’s wins over the user’s');
+    assert.equal(cop.get('reviewer').model, 'claude-opus-5.5');
+    assert.equal(agentsFor(dir, 'claude').get('rev').model, undefined, 'inherit is no model of its own');
+    const listed = run(['agents', '--kind', 'copilot'], homes);
+    assert.equal(listed.kind, 'copilot');
+    assert.deepEqual(listed.agents.map((a) => a.name).sort(), ['helper', 'reviewer']);
+
+    const { launchAgent } = await import('../src/launch.mjs');
+    const opened = [];
+    const state = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-ab-'));
+    const backend = {
+      name: 'fake', config: () => ({}), stateDir: () => state, socket: () => null, agents: () => new Map(), local: () => true, find: () => null,
+      nameTaken: () => false, sessionRef: () => null, begin: () => true, prompt: () => true, close: () => {}, interrupt: () => {},
+      open: (o) => (opened.push(o), { handle: `h${opened.length}` }),
+    };
+    run(['plan', 'update', '--harness', 'copilot', '--agent-model', 'gpt-5-mini', '--agent-thinking', 'low']);
+    assert.equal(run(['agents'], homes).kind, 'copilot', 'the plan’s harness by default');
+    launchAgent({ backend, root, planId, taskId: 'T1', name: 'rv' });
+    let a = opened.at(-1).args.join(' ');
+    assert.ok(a.includes('--agent reviewer'), a);
+    assert.ok(!a.includes('gpt-5-mini') && a.includes('--reasoning-effort low'), 'the definition’s own model wins over the plan’s');
+    // a name ATF does not find is still passed: the harness may know more places
+    launchAgent({ backend, root, planId, taskId: 'T2', name: 'dc' });
+    a = opened.at(-1).args.join(' ');
+    assert.ok(a.includes('--agent ghost') && a.includes('--model gpt-5-mini'), a);
+    // a harness without agent definitions refuses one
+    assert.throws(() => launchAgent({ backend, root, planId, taskId: 'T1', name: 'cx', kind: 'codex' }), /codex takes no agent definitions/);
   } finally {
     process.env = saved;
   }

@@ -192,10 +192,11 @@ show it, or they ask you). Two rules make that work:
    is set: ATF's own sessions, e.g. from the web UI), elsewhere with `atf dispatch`
    (below), never by handing a task to another subagent mechanism directly: work started
    that way is invisible to ATF. `atf spawn <task>` assigns the task, starts a fresh
-   agent in its own session and gives it the task. `atf-herdr agents` lists named
-   agent definitions (e.g. `reviewer`, `worker`); `atf spawn T7 --agent reviewer`
-   (or `atf add … --agent reviewer`) runs a task with one, e.g. a cheaper model for a
-   mechanical task. Delegate **work packages, not loose lists**: put related tasks under
+   agent in its own session and gives it the task. `atf agents` lists the agent
+   definitions the plan's harness offers (the human's `NAME.agent.md` files, e.g.
+   `reviewer`, `worker`, with what each is for); `atf spawn T7 --agent reviewer` (or
+   `atf add … --agent reviewer`) runs a task with one where its description fits the
+   task; without one, the task gets the plain agent. Delegate **work packages, not loose lists**: put related tasks under
    a parent and spawn the parent (`atf spawn T2 --name backend`); the agent works
    through it. `atf list --ready` shows what can start now.
    **Starting a dependent task early**: if a meaningful part of a waiting task can be done

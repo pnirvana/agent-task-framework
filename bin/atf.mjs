@@ -57,7 +57,8 @@ import {
   readConfig,
 } from '../src/store.mjs';
 import { readConfigFile, writeConfigFile } from '../src/toml.mjs';
-import { configPlaces, initConfigFile } from '../src/config.mjs';
+import { configPlaces, initConfigFile, pluginConfigDir, userConfigDir } from '../src/config.mjs';
+import { agentsFor, agentsText } from '../src/agents.mjs';
 
 const HELP = `atf — Agent Task Framework
 
@@ -127,6 +128,9 @@ Tasks (worker)
   atf session <task> <ref> [--kind K] [--for WHO]
                                         record an agent session reference (for resuming)
   atf resume-info <task> [--for WHO]    resume or fresh? (used by launchers)
+  atf agents [--kind K]                 agent definitions the plan's harness offers (Copilot:
+                                        .github/agents, ~/.copilot/agents; Claude Code: .claude/agents;
+                                        opencode: .opencode/agent; pi: .pi/agents): for --agent
   atf spawn <task> [--name N] [--kind K] [--agent A] [--early] [--fresh|--resume]
                                         coordinator: start a new agent for the task in its own
                                         session (herdr pane, or ATF's sessions); it is assigned
@@ -1344,6 +1348,19 @@ const commands = {
       enableAutoRefresh(); // redraws pick up new data as it arrives
       watchLive(render);
     });
+  },
+
+  agents() {
+    // the agent definitions the plan's harness offers (docs/harness-settings-design.md): for
+    // the coordinator to pick one per task (atf add|spawn --agent NAME)
+    const root = findRoot();
+    const planId = root && (FLAGS.plan || getCurrentPlan(root));
+    const plan = planId && fs.existsSync(eventsPath(root, planId)) ? loadPlan(root, planId) : null;
+    // else the default kind of the launcher here (herdr's plugin config, else the session daemon's)
+    const launcherCfg = () => (backendName(process.env) === 'herdr' ? readConfigFile(pluginConfigDir()).data : readConfigFile(userConfigDir()).data?.sessions) || {};
+    const kind = FLAGS.kind || plan?.harness?.kind || process.env.ATF_AGENT_KIND || launcherCfg().agent_kind || 'pi';
+    const defs = [...agentsFor(root ? path.dirname(root) : process.cwd(), kind).values()].map(({ systemPrompt, ...d }) => d);
+    out({ kind, agents: defs }, `${dim(`${kind}${FLAGS.kind ? '' : plan?.harness?.kind ? ' (the plan’s harness)' : ' (the default)'}:`)}\n${agentsText(defs, kind)}`);
   },
 
   'live-kinds'() {

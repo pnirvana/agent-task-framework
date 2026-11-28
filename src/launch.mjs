@@ -74,16 +74,18 @@ export const AGENT_KINDS = {
   // agent: extra args for subagents only (the live extension: what they run and wait for, §14)
   // model / thinking: the flags for the plan's or the config's model and thinking level
   // (docs/harness-settings-design.md); levels: the thinking levels the harness takes
-  pi: { start: ['--skill', '{skill}'], resume: ['--session', '{session}', '--skill', '{skill}'], coordinator: ['-e', '{wake}'], agent: ['-e', '{live}'], prompt: ['{prompt}'], nativeSkill: true, model: ['--model', '{model}'], thinking: ['--thinking', '{thinking}'], levels: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] },
-  claude: { start: [], resume: ['--resume', '{session}'], prompt: ['{prompt}'], model: ['--model', '{model}'], thinking: ['--effort', '{thinking}'], levels: ['low', 'medium', 'high', 'xhigh', 'max'] },
+  // agentDef: how it runs a named agent definition (`{agent}`; the harness resolves the name);
+  // pi: 'convert' (ATF resolves pi's definitions and converts them, src/agents.mjs)
+  pi: { agentDef: 'convert', start: ['--skill', '{skill}'], resume: ['--session', '{session}', '--skill', '{skill}'], coordinator: ['-e', '{wake}'], agent: ['-e', '{live}'], prompt: ['{prompt}'], nativeSkill: true, model: ['--model', '{model}'], thinking: ['--thinking', '{thinking}'], levels: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] },
+  claude: { agentDef: ['--agent', '{agent}'], start: [], resume: ['--resume', '{session}'], prompt: ['{prompt}'], model: ['--model', '{model}'], thinking: ['--effort', '{thinking}'], levels: ['low', 'medium', 'high', 'xhigh', 'max'] },
   // GitHub Copilot CLI: ATF picks the session id ({newsession}) and records it. The
   // coordinator is woken by the ATF Copilot extension (atf-copilot install), which reads
   // ATF_WAKE from the environment (wakeEnv): an extension cannot set the agent's env.
-  copilot: { start: ['--experimental', '--session-id', '{newsession}'], resume: ['--experimental', '--resume', '{session}'], prompt: ['-i', '{prompt}'], wakeEnv: true, nativeSkill: true, model: ['--model', '{model}'], thinking: ['--reasoning-effort', '{thinking}'], levels: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] },
+  copilot: { agentDef: ['--agent', '{agent}'], start: ['--experimental', '--session-id', '{newsession}'], resume: ['--experimental', '--resume', '{session}'], prompt: ['-i', '{prompt}'], wakeEnv: true, nativeSkill: true, model: ['--model', '{model}'], thinking: ['--reasoning-effort', '{thinking}'], levels: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] },
   codex: { start: [], resume: ['resume', '{session}'], prompt: ['{prompt}'], model: ['-m', '{model}'], thinking: ['-c', 'model_reasoning_effort={thinking}'], levels: ['minimal', 'low', 'medium', 'high'] },
   // opencode: the ATF plugin (live view) through its config env; sessions are opencode's
   // own ids (not known at start): agents start fresh from the task's checkpoint
-  opencode: { start: [], env: { OPENCODE_CONFIG_CONTENT: '{opencodeConfig}' }, prompt: ['--prompt', '{prompt}'], nativeSkill: true, model: ['--model', '{model}'] },
+  opencode: { agentDef: ['--agent', '{agent}'], start: [], env: { OPENCODE_CONFIG_CONTENT: '{opencodeConfig}' }, prompt: ['--prompt', '{prompt}'], nativeSkill: true, model: ['--model', '{model}'] },
 };
 
 export function agentKinds(backend) {
@@ -192,15 +194,34 @@ const launcherActor = (backend) => ({ id: `atf-${backend.name}`, role: 'launcher
 // ---------- arguments ----------
 const withoutSkill = (list) => (skillInstalled() ? list.filter((a, i) => a !== '{skill}' && list[i + 1] !== '{skill}') : list);
 
-/** The arguments of an agent definition (pi only), or none. */
-function agentDefArgs(backend, agent, kind, cwd) {
-  if (!agent) return [];
-  if (kind !== 'pi') throw new Error(`agent definitions are supported for pi only ("${agent}", kind is ${kind})`);
-  const def = resolveAgentDef(agent, cwd);
-  if (!def) throw new Error(`unknown agent definition "${agent}" (see \`atf-herdr agents\`)`);
-  const r = piArgsForAgent(def, backend.stateDir());
-  for (const n of r.notes) process.stderr.write(`atf: note: ${n}\n`);
-  return r.args;
+const note = (m) => process.stderr.write(`atf: note: ${m}\n`);
+
+/**
+ * The arguments of an agent definition and of the model and thinking level for `role`.
+ * Copilot, Claude Code, opencode: `--agent NAME`, the harness resolves it; pi: ATF converts
+ * its definition (src/agents.mjs). The model: the task's choice (`over`), else the
+ * definition's own, else the plan's, the config's (docs/harness-settings-design.md).
+ */
+function runArgs(backend, s, kind, kindCfg, role, agent, cwd, over = {}) {
+  const set = harnessSettings(backend, s, kind, role, over);
+  const taskModel = set.from.model === 'task';
+  let defArgs = [];
+  if (agent) {
+    const how = kindCfg.agentDef;
+    if (!how) throw new Error(`${kind} takes no agent definitions ("${agent}")`);
+    const def = resolveAgentDef(agent, cwd, how === 'convert' ? 'pi' : kind);
+    if (how === 'convert') {
+      if (!def) throw new Error(`unknown agent definition "${agent}" (see \`atf agents --kind ${kind}\`)`);
+      const r = piArgsForAgent(def, backend.stateDir(), { model: !taskModel });
+      r.notes.forEach(note);
+      defArgs = r.args;
+    } else {
+      if (!def) note(`agent definition "${agent}" is not in ${kind}'s usual places (atf agents --kind ${kind}); passed on: ${kind} resolves it`);
+      defArgs = how.map((a) => a.replace('{agent}', agent));
+    }
+    if (def?.model && !taskModel) set.model = null; // the definition's own model decides
+  }
+  return [...harnessArgs(kindCfg, kind, set), ...defArgs];
 }
 
 /** Fill a kind's placeholders. */
@@ -268,20 +289,19 @@ export function launchAgent({ backend, root, planId, taskId, name, kind, agent, 
     : target;
   // agent definition: explicit, else the task's, else its work package's
   agent = agent || leaf.agent || target.agent || [...leaf.path].reverse().map((id) => s.tasks[id].agent).find(Boolean) || null;
-  const agentArgs = agentDefArgs(backend, agent, kind, path.dirname(root));
   const lp = launchPlan(s, leaf.id, name);
   let mode = force || lp.mode;
   if (mode === 'resume' && !lp.session && !force) mode = 'fresh';
   const session = lp.session?.ref;
   if (mode === 'resume' && (!kindCfg.resume || !session)) mode = 'fresh'; // agent kind can't resume: fresh + checkpoint
   if (mode === 'resume' && lp.session?.kind && lp.session.kind !== kind && !force) mode = 'fresh'; // another harness's session
-  const setArgs = harnessArgs(kindCfg, kind, harnessSettings(backend, s, kind, 'agent'));
+  const setArgs = runArgs(backend, s, kind, kindCfg, 'agent', agent, path.dirname(root));
 
   const env = agentEnv(backend, root, { ATF_PLAN: planId, ATF_ACTOR: name, ATF_ROLE: 'subagent', ATF_LIFECYCLE: lifecycle(backend), ...kindEnv(kindCfg) });
   const newSession = crypto.randomUUID();
   const kindArgs = [...withoutSkill(mode === 'resume' ? kindCfg.resume : kindCfg.start || []), ...(kindCfg.agent || [])];
   const known = mode === 'resume' ? session : kindArgs.includes('{newsession}') ? newSession : null;
-  const args = [...fill(kindArgs, { skill: SKILL_DIR, session, newsession: newSession, live: LIVE_EXT }), ...setArgs, ...agentArgs, ...extraArgs];
+  const args = [...fill(kindArgs, { skill: SKILL_DIR, session, newsession: newSession, live: LIVE_EXT }), ...setArgs, ...extraArgs];
   const opened = backend.open({ role: 'subagent', name, label: name, kind, kindCfg, args, env, cwd: path.dirname(root), root, task: target.id, place });
   // register before anything writes to the plan: hooks fired by the assignment below
   // must already know this agent was just launched (no duplicate kickoff nudge)
@@ -332,7 +352,7 @@ export function launchCoordinator({ backend, root, planId, fresh = false, kind, 
   running = where.running;
   // (a session of another harness is not resumed: fresh, from the checkpoint)
   const mode = !fresh && s.session?.ref && kindCfg.resume && (!s.session.kind || s.session.kind === kind) ? 'resume' : 'fresh';
-  const setArgs = harnessArgs(kindCfg, kind, harnessSettings(backend, s, kind, 'coordinator'));
+  const setArgs = runArgs(backend, s, kind, kindCfg, 'coordinator', agent, path.dirname(root));
   if (dryRun) return { name, pane: running?.handle ?? null, mode: running && !fresh ? 'running' : mode, session: mode === 'resume' ? s.session.ref : null, leftover: where.leftover ?? null };
   if (running) {
     if (!fresh) return { name, pane: running.handle, mode: 'running' };
@@ -359,7 +379,7 @@ export function launchCoordinator({ backend, root, planId, fresh = false, kind, 
   const hname = backend.nameTaken(name) ? `${name}-${s.id.slice(-4)}` : name;
   const newSession = crypto.randomUUID();
   const kindArgs = [...withoutSkill(mode === 'resume' ? kindCfg.resume : kindCfg.start || []), ...(kindCfg.coordinator || [])];
-  const args = [...fill(kindArgs, { skill: SKILL_DIR, session: mode === 'resume' ? s.session.ref : '', newsession: newSession, wake: WAKE_EXT }), ...setArgs, ...agentDefArgs(backend, agent, kind, path.dirname(root))];
+  const args = [...fill(kindArgs, { skill: SKILL_DIR, session: mode === 'resume' ? s.session.ref : '', newsession: newSession, wake: WAKE_EXT }), ...setArgs];
   const opened = backend.open({ role: 'coordinator', name: hname, actor: name, label: `plan: ${s.title}`, kind, kindCfg, args, env, cwd: path.dirname(root), root, place: where });
   updateRegistry(backend, (reg) => {
     reg[regKey(root, name)] = { name: hname, actor: name, role: 'coordinator', kind, agent: agent || null, root, plan: planId, pane: opened.handle, workspace: opened.workspace ?? null, socket: backend.socket(), launchedAt: Date.now() };
@@ -382,7 +402,7 @@ export function launchNewCoordinator({ backend, root, place = {}, kind, agent, p
   const kindCfg = agentKinds(backend)[kind] || { start: [] };
   const newSession = crypto.randomUUID();
   const kindArgs = withoutSkill([...(kindCfg.start || []), ...(kindCfg.coordinator || [])]);
-  const args = [...fill(kindArgs, { skill: SKILL_DIR, newsession: newSession, wake: WAKE_EXT }), ...harnessArgs(kindCfg, kind, harnessSettings(backend, null, kind, 'coordinator')), ...agentDefArgs(backend, agent, kind, path.dirname(root))];
+  const args = [...fill(kindArgs, { skill: SKILL_DIR, newsession: newSession, wake: WAKE_EXT }), ...runArgs(backend, null, kind, kindCfg, 'coordinator', agent, path.dirname(root))];
   const hname = backend.nameTaken(name) ? `${name}-${crypto.randomUUID().slice(0, 4)}` : name;
   const env = newCoordinatorEnv(backend, root, kind);
   const opened = backend.open({ role: 'new', name: hname, actor: name, label: 'new plan', kind, kindCfg, args, env, cwd: path.dirname(root), root, place });

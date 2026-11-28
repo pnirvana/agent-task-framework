@@ -1,7 +1,14 @@
 // Agent definitions ("profiles") that `atf spawn --agent NAME` can run tasks with.
 //
-// ATF itself only stores the name (task.agent). This module resolves names to pi
-// agent definitions, in the two formats used with pi:
+// ATF itself only stores the name (task.agent). Copilot, Claude Code and opencode resolve
+// a name themselves (`--agent NAME`, docs/harness-settings-design.md): ATF only lists what
+// they would find (`atf agents`), from their usual places:
+//  - Copilot: ~/.copilot/agents/*.agent.md ($COPILOT_HOME), .github/agents/*.agent.md
+//  - Claude Code: ~/.claude/agents/*.md ($CLAUDE_CONFIG_DIR), .claude/agents/*.md
+//  - opencode: ~/.config/opencode/agent(s)/*.md, .opencode/agent(s)/*.md
+// project places in the project folder and its parents up to the repository's root (the
+// nearest wins). pi has no such flag: ATF resolves names to pi agent definitions itself and
+// converts them to pi's arguments, in the two formats used with pi:
 //  - pi's subagent extension: Markdown with frontmatter (name, description, tools,
 //    model) whose body is the system prompt, in ~/.pi/agent/agents/*.md and the
 //    nearest project .pi/agents/*.md
@@ -83,8 +90,74 @@ export function discoverAgents(cwd = process.cwd()) {
   return map;
 }
 
-export function resolveAgentDef(name, cwd) {
-  return discoverAgents(cwd).get(name) || null;
+const xdg = () => process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+/** Where each harness looks for NAME.agent.md / NAME.md: its home dirs, project-relative dirs. */
+export const AGENT_DIRS = {
+  copilot: { home: () => [path.join(process.env.COPILOT_HOME || path.join(os.homedir(), '.copilot'), 'agents')], project: [path.join('.github', 'agents')] },
+  claude: { home: () => [path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'agents')], project: [path.join('.claude', 'agents')] },
+  opencode: { home: () => [path.join(xdg(), 'opencode', 'agent'), path.join(xdg(), 'opencode', 'agents')], project: [path.join('.opencode', 'agent'), path.join('.opencode', 'agents')] },
+};
+
+/** The project folder and its parents up to the repository's root (or home, or /), nearest first. */
+function projectDirs(cwd) {
+  const out = [];
+  const home = os.homedir();
+  for (let d = path.resolve(cwd); ; d = path.dirname(d)) {
+    if (d === home) break; // home's own places are the user's, not a project's
+    out.push(d);
+    if (fs.existsSync(path.join(d, '.git')) || path.dirname(d) === d) break;
+  }
+  return out;
+}
+
+/** A harness's NAME.agent.md / NAME.md files in `dir`: name (frontmatter, else the file's), description, model. */
+function fromAgentFiles(dir, scope) {
+  let entries = [];
+  try {
+    entries = fs.readdirSync(dir).filter((f) => f.endsWith('.md'));
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const f of entries) {
+    try {
+      const { fm } = parseFrontmatter(fs.readFileSync(path.join(dir, f), 'utf8'));
+      const name = typeof fm.name === 'string' && fm.name ? fm.name : f.replace(/(\.agent)?\.md$/, '');
+      const model = typeof fm.model === 'string' && fm.model && fm.model !== 'inherit' ? fm.model : undefined;
+      out.push({ name, description: typeof fm.description === 'string' ? fm.description : '', model, tools: toolList(fm.tools), source: `${scope}:${path.join(dir, f)}` });
+    } catch {}
+  }
+  return out;
+}
+
+/** The agent definitions `kind` would find from `cwd`, keyed by name (nearest wins). */
+function discoverHarnessAgents(cwd, kind) {
+  const where = AGENT_DIRS[kind];
+  const map = new Map();
+  if (!where) return map;
+  const add = (list) => list.forEach((a) => map.set(a.name, a));
+  for (const d of where.home()) add(fromAgentFiles(d, 'user'));
+  for (const d of projectDirs(cwd).reverse()) for (const rel of where.project) add(fromAgentFiles(path.join(d, rel), 'project'));
+  return map;
+}
+
+/** All agent definitions `kind` can run, visible from `cwd`, keyed by name. */
+export function agentsFor(cwd = process.cwd(), kind = 'pi') {
+  return kind === 'pi' ? discoverAgents(cwd) : discoverHarnessAgents(cwd, kind);
+}
+
+export function resolveAgentDef(name, cwd, kind = 'pi') {
+  return agentsFor(cwd, kind).get(name) || null;
+}
+
+/** `atf agents`: one entry per definition, or where `kind` looks when there is none. */
+export function agentsText(defs, kind) {
+  if (defs.length)
+    return defs.map((d) => `${d.name.padEnd(16)} ${d.description || ''}\n${' '.repeat(17)}${[d.model && `model ${d.model}`, d.tools?.length && `tools ${d.tools.join(',')}`, d.source].filter(Boolean).join(' · ')}`).join('\n');
+  const where = AGENT_DIRS[kind];
+  if (kind === 'pi') return 'no agent definitions for pi (~/.pi/agent/agents/*.md, .pi/agents/*.md, agents.json)';
+  if (!where) return `${kind} takes no agent definitions`;
+  return `no agent definitions for ${kind} (${[...where.home(), ...where.project].map((d) => d.replace(os.homedir(), '~')).join(', ')})`;
 }
 
 /**
@@ -93,10 +166,10 @@ export function resolveAgentDef(name, cwd) {
  * allowlist that lacks it; the definition's prompt still sets its boundaries.
  * The prompt is written to a file in `stateDir` (kept, so resumes can use it too).
  */
-export function piArgsForAgent(def, stateDir) {
+export function piArgsForAgent(def, stateDir, { model = true } = {}) {
   const args = [];
   const notes = [];
-  if (def.model) args.push('--model', def.model);
+  if (def.model && model) args.push('--model', def.model);
   if (def.tools?.length) {
     const tools = def.tools.includes('bash') ? def.tools : [...def.tools, 'bash'];
     if (tools !== def.tools) notes.push(`added "bash" to ${def.name}'s tools so it can run atf`);

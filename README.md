@@ -211,7 +211,7 @@ atf-herdr coordinate                         # the plan's coordinator (resumes i
 # the coordinator then starts subagents:
 atf-herdr spawn T1 --name worker-1           # pane + pi + kickoff prompt for task T1
 atf-herdr spawn T2 --name backend            # T2 is a parent task: a whole work package
-atf-herdr spawn T3 --agent reviewer           # run it as a named pi agent definition
+atf-herdr spawn T3 --agent reviewer           # run it as a named agent definition
 atf-herdr spawn T5 --early                    # before its dependencies are done (then blocks --on them)
 atf-herdr spawn T4 --name worker-2 --kind claude
 ```
@@ -222,8 +222,10 @@ starts the agent with `ATF_DIR/ATF_PLAN/ATF_ACTOR/ATF_ROLE` and `atf` on PATH, a
 task or package and sends the kickoff prompt. With `atf skill install` agents discover the
 skill themselves; otherwise pi gets `--skill` and other kinds are told to read
 `skill/atf/SKILL.md`. `--agent NAME` (or `atf add … --agent NAME` on the task) runs it as one
-of your pi agent definitions (`~/.pi/agent/agents/*.md`, `.pi/agents/*.md`, `agents.json`;
-list them with `atf-herdr agents`). Subagents start fresh by default (`--resume` resumes the
+of your agent definitions: Copilot, Claude Code and opencode get `--agent NAME` and resolve
+it themselves (`NAME.agent.md` in `.github/agents`, `~/.copilot/agents`; `.claude/agents`;
+`.opencode/agent`), pi's are converted by ATF (`~/.pi/agent/agents/*.md`, `.pi/agents/*.md`,
+`agents.json`). `atf agents` lists what the plan's harness offers. Subagents start fresh by default (`--resume` resumes the
 session that worked on the task before) and their panes are closed once they finished.
 They are never relaunched: the coordinator starts a new agent when a task comes back.
 Details: [adapters/herdr/README.md](adapters/herdr/README.md).

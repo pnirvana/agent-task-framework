@@ -41,7 +41,10 @@ in pi, `sonnet` in Claude Code): every model setting belongs to one harness.
 The standard `NAME.agent.md` files, resolved by the harness itself: ATF passes
 `--agent NAME` (Copilot, Claude Code, opencode). pi keeps its own folders and ATF's
 conversion (`src/agents.mjs`). `atf agents` lists what the plan's harness offers (name,
-description, model) from the harness's usual places, for the coordinator to choose.
+description, model) from the harness's usual places, for the coordinator to choose. A name ATF
+does not find there is still passed on (with a note): the harness may know more places. A
+definition's own `model` wins over the plan's and the config's (ATF then passes no
+`--model`); a task's choice from the menu (step 3) wins over it. codex takes none.
 
 ## The coordinator's model menu (step 3)
 
