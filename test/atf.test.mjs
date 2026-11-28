@@ -3035,6 +3035,7 @@ test('atf-web: herdr’s agents count as running; their panes are mirrored and t
   assert.match(frameOf('a\nb\n', 5), /\x1b\[1;1H\x1b\[0ma\x1b\[0m\x1b\[K\x1b\[2;1H/);
   assert.ok(frameOf('a\nb\nprompt', 2).includes('prompt') && !frameOf('a\nb\nprompt', 2).includes('\x1b[0ma\x1b'), 'more lines than rows: the last ones');
   assert.ok(!frameOf('a\nb', 2).includes('\x1b[J'), 'a full screen: nothing cleared after its last row');
+  assert.ok(frameOf('a\nb', 5).endsWith('\x1b[5;1H'), 'the cursor ends at the start of the bottom row (typing never scrolls sideways)');
 
   const { dir, env, run } = sandbox(); // coordinator "lead"
   run(['add', 'api']);

@@ -217,6 +217,9 @@ export function frameOf(text, rows) {
   // clear what is below (a full screen has nothing below: moving past the last row would
   // land on it, and clear it)
   if (!rows || shown.length < rows) out += `\x1b[${shown.length + 1};1H\x1b[0m\x1b[J`;
+  // the cursor (hidden) to the start of the bottom row: the browser's input field follows it,
+  // and typing scrolls it into view: there, never sideways off the left (where prompts are)
+  out += `\x1b[${rows || Math.max(1, shown.length)};1H`;
   return out;
 }
 
