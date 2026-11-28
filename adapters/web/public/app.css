@@ -23,7 +23,8 @@
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
 body {
-  display: grid; grid-template-rows: 38px minmax(0, 1fr) 5px var(--h-terms);
+  /* the terminal never leaves the panels above less than 120px (a size saved in a taller window too) */
+  display: grid; grid-template-rows: 38px minmax(0, 1fr) 5px min(var(--h-terms), calc(100vh - 163px));
   background: var(--crust); color: var(--fg); font: 13px/1.45 var(--ui); overflow: hidden;
 }
 /* hidden: the terminal's rows shrink to nothing (the rail brings it back) */
@@ -59,7 +60,7 @@ kbd { font: 11px var(--mono); color: var(--subtext0); background: var(--surface0
 /* ---------- the cockpit ---------- */
 /* the columns: the rail, Plans, Needs you / Your tasks, In flight; a hidden panel's column
    (or row) shrinks to nothing and keeps its place in the grid */
-#cockpit { --c-plans: var(--w-plans); --g-plans: 5px; --c-left: var(--w-needs); --g-left: 5px; display: grid; min-height: 0; grid-template-columns: 40px var(--c-plans) var(--g-plans) var(--c-left) var(--g-left) minmax(0, 1fr); }
+#cockpit { --c-plans: var(--w-plans); --g-plans: 5px; --c-left: var(--w-needs); --g-left: 5px; display: grid; min-height: 0; overflow: hidden; grid-template-rows: minmax(0, 1fr); /* its panels stay in it, however low */ grid-template-columns: 40px var(--c-plans) var(--g-plans) var(--c-left) var(--g-left) minmax(0, 1fr); }
 body.hide-plans #cockpit { --c-plans: 0px; --g-plans: 0px; }
 body.hide-needs.hide-todos #cockpit { --c-left: 0px; --g-left: 0px; }
 body.hide-plans #plans, body.hide-plans [data-col=plans], body.hide-needs.hide-todos #leftcol, body.hide-needs.hide-todos [data-col=needs] { visibility: hidden; }
@@ -69,7 +70,7 @@ body.hide-todos #leftcol { grid-template-rows: minmax(0, 1fr) 0 0; }
 body.hide-needs #needs, body.hide-todos #todos, body.hide-needs [data-row=needs], body.hide-todos [data-row=needs] { visibility: hidden; }
 .panel > header .hide { margin-left: 2px; margin-right: -6px; text-transform: none; }
 /* the rail: an icon per panel, lit when shown; badges say what a hidden panel holds */
-#rail { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 0; background: var(--crust); border-right: 1px solid var(--line); }
+#rail { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 0; min-height: 0; overflow: hidden; background: var(--crust); border-right: 1px solid var(--line); }
 #rail svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 #rail svg circle[r^='.'] { fill: currentColor; }
 #rail button { position: relative; width: 32px; height: 32px; border: 0; border-radius: 6px; background: none; color: var(--overlay1); font-size: 15px; cursor: pointer; display: grid; place-items: center; }

@@ -1411,7 +1411,7 @@ bell();
         if (col) save(col === 'plans' ? 'w-plans' : 'w-needs', `${Math.round(Math.max(220, Math.min(innerWidth * 0.4, start.width + (ev.clientX - x0))))}px`);
         else if (row === 'needs') save('h-needs', `${Math.round(Math.max(90, Math.min($('#leftcol').getBoundingClientRect().height - 90, start.height + (ev.clientY - y0))))}px`);
         // the terminals never get too small to follow a conversation (about 10 rows)
-        else save('h-terms', `${Math.round(Math.max(210, Math.min(innerHeight * 0.85, start.height - (ev.clientY - y0))))}px`);
+        else save('h-terms', `${Math.round(Math.max(210, Math.min(innerHeight - 163, start.height - (ev.clientY - y0))))}px`);
       };
       const up = () => {
         g.classList.remove('drag');
