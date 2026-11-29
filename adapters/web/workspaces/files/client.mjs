@@ -808,12 +808,18 @@ export default function mount(host, atf) {
       el('span', { class: 'fx-meta fx-pos' }),
       f?.size != null ? el('span', { class: 'fx-meta' }, `${(f.size / 1024).toFixed(f.size < 10240 ? 1 : 0)} KB${f.truncated ? ' · first 2 MB' : ''}`) : '',
       el('span', { class: 'grow' }),
-      marks.map((m) => [el('a', { class: 'tag task', title: `${m.task} of ${m.title}: open the task`, onclick: () => atf.openTask(m.key, m.task) }, m.task), S.diff.get(path)?.task === m.task && S.diff.get(path)?.key === m.key ? '' : el('a', { class: 'fx-link', title: `what ${m.task} changed in this file`, onclick: () => showDiff(path, m) }, 'diff')]),
-      // the combined diff: what all of a plan's tasks changed in this file together (the final change)
-      // (only when two tasks or more of the plan changed it: else it is that task's diff)
-      [...new Map(marks.map((m) => [m.key, m])).values()].filter((m) => marks.filter((x) => x.key === m.key).length > 1).map((m) =>
-        S.diff.get(path)?.key === m.key && S.diff.get(path)?.task == null ? '' : el('a', { class: 'fx-link', title: `what all tasks of ${m.title} changed in this file together (the final change)`, onclick: () => showDiff(path, { key: m.key, task: null, title: m.title }) }, new Set(marks.map((x) => x.key)).size > 1 ? `all (${m.title})` : 'all'),
-      ),
+      // the tasks that changed it (a click: the task in the details); per plan one "diff": what all
+      // its tasks changed in the file together (the final change); in a diff, a switcher: all · T1 · …
+      marks.map((m) => el('a', { class: 'tag task', title: `${m.task} of ${m.title}: open the task`, onclick: () => atf.openTask(m.key, m.task) }, m.task)),
+      [...new Map(marks.map((m) => [m.key, m])).values()].map((m) => {
+        const dv = S.diff.get(path);
+        const many = new Set(marks.map((x) => x.key)).size > 1;
+        if (!dv || dv.key !== m.key)
+          return el('a', { class: 'fx-link', title: `what ${m.title}'s tasks changed in this file (together)`, onclick: () => showDiff(path, { key: m.key, task: null, title: m.title }) }, many ? `diff (${m.title})` : 'diff');
+        const mine = marks.filter((x) => x.key === m.key);
+        const opt = (label, task, title) => el('button', { class: `fx-seg${dv.task === task ? ' on' : ''}`, title, onclick: () => dv.task !== task && showDiff(path, { key: m.key, task, title: m.title }) }, label);
+        return el('span', { class: 'fx-segs' }, opt('all', null, `what all tasks of ${m.title} changed in this file together`), mine.map((x) => opt(x.task, x.task, `what ${x.task} changed in this file`)));
+      }),
       S.diff.has(path) ? el('button', { class: 'btn', title: 'back to the file (esc)', onclick: () => (S.diff.delete(path), drawMain()) }, '← File') : '',
       md ? el('button', { class: 'btn', onclick: () => (S.mode.set(path, S.mode.get(path) === 'rendered' ? 'source' : 'rendered'), drawMain()) }, S.mode.get(path) === 'rendered' ? 'Source' : 'Rendered') : '',
       busy(path).length ? el('span', { class: 'tag busy', title: `${busy(path).map((m) => `${m.task} (${m.title})`).join(', ')}: in progress, it changed this file; an agent may be editing it` }, `${busy(path).map((m) => m.task).join(', ')} working`) : '',

@@ -91,3 +91,9 @@ body.fx-resizing, body.fx-resizing * { cursor: col-resize !important; user-selec
 .fx-drow.dmeta { color: var(--fg-dim); }
 .fx-drow.cur { box-shadow: inset 2px 0 0 var(--accent); background-image: linear-gradient(color-mix(in srgb, var(--accent) 18%, transparent), color-mix(in srgb, var(--accent) 18%, transparent)); }
 .fx-main:not(:focus-within) .fx-drow.cur { box-shadow: inset 2px 0 0 var(--surface2); background-image: linear-gradient(color-mix(in srgb, var(--overlay1) 12%, transparent), color-mix(in srgb, var(--overlay1) 12%, transparent)); }
+/* the diff's switcher: all · T1 · T2 */
+.fx-segs { display: inline-flex; border: 1px solid var(--surface1); border-radius: 4px; overflow: hidden; }
+.fx-seg { background: none; border: 0; border-right: 1px solid var(--surface1); padding: 1px 8px; font: 600 11px var(--mono); color: var(--subtext0); cursor: pointer; }
+.fx-seg:last-child { border-right: 0; }
+.fx-seg:hover { color: var(--fg); background: var(--surface0); }
+.fx-seg.on { color: var(--crust); background: var(--accent); }
