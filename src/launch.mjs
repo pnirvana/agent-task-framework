@@ -456,13 +456,13 @@ export function launchCoordinator({ backend, root, planId, fresh = false, kind, 
  * the human and creates the plan itself (`atf plan new`); the hook then ties that plan to
  * this coordinator (linkNewPlan). `place` is the backend's (herdr: {pane} to start in).
  */
-export function launchNewCoordinator({ backend, root, place = {}, kind, agent, prompt = null }) {
+export function launchNewCoordinator({ backend, root, place = {}, kind, agent, model, thinking, prompt = null }) {
   const name = resolveActor().id;
   kind = kind || defaultKind(backend, root);
   const kindCfg = agentKinds(backend)[kind] || { start: [] };
   const newSession = crypto.randomUUID();
   const kindArgs = withoutSkill([...(kindCfg.start || []), ...(kindCfg.coordinator || [])]);
-  const run = runArgs(backend, null, kind, kindCfg, 'coordinator', agent, path.dirname(root), {}, root);
+  const run = runArgs(backend, null, kind, kindCfg, 'coordinator', agent, path.dirname(root), { model, thinking }, root);
   const args = [...fill(kindArgs, { skill: SKILL_DIR, newsession: newSession, wake: WAKE_EXT }), ...run.args];
   const hname = backend.nameTaken(name) ? `${name}-${crypto.randomUUID().slice(0, 4)}` : name;
   const env = newCoordinatorEnv(backend, root, kind);

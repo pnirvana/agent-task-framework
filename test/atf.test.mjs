@@ -3056,6 +3056,23 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     assert.equal((await post('/api/settings', { scope: 'project', root: plan.root, text: 'changes = [' })).status, 400);
     assert.equal((await (await post('/api/settings', { scope: 'project', root: plan.root, text: '# mine\nchanges = "artifacts"\n' })).json()).data.changes, 'artifacts');
 
+    // new plans: places are shortcuts; any folder works; the folder becomes a project
+    const placeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-place-'));
+    assert.equal((await post('/api/settings', { scope: 'user', changes: [{ path: ['web', 'places', 'code'], value: { dir: placeDir, about: 'code projects' } }] })).status, 200);
+    assert.equal((await post('/api/settings', { scope: 'user', changes: [{ path: ['web', 'places', 'bad'], value: { dir: 'relative/x' } }] })).status, 400, 'a place is an absolute folder');
+    const np = await get('/api/newplan');
+    assert.deepEqual(np.places.map((x) => [x.name, x.dir, x.about]), [['code', placeDir, 'code projects']]);
+    fs.mkdirSync(path.join(placeDir, 'existing'));
+    assert.deepEqual((await get(`/api/folders?path=${encodeURIComponent(placeDir)}`)).dirs, ['existing']);
+    assert.equal((await post('/api/plans', { where: { place: 'code', name: '../escape' }, how: 'create', title: 'x' })).status, 400, 'a folder name, not a path');
+    const made = await (await post('/api/plans', { where: { place: 'code', name: 'refunds' }, how: 'create', title: 'Refunds', goal: 'idempotent', kind: 'copilot', model: 'auto', start: false })).json();
+    assert.equal(made.ok, true, made.message);
+    assert.ok(fs.existsSync(path.join(placeDir, 'refunds', '.atf', 'plans', made.plan)), 'its own folder, an ATF project');
+    const ov2 = await get('/api/overview');
+    const mine = ov2.projects.find((x) => x.dir === fs.realpathSync(path.join(placeDir, 'refunds')))?.plans[0];
+    assert.equal(mine?.st?.title, 'Refunds', 'registered: the cockpit shows it');
+    assert.deepEqual(mine.st.harness, { kind: 'copilot', coordinator: { model: 'auto' }, agent: {} });
+
     // the search: closed plans' tasks and documents (open ones come with the overview)
     assert.deepEqual((await get('/api/search')).plans, [], 'no closed plans yet');
     run(['plan', 'update', '--doc', 'README.md']);

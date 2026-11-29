@@ -6,6 +6,7 @@
 // comments kept. "Edit the file" edits it as text (saved with its button). A view keeps its
 // form while the cockpit refreshes; it is drawn anew when it loads or a change is saved.
 import { h, api, q, toast } from './util.js';
+import { folderPicker } from './folders.js';
 
 let ctx = null; // {projects(), themes, applyTheme(id), look(), setLook(look), openScope(), refresh(view), resetLayout()}
 export const initSettings = (c) => (ctx = c);
@@ -142,6 +143,7 @@ function fileSettings(v) {
 }
 
 function settingRow(v, s) {
+  if (s.type === 'places') return placesEditor(v, s);
   const rt = v.rt;
   const cur = valueOf(rt, s.path);
   const shown = cur === undefined ? s.default : cur;
@@ -170,6 +172,72 @@ function settingRow(v, s) {
     ctl = h('span', { class: 'tx' }, h('input', { class: 'field', 'data-k': k, value: cur ?? '', placeholder: s.default ? `default: ${s.default}` : '', list: s.suggest ? `dl-${keyOf(s.path)}` : null, spellcheck: 'false', onchange: (e) => set(e.target.value.trim() === '' ? null : e.target.value) }), list);
   }
   return row(s.label, ctl, st, st.err ?? s.help, cur !== undefined ? () => edit(v, s.path, null) : null, !!st.err);
+}
+/**
+ * [web.places]: the folders new plans get a folder of their own in (the New plan page's
+ * shortcuts). Each folder can be typed or picked with the folder browser (folders.js); a
+ * new place is added in the row under the list.
+ */
+function placesEditor(v, s) {
+  const rt = v.rt;
+  const places = valueOf(rt, s.path) || {};
+  const err = rt.err?.k?.startsWith(`${keyOf(s.path)}.`) ? rt.err.msg : null;
+  const put = (name, e) => edit(v, [...s.path, name], e);
+  const np = (rt.newPlace ??= { name: '', dir: '', about: '' });
+  // the folder browser, for one place's folder (its name) or the new one ('+')
+  const browse = (key, start) => {
+    rt.placePicker = {
+      key,
+      picker: folderPicker({
+        start: start || '~',
+        onUse: (dir) => {
+          rt.placePicker = null;
+          if (key === '+') ((np.dir = dir), redraw(v));
+          else put(key, { ...places[key], dir });
+        },
+        onClose: () => ((rt.placePicker = null), redraw(v)),
+      }),
+    };
+    redraw(v);
+  };
+  const pickerFor = (key) => (rt.placePicker?.key === key ? rt.placePicker.picker.el : '');
+  const add = () => {
+    const name = np.name.trim();
+    if (!/^[\w.-]{1,40}$/.test(name)) return toast('a name for the place: letters, digits, . - _', true);
+    if (places[name]) return toast(`there is a place ${name} already`, true);
+    if (!np.dir.trim()) return toast('its folder: type it, or Browse…', true);
+    put(name, { dir: np.dir.trim(), about: np.about.trim() || undefined });
+    rt.newPlace = null;
+  };
+  // a place: its name (and ×), its folder (Browse…), what goes there; each line the full width
+  const block = (key, head, dirInput, aboutInput) =>
+    h('div', { class: `place${key === '+' ? ' new' : ''}` }, h('div', { class: 'pl-h' }, head), h('div', { class: 'tx' }, dirInput, h('button', { class: 'btn', onclick: () => browse(key, dirInput.value) }, 'Browse…')), pickerFor(key), aboutInput);
+  return h(
+    'div',
+    { class: 'srow wide' },
+    h('label', {}, s.label),
+    h(
+      'div',
+      { class: 'ctl col places' },
+      Object.entries(places).map(([name, p]) =>
+        block(
+          name,
+          [h('b', { class: 'mono' }, name), h('button', { class: 'icon', title: 'remove it (its folder stays)', onclick: () => put(name, null) }, '×')],
+          h('input', { class: 'field', 'data-k': `place.${name}.dir`, value: p.dir ?? '', placeholder: 'its folder', spellcheck: 'false', onchange: (e) => put(name, { ...p, dir: e.target.value.trim() }) }),
+          h('input', { class: 'field', 'data-k': `place.${name}.about`, value: p.about ?? '', placeholder: 'what goes there (optional)', onchange: (e) => put(name, { ...p, about: e.target.value }) }),
+        ),
+      ),
+      block(
+        '+',
+        [h('input', { class: 'field name', 'data-k': 'place.+.name', value: np.name, placeholder: 'a new place: its name, e.g. code', spellcheck: 'false', oninput: (e) => (np.name = e.target.value) }), h('button', { class: 'btn primary', onclick: add }, 'Add')],
+        h('input', { class: 'field', 'data-k': 'place.+.dir', value: np.dir, placeholder: 'its folder, e.g. ~/dev/projects', spellcheck: 'false', oninput: (e) => (np.dir = e.target.value) }),
+        h('input', { class: 'field', 'data-k': 'place.+.about', value: np.about, placeholder: 'what goes there (optional)', oninput: (e) => (np.about = e.target.value), onkeydown: (e) => e.key === 'Enter' && add() }),
+      ),
+      err ? h('span', { class: 'err' }, err) : '',
+    ),
+    h('span', { class: 'src' }),
+    h('div', { class: 'help' }, s.help),
+  );
 }
 const isTheme = (s) => s.path.join('.') === 'web.theme';
 /** The themes in their order and groups (Catppuccin, IntelliJ IDEA, Popular), as the cockpit lists them; others after. */

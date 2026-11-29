@@ -269,6 +269,14 @@ Layout (herdr's workspaces plus the board):
   the field is left): atf-web checks it (`POST /api/settings`) and writes it in place,
   comments kept (`updateToml`); a refused value shows why on its row. "Edit the file" edits
   the TOML as text, saved with its button (it must parse).
+- **New plan:** in the details (+ on Plans, `>new plan`, the empty Plans panel). Where: one
+  of your places (`[web.places]` in your settings, atf-web's only: shortcuts to the folders
+  new projects go in; a new folder of its own there), a project the cockpit knows, or any
+  folder (picked with a folder browser; created, and made an ATF project, if needed). How:
+  "Talk it through" (a new-plan coordinator starts there with what you wrote; its terminal is
+  under "New plans" until it creates the plan, then under the plan) or "Create it now"
+  (title, goal, documents; its coordinator started if you like). Harness, model and thinking
+  level as for Start coordinator. `POST /api/plans`; the framework is unchanged.
 - **Code:** ES modules, no framework, no build. Small helpers for rendering lists and
   keyboard handling written here. xterm.js and its fit and WebGL addons are the only
   third-party code (§11).

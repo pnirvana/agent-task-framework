@@ -30,6 +30,7 @@ export const SCOPES = {
 export const SETTINGS = [
   // ---- yours
   { scope: 'user', group: 'The web UI', path: ['web', 'theme'], type: 'choice', choices: 'themes', default: 'macchiato', label: 'Theme', help: 'The cockpit’s colours, in every browser. Applies at once.' },
+  { scope: 'user', group: 'The web UI', path: ['web', 'places'], type: 'places', default: null, label: 'Places for new plans', help: 'Shortcuts on the “New plan” page: a new plan gets a folder of its own in one of these (any other folder can be picked too). atf-web’s only.' },
   { scope: 'user', group: 'Changes', path: ['diff', 'tool'], type: 'text', suggest: ['git', 'diffview', 'difftool'], default: 'git', label: 'Diff viewer', help: 'For atf diff --open and the board’s d / D: git (in less), diffview (Neovim), difftool, or a command with {repo} {base} {target} {range} {files}.' },
   { scope: 'user', group: 'Notifications', path: ['notify', 'herdr'], type: 'bool', default: true, label: 'herdr’s notification', help: 'When something needs you: herdr’s own notification ([ui.toast] in herdr’s config).' },
   { scope: 'user', group: 'Notifications', path: ['notify', 'terminal'], type: 'multi', choices: ['toast', 'bell', 'progress'], default: [], label: 'In the terminal herdr runs in', help: 'toast: OSC 777 (Windows Terminal 1.26+), bell, progress: a mark on the tab / taskbar. Also over SSH.' },
@@ -81,6 +82,13 @@ export function checkChange(scope, { path: p, value }, { themes = [] } = {}) {
   if (!Array.isArray(p) || !p.length || !p.every((x) => typeof x === 'string' && x)) throw new Error('bad path');
   const bad = (m) => Object.assign(new Error(`${p.join('.')}: ${m}`), { status: 400 });
   if (value === null) return null;
+  // [web.places]: name -> {dir, about}
+  if (scope === 'user' && p.length === 3 && p[0] === 'web' && p[1] === 'places') {
+    if (!/^[\w.-]{1,40}$/.test(p[2])) throw bad('a name: letters, digits, . - _');
+    if (!value || typeof value !== 'object' || typeof value.dir !== 'string' || !/^(~|\/)/.test(value.dir.trim())) throw bad('a folder: an absolute path, or one starting with ~');
+    if (value.about != null && (typeof value.about !== 'string' || value.about.length > 300)) throw bad('about: text');
+    return Object.fromEntries(Object.entries({ dir: value.dir.trim(), about: value.about?.trim() || null }).filter(([, v]) => v != null));
+  }
   const s = SETTINGS.find((x) => x.scope === scope && x.path.join('.') === p.join('.'));
   if (s) {
     const choices = s.choices === 'themes' ? themes : s.choices;

@@ -22,6 +22,13 @@
 //   POST /api/settings      {scope, root?, changes: [{path, value|null}]}  checked, then
 //                           written with the file's comments kept; {scope, root?, text}: the
 //                           whole file (it must parse)
+//   GET  /api/newplan       what the New plan page offers: your places ([web.places]), the
+//                           projects, the harnesses
+//   GET  /api/folders       ?path   a folder's sub-folders (the New plan page's folder picker)
+//   POST /api/plans         {where: {place, name} | {dir} | {root}, how: 'talk' | 'create',
+//                           text | title, goal, docs, kind, model, thinking, start}: the folder
+//                           made an ATF project if it is none, then a new-plan coordinator to
+//                           talk it through, or the plan created (and its coordinator started)
 //   GET  /api/search        the closed plans, for the search: their tasks (id, title, status)
 //                           and documents (the open ones come with the overview)
 //   GET  /api/harness       ?root&plan   what can run its coordinator: the harnesses, their
@@ -43,11 +50,11 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { knownRoots, listPlanIds, readEvents, eventsPath, readConfig } from '../../src/store.mjs';
+import { knownRoots, listPlanIds, readEvents, eventsPath, readConfig, initRoot, resolveActor } from '../../src/store.mjs';
 import { fold, brief, HUMAN } from '../../src/core.mjs';
 import { attentionOf, liveAgent } from '../../src/attention.mjs';
 import { humanAction, ACTIONS, saveCoordinatorHarness } from '../../src/actions.mjs';
-import { AGENT_KINDS, modelMenu, launcherConfig } from '../../src/launch.mjs';
+import { AGENT_KINDS, modelMenu, launcherConfig, launchNewCoordinator } from '../../src/launch.mjs';
 import { SETTINGS, SCOPES, harnessAt, readScope, checkChange, applyChanges, checkText } from '../../src/settings.mjs';
 import { writeConfigFile } from '../../src/toml.mjs';
 import { liveDir, activeRuns, taskLive, liveBadge, liveView, liveItem, hasView, hasItem, readTail, earlierText, loadLiveKinds, enableAutoRefresh } from '../../src/live.mjs';
@@ -64,6 +71,7 @@ import { fork } from 'node:child_process';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(HERE, 'public');
 const SESSIONS_CLI = path.resolve(HERE, '../../bin/atf-sessions.mjs');
+const ATF_CLI = path.resolve(HERE, '../../bin/atf.mjs');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.json': 'application/json', '.svg': 'image/svg+xml', '.txt': 'text/plain; charset=utf-8' };
 
 /** The token in the URL atf-web prints: ~/.config/atf/web-token (0600), made once. */
@@ -302,8 +310,26 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     return repoCache.get(root);
   }
 
+  /**
+   * A coordinator started for a new plan (no plan yet) is the coordinator of the plan it then
+   * created there: the first one of its project with it as coordinator, created after it started.
+   */
+  const newPlanOf = (x) => {
+    if (x.meta?.role !== 'new' || x.meta.plan || !x.meta.root) return null;
+    const root = real(x.meta.root);
+    let best = null;
+    for (const id of listPlanIds(root)) {
+      const st = plan(root, id);
+      const at = Date.parse(st.created_at);
+      if (st.coordinator === x.meta.actor && at >= (x.started ?? 0) - 5000 && (!best || at < best.at)) best = { id, at };
+    }
+    return best?.id ?? null;
+  };
+  const newFor = (x, root, st) => real(x.meta?.root ?? '') === root && newPlanOf(x) === st?.id;
   const agentsOf = (root, id) => [
-    ...sessions.filter((x) => x.meta?.root && real(x.meta.root) === root && (x.meta.plan === id || (!x.meta.plan && x.meta.role === 'coordinator'))).map(sessionAgent),
+    ...sessions
+      .filter((x) => x.meta?.root && real(x.meta.root) === root && (x.meta.plan === id || (!x.meta.plan && x.meta.role === 'coordinator') || newFor(x, root, plan(root, id))))
+      .map((x) => ({ ...sessionAgent(x), ...(x.meta.role === 'new' ? { role: 'coordinator' } : {}) })),
     ...(hw ? hw.agentsOf({ ...plan(root, id), root }) : []),
   ];
 
@@ -368,7 +394,12 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       });
       return { root, dir: path.dirname(root), name: path.basename(path.dirname(root)), repo: repoOf(root), plans };
     });
-    return { human: HUMAN, now: Date.now(), home: os.homedir(), projects, shells: shellsOf(), sessions: sessions.length };
+    // coordinators started for a new plan that has not been created yet: their terminals
+    const drafts = sessions
+      .filter((x) => !x.exited && x.meta?.role === 'new' && !x.meta.plan && x.meta.root)
+      .filter((x) => !newPlanOf(x))
+      .map((x) => ({ ...sessionAgent(x), dir: path.dirname(x.meta.root), root: real(x.meta.root) }));
+    return { human: HUMAN, now: Date.now(), home: os.homedir(), projects, shells: shellsOf(), drafts, sessions: sessions.length };
   }
 
   // ---------- shells: the user's own terminals on this machine, in the daemon too ----------
@@ -571,6 +602,60 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       });
     });
 
+  // ---------- new plans (the New plan page) ----------
+  const tilde = (p) => (p === '~' ? os.homedir() : String(p).startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : p);
+  /**
+   * A new plan: the folder (a place's sub-folder, any folder, a known project's), made an
+   * ATF project if it is none; then a coordinator to talk it through (it creates the plan)
+   * or the plan created (and its coordinator started).
+   */
+  async function newPlan(b) {
+    const w = b.where || {};
+    let dir;
+    if (w.place) {
+      const p = readScope('user').data?.web?.places?.[w.place];
+      if (!p) return { ok: false, message: `no place ${w.place}` };
+      if (!/^[\w][\w.-]{0,80}$/.test(w.name || '')) return { ok: false, message: 'a name for its folder: letters, digits, . - _' };
+      dir = path.join(path.resolve(tilde(p.dir)), w.name);
+    } else if (w.root) dir = path.dirname(known(w.root));
+    else if (typeof w.dir === 'string' && /^(~|\/)/.test(w.dir.trim())) dir = path.resolve(tilde(w.dir.trim()));
+    else return { ok: false, message: 'where should it go? a place and a name, a project, or a folder' };
+    const kind = b.kind && AGENT_KINDS[b.kind] ? b.kind : null;
+    const clean = (v) => (typeof v === 'string' && /^[\w.:/@+-]{1,100}$/.test(v) ? v : null);
+    const levels = kind ? AGENT_KINDS[kind].levels : null;
+    if (b.thinking && levels && !levels.includes(b.thinking)) return { ok: false, message: `${kind} takes no thinking level ${b.thinking}` };
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+    } catch (e) {
+      return { ok: false, message: `cannot create ${dir}: ${e.code || e.message}` };
+    }
+    const root = fs.existsSync(path.join(dir, '.atf', 'plans')) ? real(path.join(dir, '.atf')) : real(initRoot(dir));
+    if (b.how === 'talk') {
+      const text = String(b.text || '').trim();
+      const prompt = `${text ? `${text}\n\n` : ''}[ATF] This is a new plan, in ${dir}. Talk it through with me first; when we agree, create it (atf plan new: title, goal, documents) and coordinate it (the atf skill).`;
+      try {
+        const c = launchNewCoordinator({ backend, root, kind, model: clean(b.model), thinking: clean(b.thinking), prompt });
+        log(`new plan: a coordinator in ${dir} (${c.kind})`);
+        return { ok: true, root, dir, handle: c.pane, message: `a coordinator in ${dir}: talk it through in its terminal` };
+      } catch (e) {
+        return { ok: false, message: e.message };
+      }
+    }
+    const title = String(b.title || '').trim();
+    if (!title) return { ok: false, message: 'a title for the plan' };
+    const args = [ATF_CLI, 'plan', 'new', title, '--json', ...(b.goal ? ['--goal', String(b.goal)] : []), ...(Array.isArray(b.docs) ? b.docs.filter((d) => typeof d === 'string' && d.trim()).flatMap((d) => ['--doc', d.trim()]) : [])];
+    if (kind) args.push('--harness', kind, ...(clean(b.model) ? ['--coordinator-model', clean(b.model)] : []), ...(clean(b.thinking) ? ['--coordinator-thinking', clean(b.thinking)] : []));
+    const env = { ...process.env, ATF_DIR: root, ATF_ACTOR: resolveActor().id, ATF_ROLE: 'coordinator' };
+    for (const k of ['ATF_PLAN', 'ATF_BACKEND']) delete env[k];
+    const made = await new Promise((resolve) => execFile(process.execPath, args, { cwd: dir, env, timeout: 30_000 }, (err, out, errOut) => resolve(err ? { error: String(errOut || err.message).trim() } : JSON.parse(out))));
+    if (made.error) return { ok: false, message: made.error };
+    const id = made.plan;
+    let started = null;
+    if (b.start) started = await coordinate(root, id, { kind, model: clean(b.model), thinking: clean(b.thinking) });
+    log(`new plan: ${id} in ${dir}`);
+    return { ok: true, root, dir, plan: id, key: `${root}#${id}`, message: started && !started.ok ? `plan created; its coordinator did not start: ${started.message}` : `plan ${title} created` };
+  }
+
   // ---------- settings (src/settings.mjs) ----------
   const themeIds = () => {
     try {
@@ -634,6 +719,34 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         }
         log(`settings: ${b.scope}${root ? ` (${path.dirname(root)})` : ''} changed`);
         return json(res, 200, settingsView(b.scope, root));
+      }
+      case 'GET /api/newplan': {
+        const cfg = launcherConfig({ config: sessionsConfig }, null);
+        const places = Object.entries(readScope('user').data?.web?.places || {}).map(([name, p]) => ({ name, dir: tilde(p.dir), shown: p.dir, about: p.about || '', exists: fs.existsSync(tilde(p.dir)) }));
+        return json(res, 200, {
+          places,
+          home: os.homedir(),
+          projects: roots().map((r) => ({ root: r, dir: path.dirname(r), name: path.basename(path.dirname(r)) })),
+          harness: { default: cfg.agent_kind || 'pi', kinds: Object.entries(AGENT_KINDS).map(([kind, k]) => ({ kind, model: !!k.model, levels: k.thinking ? k.levels || [] : [], config: cfg[kind]?.coordinator || {} })) },
+        });
+      }
+      case 'GET /api/folders': {
+        // a folder's sub-folders, for picking where a new plan goes (your own machine: any folder)
+        const dir = path.resolve(tilde(q.path || os.homedir()));
+        let names = [];
+        try {
+          names = fs.readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory() && !['.git', '.atf', 'node_modules'].includes(d.name)).map((d) => d.name);
+        } catch (e) {
+          return json(res, 404, { error: `cannot read ${dir}: ${e.code || e.message}` });
+        }
+        names.sort((a, b) => (a.startsWith('.') - b.startsWith('.')) || a.localeCompare(b));
+        return json(res, 200, { path: dir, parent: path.dirname(dir) === dir ? null : path.dirname(dir), dirs: names.slice(0, 500), atf: fs.existsSync(path.join(dir, '.atf', 'plans')) });
+      }
+      case 'POST /api/plans': {
+        const b = await readBody(req);
+        const r = await newPlan(b);
+        poll().catch(() => {});
+        return json(res, r.ok ? 200 : 400, r);
       }
       case 'GET /api/search': {
         // closed plans in brief, cached with their log (they rarely change)

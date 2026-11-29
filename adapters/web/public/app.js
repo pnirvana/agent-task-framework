@@ -13,6 +13,7 @@ import { createTerms } from './terms.js';
 import { createDrawer } from './drawer.js';
 import { initPages, renderTab, compose, STATUS_ICON, runGlyph, runClass } from './pages.js';
 import { initSettings, settingsPage, SCOPE_TABS } from './settings.js';
+import { initNewPlan, newPlanPage } from './newplan.js';
 
 // ---------------------------------------------------------------- what the board says
 const NEED = {
@@ -117,6 +118,8 @@ function setLook(l) {
   r.setProperty('--term-mirror-scale', String(l.mirrorScale));
   terms.refont();
 }
+/** New plan (in the details): where it goes, how it starts. */
+const openNewPlan = () => drawer.open({ key: 'newplan', kind: 'newplan' });
 /** Settings (in the details): `scope` browser | user | herdr | project (`root`: the project's). */
 function openSettings(scope = 'user', root = null) {
   if (scope === 'project' && !root) root = currentPlan()?.root ?? projects()[0]?.root ?? null;
@@ -364,6 +367,7 @@ const openDiff = (p, task, file) => {
 
 /** The inspector's head for a view: where it is (plan › task) and its tabs. */
 function headOf(v) {
+  if (v.kind === 'newplan') return { crumbs: [{ label: 'New plan' }], tabs: [], tools: [] };
   if (v.kind === 'settings')
     return {
       crumbs: [{ label: 'Settings' }],
@@ -413,6 +417,7 @@ function headOf(v) {
 }
 function renderView(v, el) {
   if (v.kind === 'settings') return settingsPage(v, el);
+  if (v.kind === 'newplan') return newPlanPage(v, el);
   const p = planByKey(v.pk);
   if (v.kind === 'need') return needPage(v, el);
   if ((v.kind === 'planlog' || v.kind === 'planchanges') && p?.st) {
@@ -594,11 +599,14 @@ function termGroups() {
   });
   const keys = new Set(openPlans().map((p) => p.key)); // (a plan out of focus keeps its shells)
   const own = shells().filter((x) => !x.pk || !keys.has(x.pk));
+  // coordinators started for a new plan that does not exist yet (New plan › Talk it through)
+  const drafts = S.ov?.drafts ?? [];
+  if (drafts.length) groups.push({ p: null, drafts: true, items: drafts.map((a) => ({ id: a.handle, a: { ...a, role: 'coordinator' }, draft: a })) });
   groups.push({ p: null, items: own.map(shellItem) });
   return groups;
 }
 /** What a terminal is, in words: the coordinator, the task its agent works on, or a shell and its folder. */
-const termLabel = (x, p) => (x.sh ? `${x.sh.name[0].toUpperCase()}${x.sh.name.slice(1)} · ${p ? x.sh.cwd.split('/').pop() : shortPath(x.sh.cwd)}` : !x.a || x.a.role === 'coordinator' ? 'Coordinator' : x.a.task ? `${x.a.task} ${p.st.tasks[x.a.task]?.title ?? ''}` : x.a.name);
+const termLabel = (x, p) => (x.draft ? `New plan · ${x.draft.dir.split('/').pop()}` : x.sh ? `${x.sh.name[0].toUpperCase()}${x.sh.name.slice(1)} · ${p ? x.sh.cwd.split('/').pop() : shortPath(x.sh.cwd)}` : !x.a || x.a.role === 'coordinator' ? 'Coordinator' : x.a.task ? `${x.a.task} ${p.st.tasks[x.a.task]?.title ?? ''}` : x.a.name);
 /** A new shell on this machine: in the plan's project folder, or home. */
 async function newShell(p = null) {
   const r = await api('shell', p ? { root: p.root, plan: p.id } : {}).catch((e) => ({ ok: false, message: e.message }));
@@ -619,7 +627,7 @@ async function closeShell(sh) {
 function renderTerminals() {
   const groups = termGroups();
   const items = groups.flatMap((g) => g.items.map((x) => ({ ...x, p: g.p })));
-  terms.keep(new Set([...allAgents().filter((a) => !a.exited).map((a) => a.handle), ...shells().map((x) => x.id)]));
+  terms.keep(new Set([...allAgents().filter((a) => !a.exited).map((a) => a.handle), ...shells().map((x) => x.id), ...(S.ov?.drafts ?? []).map((a) => a.handle)]));
   if (!items.some((x) => x.id === S.pane)) S.pane = (items.find((x) => x.a) || items[0])?.id ?? null;
   store.set('pane', S.pane);
   const plus = (title, run) => h('button', { class: 'icon tl-add', title, onclick: (e) => (e.stopPropagation(), run()) }, '+');
@@ -630,7 +638,9 @@ function renderTerminals() {
         { class: `tl-grp${g.p ? '' : ' shells'}`, style: g.p ? `--pc:${colourOf(g.p)}` : '' },
         g.p
           ? h('div', { class: 'tl-h', title: `${planTitle(g.p)} · ${g.p.project.name} · open the plan`, onclick: () => openPlan(g.p) }, h('span', { class: 'mk' }), h('span', { class: 'pname' }, planTitle(g.p)), plus(`a new shell in ${shortPath(g.p.project.dir)}`, () => newShell(g.p)))
-          : h('div', { class: 'tl-h', title: 'shells of no plan' }, h('span', { class: 'pname' }, 'Shells'), plus('a new shell in your home folder (ctrl+shift+`)', () => newShell())),
+          : g.drafts
+            ? h('div', { class: 'tl-h', title: 'coordinators talking a new plan through with you: the plan shows once they create it' }, h('span', { class: 'pname' }, 'New plans'), plus('another new plan', () => openNewPlan()))
+            : h('div', { class: 'tl-h', title: 'shells of no plan' }, h('span', { class: 'pname' }, 'Shells'), plus('a new shell in your home folder (ctrl+shift+`)', () => newShell())),
         g.items.map((x) =>
           h(
             'div',
@@ -640,7 +650,7 @@ function renderTerminals() {
             x.sh ? h('span', { class: 'who' }, x.sh.fg ? h('span', { class: 'fg' }, x.sh.fg) : '', h('button', { class: 'icon tl-x', title: x.sh.exited ? 'remove it' : 'end this shell', onclick: (e) => (e.stopPropagation(), closeShell(x.sh)) }, '×')) : h('span', { class: 'who' }, x.a ? [x.a.name, x.a.herdr ? h('span', { class: 'hd', title: 'runs in a herdr pane: mirrored here (herdr keeps its size)' }, ' herdr') : ''] : g.p.coordinator?.away ? 'elsewhere' : 'not running'),
           ),
         ),
-        !g.p && !g.items.length ? h('div', { class: 'tl-empty' }, h('a', { onclick: () => newShell() }, '+ new shell'), ' in your home folder') : '',
+        !g.p && !g.drafts && !g.items.length ? h('div', { class: 'tl-empty' }, h('a', { onclick: () => newShell() }, '+ new shell'), ' in your home folder') : '',
       ),
     ),
   );
@@ -666,6 +676,11 @@ function renderTerminals() {
   }
   if (ph) ph.style.display = 'none';
   setTermPlan(x.p);
+  if (x.draft) {
+    setTermPlan(null);
+    head.replaceChildren(h('b', {}, 'New plan'), h('span', { class: 'mono path', title: x.draft.dir }, `  ${shortPath(x.draft.dir)}`), h('span', { class: 'dim' }, `   ${x.a.name}${x.a.kind ? ` · ${x.a.kind}` : ''} · `), h('span', { class: `dot ${x.a.status}` }), h('span', { class: 'dim' }, ` ${x.a.status} · the plan shows once it is created`));
+    return terms.place(x.id, body);
+  }
   if (x.sh) {
     head.replaceChildren(
       ...(x.p ? [h('span', { class: 'pchip click', title: `the plan ${planTitle(x.p)} · ${x.p.project?.name ?? ''} · open it`, onclick: () => openPlan(x.p) }, planTitle(x.p)), sep()] : []),
@@ -793,10 +808,14 @@ function coordChip(p) {
   // none running: the dot alone (the plan's name keeps the room; the tooltip says it)
   return h('span', { class: `cchip${c.ca ? '' : ' off'}${c.cls === 'blocked' ? ' waits' : ''}`, title: `${c.tip} (C)`, onclick: (e) => (e.stopPropagation(), openCoordinator(p)) }, h('span', { class: `dot ${c.cls}` }), c.ca ? c.text : '');
 }
-/** The plan you are at: the details', else the shown terminal's, else the first that needs you. */
+/** The plan you are at: the details', else the one in focus, else the shown terminal's, else the first that needs you. */
 function currentPlan() {
   const v = drawer.current();
-  if (v) return planByKey(v.pk);
+  if (v?.pk) return planByKey(v.pk);
+  if (S.focus) {
+    const f = openPlans().find((p) => p.id === S.focus);
+    if (f) return f;
+  }
   const x = termGroups().find((g) => g.p && g.items.some((i) => i.id === S.pane));
   return x?.p ?? planOrder()[0] ?? null;
 }
@@ -1103,7 +1122,7 @@ function renderPlans() {
     head.prepend(h('span', { class: 'fold', title: folded ? 'show its tasks' : 'hide its tasks', onclick: fold }, folded ? '▸' : '▾'));
     kids.push(h('section', { class: 'pgrp', style: `--pc:${colourOf(p)}` }, head, folded ? '' : h('div', { class: 'tree' }, st.order.length ? st.order.map((id) => treeRow(p, st.tasks[id])) : h('div', { class: 'empty' }, 'no tasks yet'))));
   }
-  if (!open.length) kids.push(h('div', { class: 'empty' }, 'No open plans.'));
+  if (!open.length) kids.push(h('div', { class: 'empty' }, 'No open plans. ', h('a', { onclick: () => openNewPlan() }, '+ New plan')));
   const closed = S.focus ? [] : allPlans().filter((p) => !p.open);
   if (closed.length) {
     kids.push(h('div', { class: 'sub-h', onclick: () => ((S.closedOpen = !S.closedOpen), renderPlans()) }, S.closedOpen ? '▾' : '▸', 'Closed plans', h('span', { class: 'n' }, closed.length)));
@@ -1431,6 +1450,7 @@ function paletteItems(wide = false) {
   for (const p of openPlans().filter(inFocus)) if (!dirs.has(p.project.dir)) dirs.add(p.project.dir), cmd(`New shell in ${p.project.name}`, shortPath(p.project.dir), () => newShell(p));
   cmd('Turn on notifications', 'when something needs you', () => $('#bell').click());
   for (const t of THEMES) if (t.id !== themeNow()) cmd(`Theme: ${t.name}`, `${t.group} · ${t.light ? 'light' : 'dark'} · saved in your settings`, () => saveTheme(t.id), null, 3, swatch(t), 'theme colours colors scheme appearance look dark light');
+  cmd('New plan', 'in one of your places, a project, any folder', () => openNewPlan(), null, 1, '+', 'create start begin project folder');
   cmd('Keys and help', 'every shortcut', () => help(), '?');
   cmd('Settings', 'yours: ~/.config/atf/config.toml', () => openSettings('user'), ',', 2, '⚙', 'preferences config configuration options');
   cmd('Settings: this browser', 'theme, terminal font, layout', () => openSettings('browser'), null, 2, '⚙', 'preferences font size weight layout reset');
@@ -1759,7 +1779,7 @@ const HELP = [
     ['>', 'Search the commands (each with its key, where it works)', 'find run do action palette'],
     ['? (in the search)', 'Search the keys: a key, or what it does', 'find shortcut keyboard hotkey binding'],
     ['alt+1 … 9', 'Open a coordinator’s terminal, in the order of the plans', 'go to jump switch show coordinator chat talk'],
-    ['C', 'Open the coordinator of the plan you are at (the details’, else the terminal’s)', 'go to jump switch show coordinator terminal chat talk'],
+    ['C', 'Open the coordinator of the plan you are at (the details’, else the one in focus, else the terminal’s); g too when no details are open', 'go to jump switch show coordinator terminal chat talk'],
     ['ctrl+`', 'Hide / show the terminal', 'toggle open close terminal panel console'],
     ['ctrl+shift+`', 'Open a new shell (in the shown plan’s project, else your home folder)', 'new create start terminal console shell bash zsh'],
     ['alt+shift+1 … 4', 'Hide / show Plans, Needs you, Your tasks, the terminal (or the rail on the left)', 'toggle open close panel sidebar'],
@@ -1806,6 +1826,7 @@ function help() {
 }
 $('#help-open').onclick = help;
 $('#settings-open').onclick = () => openSettings();
+$('#newplan-open').onclick = () => openNewPlan();
 document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') return e.preventDefault(), palette();
   if (e.ctrlKey && e.shiftKey && e.code === 'Backquote') return e.preventDefault(), newShell(drawer.current() ? planByKey(drawer.current().pk) : null);
@@ -1831,6 +1852,11 @@ document.addEventListener('keydown', (e) => {
     return p ? openCoordinator(p) : toast('no open plan', true);
   }
   const v = drawer.current();
+  // no details open: g is the coordinator of the plan you are at (the one in focus), as C
+  if (!v && e.key === 'g') {
+    const p = currentPlan();
+    return p ? openCoordinator(p) : toast('no open plan', true);
+  }
   if (!v) return;
   if (e.key === 'f') return e.preventDefault(), drawer.toggleWide();
   const p = planByKey(v.pk);
@@ -1850,6 +1876,18 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ---------------------------------------------------------------- start
+initNewPlan({
+  currentRoot: () => currentPlan()?.root ?? null,
+  openPlan: (key) => {
+    const p = planByKey(key);
+    if (p) openPlan(p);
+  },
+  showTerminal: (handle) => showTerminal(handle, true),
+  refresh: (v) => drawer.refresh((x) => x.key === v.key),
+  openSettings: (scope) => openSettings(scope),
+  load: () => freshLoad(),
+  close: () => drawer.close(),
+});
 initSettings({
   projects: () => projects().map((pr) => ({ root: pr.root, name: pr.name, dir: shortPath(pr.dir) })),
   themes: THEMES,
@@ -1899,6 +1937,6 @@ Promise.all([document.fonts.load("13px 'JetBrains Mono'"), document.fonts.load("
     stream();
     await load();
     // what the details showed: if its plan still exists
-    drawer.restore((v) => v.kind === 'settings' || !!allPlans().find((p) => p.key === v.pk));
+    drawer.restore((v) => v.kind === 'settings' || v.kind === 'newplan' || !!allPlans().find((p) => p.key === v.pk));
     render();
   });
