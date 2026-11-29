@@ -32,6 +32,8 @@
 //   GET  /api/workspaces    the workspaces (docs/workspaces-design.md) besides the cockpit: built
 //                           in (./workspaces/<name>) and yours (~/.config/atf/workspaces/<name>);
 //                           their files are served at /ws/<name>/<file>
+//   *    /api/ws/<name>/<route>  a workspace's own routes (its server.mjs: {'GET tree': fn}),
+//                           behind the same sign-in and checks
 //   GET  /api/search        the closed plans, for the search: their tasks (id, title, status)
 //                           and documents (the open ones come with the overview)
 //   GET  /api/harness       ?root&plan   what can run its coordinator: the harnesses, their
@@ -638,13 +640,40 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
           const m = JSON.parse(fs.readFileSync(path.join(dir, 'workspace.json'), 'utf8'));
           if (m.api !== 1) throw new Error(`api ${m.api}: this atf-web speaks api 1`);
           if (!fs.existsSync(path.join(dir, 'client.mjs'))) throw new Error('no client.mjs');
-          out.set(name, { name, dir, title: String(m.title || name).slice(0, 40), icon: String(m.icon || '▣').slice(0, 4), version: String(m.version || ''), source: place.source, client: `/ws/${name}/client.mjs` });
+          out.set(name, { name, dir, server: fs.existsSync(path.join(dir, 'server.mjs')) ? path.join(dir, 'server.mjs') : null, title: String(m.title || name).slice(0, 40), icon: String(m.icon || '▣').slice(0, 4), version: String(m.version || ''), source: place.source, client: `/ws/${name}/client.mjs` });
         } catch (e) {
           errors.push({ name, error: e.message });
         }
       }
     }
-    return { workspaces: [...out.values()].map(({ dir, ...w }) => w), errors, dirs: new Map([...out].map(([n, w]) => [n, w.dir])) };
+    return { workspaces: [...out.values()].map(({ dir, server, ...w }) => w), errors, dirs: new Map([...out].map(([n, w]) => [n, w.dir])), servers: new Map([...out].filter(([, w]) => w.server).map(([n, w]) => [n, w.server])) };
+  }
+  /**
+   * A workspace's routes (its server.mjs: export default function routes(atf) -> {'GET tree':
+   * async (query, body) => data}), loaded once. `atf` gives what the server knows: the known
+   * projects, a project's folder (checked), its plans.
+   */
+  const wsRoutes = new Map();
+  const serverApi = {
+    version: 1,
+    projects: () => roots().map((r) => ({ root: r, dir: path.dirname(r), name: path.basename(path.dirname(r)) })),
+    project: (root) => {
+      const r = known(root);
+      return { root: r, dir: path.dirname(r) };
+    },
+    plans: (root) => listPlanIds(known(root)).map((id) => plan(known(root), id)),
+    log: (m) => log(m),
+  };
+  async function routesOf(name) {
+    if (wsRoutes.has(name)) return wsRoutes.get(name);
+    const file = workspaces().servers.get(name);
+    let routes = null;
+    if (file) {
+      const mod = await import(new URL(`file://${file}`).href);
+      routes = (await mod.default({ ...serverApi, name })) || {};
+    }
+    wsRoutes.set(name, routes);
+    return routes;
   }
 
   // ---------- new plans (the New plan page) ----------
@@ -731,6 +760,21 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     const q = Object.fromEntries(url.searchParams);
     const route = `${req.method} ${url.pathname}`;
     if (req.method === 'POST' && !/^application\/json\b/.test(req.headers['content-type'] || '')) return json(res, 415, { error: 'JSON only' });
+    // a workspace's own routes
+    const wsr = /^\/api\/ws\/([a-z0-9-]+)\/([\w/.-]+)$/.exec(url.pathname);
+    if (wsr) {
+      let routes;
+      try {
+        routes = await routesOf(wsr[1]);
+      } catch (e) {
+        log(`workspace ${wsr[1]}: its server.mjs failed: ${e.message}`);
+        return json(res, 500, { error: `workspace ${wsr[1]}: ${e.message}` });
+      }
+      const fn = routes?.[`${req.method} ${wsr[2]}`];
+      if (!fn) return json(res, 404, { error: `no ${req.method} ${wsr[2]} in workspace ${wsr[1]}` });
+      const body = req.method === 'POST' ? await readBody(req) : null;
+      return json(res, 200, await fn(q, body));
+    }
     switch (route) {
       case 'GET /api/overview': {
         // only=<key>\t<the version the page has>, a line per plan

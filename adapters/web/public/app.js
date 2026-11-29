@@ -15,6 +15,7 @@ import { initPages, renderTab, compose, STATUS_ICON, runGlyph, runClass } from '
 import { initSettings, settingsPage, SCOPE_TABS } from './settings.js';
 import { initNewPlan, newPlanPage } from './newplan.js';
 import { createWorkspaces } from './workspaces.js';
+import { renderMarkdown, codeBlock, langOf } from './viewer.js';
 
 // ---------------------------------------------------------------- what the board says
 const NEED = {
@@ -452,6 +453,21 @@ const ws = createWorkspaces({
     command: (c) => typeof c?.label === 'string' && typeof c.run === 'function' && wsCommands.push({ ...c, ws: name }),
     badge: (n) => ws.badge(name, n),
     toast,
+    // files: read one (in a known project), the files each task of a plan changed, open in the details
+    file: (root, path) => api(`file?${q({ root, path })}`),
+    changes: (key) => {
+      const p = planByKey(key);
+      return p ? api(`changes?${q({ root: p.root, plan: p.id })}`) : Promise.resolve(null);
+    },
+    openFile: (key, path) => planByKey(key) && openFile(planByKey(key), path),
+    openDiff: (key, task, file) => planByKey(key) && openDiff(planByKey(key), task, file),
+    // the cockpit's viewer: Markdown rendered (sanitized), code highlighted
+    render: {
+      markdown: (text, opts) => renderMarkdown(text, opts),
+      code: (text, path) => codeBlock(text, langOf(path), h),
+    },
+    // its own server routes (server.mjs): /api/ws/<name>/<route>
+    fetch: (route, body) => api(`ws/${name}/${route}`, body),
   }),
 });
 

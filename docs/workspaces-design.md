@@ -161,8 +161,9 @@ the API is not right yet.
 
 ## 8. Steps
 
-1. The frame and the switcher, the cockpit as the first workspace (moved behind the
-   contract, nothing else changes for it); Needs you as a slide-in outside the cockpit.
+1. The frame and the switcher, the cockpit as the first workspace (in the same frame and
+   switcher; it stays the page's own code, not a plugin: it is the plans view itself);
+   Needs you as a slide-in outside the cockpit.
 2. Files, through the API.
 3. The workspace guide (`docs/workspaces.md`, agent-friendly, like `docs/live-plugins.md`);
    Settings › Workspaces.
