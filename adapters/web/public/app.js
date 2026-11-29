@@ -1804,20 +1804,18 @@ function palette(start = '') {
         ? shown.map((it, i) =>
             h('div', {
               class: `opt${i === sel ? ' on' : ''}`,
-              // cut off (a long path): all of it in the tooltip (it.tip, else the name and where)
-              onmousemove: (e) => {
-                if (sel !== i) return (sel = i), draw();
-                const row = e.currentTarget;
-                const cut = [...row.querySelectorAll('.l, .d')].some((x) => x.scrollWidth > x.clientWidth + 1);
-                const tip = cut ? it.tip || `${it.label}\n${it.detail ?? ''}` : '';
-                if (row.title !== tip) row.title = tip;
-              },
+              onmousemove: () => sel !== i && ((sel = i), draw()),
               onclick: () => (close(), it.run()),
             }, h('span', {}, it.icon), h('span', { class: 'l' }, it.label), h('span', { class: 'd' }, it.detail), it.key ? h('kbd', { class: 'k', title: 'its key, where you are now' }, it.key) : h('span')),
           )
         : [h('div', { class: 'empty' }, emptyText(mode, qy, pool.length, S.focus && !wide ? fname : null))]),
     );
     list.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
+    // a row cut off (a long path): all of it in its tooltip (its tip, else the name and where)
+    [...list.querySelectorAll('.opt')].forEach((row, i) => {
+      const it = shown[i];
+      if (it && [...row.querySelectorAll('.l, .d')].some((x) => x.scrollWidth > x.clientWidth + 1)) row.title = it.tip || `${it.label}\n${it.detail ?? ''}`;
+    });
   };
   input.oninput = () => ((sel = 0), draw());
   input.onkeydown = (e) => {
