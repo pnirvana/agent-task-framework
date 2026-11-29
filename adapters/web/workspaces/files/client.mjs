@@ -460,7 +460,7 @@ export default function mount(host, atf) {
       const y = e.clientY - code.getBoundingClientRect().top - top0();
       place(Math.floor(y / lh()) + 1, false);
     });
-    let lastG = 0; // gg: two g within half a second (vim); g alone here waits for the second
+    let gTimer = null;
     view.addEventListener('keydown', (e) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const cur = S.cursor.get(path) || 1;
@@ -468,8 +468,9 @@ export default function mount(host, atf) {
       if (e.key === 'g') {
         e.preventDefault();
         e.stopPropagation();
-        if (Date.now() - lastG < 500) (lastG = 0), place(1);
-        else lastG = Date.now();
+        // gg: the first line; g alone (no second within 400 ms): the coordinator, as everywhere
+        if (gTimer) (clearTimeout(gTimer), (gTimer = null), place(1));
+        else gTimer = setTimeout(() => ((gTimer = null), atf.goCoordinator()), 400);
         return;
       }
       const to = { ArrowDown: cur + 1, j: cur + 1, ArrowUp: cur - 1, k: cur - 1, PageDown: cur + page, PageUp: cur - page, Home: 1, End: count, G: count }[e.key];
@@ -552,6 +553,11 @@ export default function mount(host, atf) {
     svg: '<path d="M2.5 5.5a1.5 1.5 0 0 1 1.5-1.5h3.5l1.5 2h7a1.5 1.5 0 0 1 1.5 1.5v7.5a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5z"/>',
     shown: () => !fx.classList.contains('noside'),
     toggle: () => setSide(fx.classList.contains('noside')),
+  });
+  // the plan of the file shown (a plan's document, else the plan whose task changed it): g goes to its coordinator
+  atf.context(() => {
+    const p = S.tab && ((S.docs.get(S.tab) || [])[0] || (S.marks.get(S.tab) || [])[0]);
+    return p ? { plan: p.key } : {};
   });
   // keys anywhere in this workspace: / find a file, e the explorer (at the selected row)
   const showSide = () => fx.classList.contains('noside') && setSide(true);

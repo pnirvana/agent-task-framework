@@ -435,6 +435,7 @@ const refreshTab = (v) => drawer.refresh((x) => x.key === v.key);
 // (docs/workspaces-design.md) the cockpit is the first; a workspace plugin gets `atf`:
 const wsCommands = []; // search commands workspaces added: {ws, label, run, key?, words?}
 const wsKeys = []; // keys workspaces bound: {ws, key, label, run} (in that workspace only)
+const wsContext = new Map(); // workspace -> fn() -> {plan?: key}: what it shows (g, the coordinator of that plan)
 const wsPanels = []; // panels workspaces declared, for the rail: {ws, id, label, svg|icon, shown(), toggle(), badge?()}
 // the frame's own keys: a workspace cannot take them
 const FRAME_KEYS = new Set(['n', 'F', 'f', 'C', 'g', ',', '?', '>', 's', 'S', 'N', 'c', 'a', 'x', 'r', 'L', 'd', 'o', '[', ']', 'Escape']);
@@ -483,6 +484,13 @@ const ws = createWorkspaces({
     },
     // another workspace
     switchTo: (w) => ws.switchTo(w),
+    // what it shows belongs to a plan: fn() -> {plan: key} (g then goes to that plan's coordinator)
+    context: (fn) => typeof fn === 'function' && wsContext.set(name, fn),
+    // the frame's g: the coordinator of the plan in view
+    goCoordinator: () => {
+      const p = currentPlan();
+      return p ? openCoordinator(p) : toast('no open plan', true);
+    },
     // a panel of its own on the rail (hidden and shown by the workspace: toggle()), alt+shift+1…
     panel: (p) => typeof p?.id === 'string' && typeof p.toggle === 'function' && typeof p.shown === 'function' && (wsPanels.push({ ...p, ws: name }), renderRail()),
     // a key of its own (a single character, no modifiers): only while it is shown, never the frame's
@@ -878,6 +886,14 @@ function coordChip(p) {
 function currentPlan() {
   const v = drawer.current();
   if (v?.pk) return planByKey(v.pk);
+  if (ws.current() !== 'cockpit') {
+    let key = null;
+    try {
+      key = wsContext.get(ws.current())?.()?.plan;
+    } catch {}
+    const p = key && planByKey(key);
+    if (p) return p;
+  }
   if (S.focus) {
     const f = openPlans().find((p) => p.id === S.focus);
     if (f) return f;
