@@ -88,8 +88,13 @@ export async function search(atf, q) {
   const roots = [...new Set(atf.plans().filter((p) => !f || p.id === f).map((p) => p.root))];
   const names = new Map(atf.projects().map((p) => [p.root, p.name]));
   const out = [];
-  for (const root of roots) for (const { path: file } of find(await filesOf(atf, root), q, 12)) out.push({ label: file, detail: `file · ${names.get(root) ?? root}`, icon: '▤', run: () => openIn(atf, root, file) });
+  for (const root of roots) for (const { path: file } of find(await filesOf(atf, root), q, 12)) out.push(fileHit(file, names.get(root) ?? root, () => openIn(atf, root, file)));
   return out.slice(0, 30);
+}
+/** A file in the search: its name first (what tells it apart), then its folder and project. */
+function fileHit(file, project, run) {
+  const i = file.lastIndexOf('/');
+  return { label: file.slice(i + 1), detail: `${i < 0 ? '' : `${file.slice(0, i)}/ · `}${project}`, icon: '▤', run };
 }
 async function openIn(atf, root, file) {
   pending = { root, file };

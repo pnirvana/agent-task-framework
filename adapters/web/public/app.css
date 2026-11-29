@@ -328,7 +328,9 @@ body.dwide #drawer .dgrip { display: none; }
 .hljs-link { color: var(--blue); text-decoration: underline; }
 
 /* diffs */
-.diff .dfile { margin: 0 0 18px; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.diff .dfile { margin: 0 0 18px; border: 1px solid var(--line); border-radius: var(--radius); overflow-x: auto; } /* long lines scroll sideways */
+.diff .dfile .dhead { position: sticky; left: 0; }
+.diff .dlines { width: max-content; min-width: 100%; } /* each line's band as wide as the longest */
 .diff .dhead { background: var(--surface0); padding: 4px 10px; font-weight: 700; }
 .diff .dl { white-space: pre; padding: 0 10px; min-height: 1.5em; }
 .diff .dadd { background: color-mix(in srgb, var(--green) 14%, transparent); color: var(--green); }

@@ -118,16 +118,21 @@ export function codeBlock(text, lang, h) {
 /** A unified diff: per file a heading, lines coloured, hunks marked. */
 export function diffBlock(text, h) {
   if (!text.trim()) return h('p', { class: 'meta' }, 'No changes.');
+  // per file: its name, then its lines in one block as wide as the longest (the box scrolls sideways)
   const out = [];
   let cur = null;
+  const file = (head) => {
+    const lines = h('div', { class: 'dlines' });
+    out.push(h('div', { class: 'dfile' }, head ? h('div', { class: 'dhead' }, head) : '', lines));
+    return lines;
+  };
   for (const line of text.split('\n')) {
     if (line.startsWith('diff --git ')) {
       const m = line.match(/ b\/(.*)$/);
-      cur = h('div', { class: 'dfile' }, h('div', { class: 'dhead' }, m ? m[1] : line));
-      out.push(cur);
+      cur = file(m ? m[1] : line);
       continue;
     }
-    if (!cur) cur = out[out.push(h('div', { class: 'dfile' })) - 1];
+    if (!cur) cur = file(null);
     if (/^(index |--- |\+\+\+ |new file|deleted file|similarity|rename |old mode|new mode)/.test(line)) continue;
     const cls = line.startsWith('@@') ? 'dhunk' : line.startsWith('+') ? 'dadd' : line.startsWith('-') ? 'ddel' : line.startsWith('\\') ? 'dmeta' : '';
     cur.append(h('div', { class: `dl ${cls}` }, line || ' '));
