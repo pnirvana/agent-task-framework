@@ -3104,6 +3104,18 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     assert.equal((await fetch(`${base}/api/ws/files/nope`, { headers: H })).status, 404);
     const all = await get(`/api/ws/files/files?root=${encodeURIComponent(plan.root)}`);
     assert.ok(all.files.includes('src/a.js') && !all.files.some((f) => f.startsWith('.atf/')), 'every file of the project, for finding one by name');
+    // ignored=1: what git ignores too, listed as such (never .git, .atf)
+    fs.writeFileSync(path.join(dir, '.gitignore'), 'build/\n');
+    fs.mkdirSync(path.join(dir, 'build'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'build', 'out.js'), 'x\n');
+    await new Promise((r) => setTimeout(r, 5100)); // past the route's 5 s cache
+    const plain = await get(`/api/ws/files/files?root=${encodeURIComponent(plan.root)}`);
+    const withIgn = await get(`/api/ws/files/files?root=${encodeURIComponent(plan.root)}&ignored=1`);
+    if (fs.existsSync(path.join(dir, '.git'))) {
+      assert.ok(!plain.files.includes('build/out.js'), 'ignored: not found by default');
+      assert.ok(withIgn.files.includes('build/out.js') && withIgn.ignored.includes('build/out.js'), 'found with ignored=1, marked');
+    } else assert.ok(withIgn.files.includes('build/out.js'), 'no git: a walk finds it');
+    assert.ok(!withIgn.files.some((f) => f.startsWith('.atf/') || f.startsWith('.git/')), 'never .atf, .git');
     assert.ok(wsl.workspaces.find((w) => w.name === 'files').search, 'Files adds to the search');
     // the guide's template (examples/workspaces/template) works as one of yours; switched off
     // (Settings › Workspaces: [web] workspaces_off), it and its routes are gone

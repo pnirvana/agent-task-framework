@@ -20,15 +20,24 @@ function el(tag, props = {}, ...kids) {
 
 // ---- every file of a project (for finding one by name), shared by the workspace and its search
 const lists = new Map(); // root -> {at, files} | Promise
-async function filesOf(atf, root) {
-  const hit = lists.get(root);
-  if (hit && !(hit instanceof Promise) && Date.now() - hit.at < 10_000) return hit.files;
+async function filesOf(atf, root, withIgnored = false) {
+  return (await listOf(atf, root, withIgnored)).files;
+}
+/** A project's files ({files, ignored: Set}); with what git ignores too, if asked. Kept 10 s. */
+async function listOf(atf, root, withIgnored = false) {
+  const key = `${root}\0${withIgnored}`;
+  const hit = lists.get(key);
+  if (hit && !(hit instanceof Promise) && Date.now() - hit.at < 10_000) return hit.list;
   if (hit instanceof Promise) return hit;
   const p = atf
-    .fetch(`files?root=${encodeURIComponent(root)}`)
-    .then((r) => (lists.set(root, { at: Date.now(), files: r.files }), r.files))
-    .catch(() => (lists.delete(root), []));
-  lists.set(root, p);
+    .fetch(`files?root=${encodeURIComponent(root)}${withIgnored ? '&ignored=1' : ''}`)
+    .then((r) => {
+      const list = { files: r.files, ignored: new Set(r.ignored || []), more: !!r.more };
+      lists.set(key, { at: Date.now(), list });
+      return list;
+    })
+    .catch(() => (lists.delete(key), { files: [], ignored: new Set() }));
+  lists.set(key, p);
   return p;
 }
 /**
@@ -98,6 +107,7 @@ export default function mount(host, atf) {
     filter: '',
     view: [], // the tree's rows as drawn
     sel: null, // the selected row (keyboard)
+    folded: new Set(), // folders folded in the search's results
     tabs: [], // [{path}]
     tab: null, // the path shown
     files: new Map(), // path -> {text, binary, size, truncated} | 'loading' | {error}
@@ -290,8 +300,17 @@ export default function mount(host, atf) {
     else if (e.key === 'Escape' || e.key === 'Tab') openPick(false);
   });
   const filterEl = el('input', { class: 'fx-field', placeholder: 'find a file by name…  (/ · ↓ to the results)', spellcheck: 'false' });
+  // the search in what git ignores too (node_modules, build output): a switch, kept in this browser
+  const ignBtn = el('button', { class: 'fx-ignbtn', title: 'also search what git ignores (node_modules, build output, …)' }, 'ignored');
+  const setIgn = (on) => {
+    S.withIgnored = on;
+    ignBtn.setAttribute('aria-pressed', String(on));
+    localStorage.setItem('atf.files.ignored', on ? '1' : '');
+  };
+  setIgn(localStorage.getItem('atf.files.ignored') === '1');
+  ignBtn.addEventListener('click', () => (setIgn(!S.withIgnored), (S.folded = new Set()), drawTree(), filterEl.focus()));
   const tree = el('div', { class: 'fx-tree', tabindex: '0', title: '↑↓ / j k  move · → l unfold · ← h fold, up · ⏎ o open · / find' });
-  side.append(el('div', { class: 'fx-top' }, pick, filterEl), tree);
+  side.append(el('div', { class: 'fx-top' }, pick, el('div', { class: 'fx-findrow' }, filterEl, ignBtn)), tree);
   // the explorer's width: dragged at its right edge (kept, this browser); a double-click: back to the default
   const setWidth = (w) => {
     if (w) host.querySelector('.fx').style.setProperty('--fx-side', `${w}px`);
@@ -318,7 +337,7 @@ export default function mount(host, atf) {
     grip.addEventListener('pointermove', move);
     grip.addEventListener('pointerup', up);
   });
-  filterEl.addEventListener('input', () => ((S.filter = filterEl.value), (S.sel = null), (S.follow = true), drawTree()));
+  filterEl.addEventListener('input', () => ((S.filter = filterEl.value), (S.sel = null), (S.follow = true), (S.folded = new Set()), drawTree()));
   filterEl.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowDown') e.preventDefault(), tree.focus(), S.sel || select(firstRow()?.path);
     else if (e.key === 'Enter') e.preventDefault(), openFirst();
@@ -366,15 +385,18 @@ export default function mount(host, atf) {
     if (q) {
       const root = S.root;
       if (!S.view.some((r) => r.filtered)) tree.replaceChildren(el('p', { class: 'fx-meta' }, 'finding…'));
-      filesOf(atf, root).then((files) => {
-        if (S.filter.trim() !== q || S.root !== root) return;
-        const nodes = new Map(); // path -> {path, name, dir, hl: matched letters of its name}
+      const withIgn = S.withIgnored;
+      listOf(atf, root, withIgn).then(({ files, ignored }) => {
+        if (S.filter.trim() !== q || S.root !== root || S.withIgnored !== withIgn) return;
+        const nodes = new Map(); // path -> {path, name, dir, hl: matched letters of its name, ignored}
         for (const { path, pos } of find(files, q, 300)) {
           const parts = path.split('/');
+          const ign = ignored.has(path);
           let off = 0;
           parts.forEach((name, i) => {
             const p = parts.slice(0, i + 1).join('/');
-            if (!nodes.has(p)) nodes.set(p, { path: p, name, dir: i < parts.length - 1, hl: new Set() });
+            if (!nodes.has(p)) nodes.set(p, { path: p, name, dir: i < parts.length - 1, hl: new Set(), ignored: true });
+            if (!ign) nodes.get(p).ignored = false; // a folder: dimmed when all found in it is ignored
             for (const j of pos) if (j >= off && j < off + name.length) nodes.get(p).hl.add(j - off);
             off += name.length + 1;
           });
@@ -383,8 +405,11 @@ export default function mount(host, atf) {
         const walk = (dir, depth) => {
           const kids = [...nodes.values()].filter((n) => parentOf(n.path) === dir).sort((a, b) => b.dir - a.dir || a.name.localeCompare(b.name));
           for (const n of kids) {
-            out.push({ ...n, depth, open: n.dir, filtered: true });
-            if (n.dir) walk(n.path, depth + 1);
+            // a folder folded by hand (kept until the search changes): its hits counted on it
+            const folded = n.dir && S.folded.has(n.path);
+            const hits = folded ? [...nodes.values()].filter((x) => !x.dir && x.path.startsWith(`${n.path}/`)).length : 0;
+            out.push({ ...n, depth, open: n.dir && !folded, filtered: true, hits });
+            if (n.dir && !folded) walk(n.path, depth + 1);
           }
         };
         walk('', 0);
@@ -440,9 +465,10 @@ export default function mount(host, atf) {
     if (r.dir)
       return el(
         'div',
-        { class: `fx-row dir${r.ignored ? ' ign' : ''}${sel}`, style: pad(8), title: r.path, 'data-path': r.path, onclick: () => (select(r.path), r.filtered || toggle(r.path)) },
+        { class: `fx-row dir${r.ignored ? ' ign' : ''}${sel}`, style: pad(8), title: r.path, 'data-path': r.path, onclick: () => (select(r.path), fold(r)) },
         el('span', { class: 'tw' }, r.open ? '▾' : '▸'),
         nameEl(r.name, r.hl),
+        r.hits ? el('span', { class: 'hits', title: `${r.hits} file${r.hits === 1 ? '' : 's'} found in here` }, String(r.hits)) : '',
         changedUnder(r.path) ? el('span', { class: 'dot', title: 'tasks changed files in here' }) : '',
         el('button', { class: 'sh', title: `a shell in ${r.path}`, onclick: (ev) => (ev.stopPropagation(), atf.newShell(S.root, r.path)) }, '>_'),
       );
@@ -455,6 +481,12 @@ export default function mount(host, atf) {
       doc ? el('span', { class: 'tag doc', title: `a document of ${doc.map((x) => x.title).join(', ')}` }, 'doc') : '',
       marks.slice(0, 3).map((m) => el('span', { class: 'tag task', title: `${m.task} of ${m.title} changed it` }, m.task)),
     );
+  }
+  /** Fold / unfold a folder: in the tree, or in the search's results (kept until the search changes). */
+  function fold(r) {
+    if (!r.filtered) return toggle(r.path);
+    S.folded.has(r.path) ? S.folded.delete(r.path) : S.folded.add(r.path);
+    drawTree();
   }
   /** The selected row (keyboard), marked in place (no redraw). */
   function select(path) {
@@ -482,16 +514,16 @@ export default function mount(host, atf) {
         break;
       case 'ArrowRight':
       case 'l':
-        if (r?.dir) r.open ? go(i + 1) : toggle(r.path);
+        if (r?.dir) r.open ? go(i + 1) : fold(r);
         break;
       case 'ArrowLeft':
       case 'h':
-        if (r?.dir && r.open && !r.filtered) toggle(r.path);
+        if (r?.dir && r.open) fold(r);
         else if (r && parentOf(r.path)) select(parentOf(r.path));
         break;
       case 'Enter':
       case 'o':
-        if (r) r.dir ? r.filtered || toggle(r.path) : openFile(r.path);
+        if (r) r.dir ? fold(r) : openFile(r.path);
         break;
       case '/':
         filterEl.focus();

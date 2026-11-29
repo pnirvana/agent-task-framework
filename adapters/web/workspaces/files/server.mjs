@@ -11,22 +11,31 @@ export default function routes(atf) {
   const lists = new Map(); // project folder -> {at, files}
   return {
     /**
-     * GET files?root: every file of the project (git's: tracked and untracked, not ignored;
-     * elsewhere a walk), for finding one by name. Kept 5 s.
+     * GET files?root[&ignored=1]: every file of the project (git's: tracked and untracked, not
+     * ignored; elsewhere a walk), for finding one by name. ignored=1: what git ignores too
+     * (node_modules included; never .git, .atf), listed in `ignored`. Kept 5 s.
      */
-    'GET files': ({ root }) => {
+    'GET files': ({ root, ignored: withIgnored }) => {
       const { dir: proj } = atf.project(root);
-      const hit = lists.get(proj);
-      if (hit && Date.now() - hit.at < 5000) return { files: hit.files };
+      const all = withIgnored === '1';
+      const key = `${proj}\0${all}`;
+      const hit = lists.get(key);
+      if (hit && Date.now() - hit.at < 5000) return hit.out;
+      const git = (args) => execFileSync('git', ['-C', proj, 'ls-files', '-z', ...args], { stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 256 << 20 }).toString().split('\0').filter(Boolean);
+      const skip = (f) => f.split('/').some((x) => (all ? x === '.git' || x === '.atf' : SKIP.has(x)));
       let files;
+      let ign = [];
       try {
-        files = execFileSync('git', ['-C', proj, 'ls-files', '--cached', '--others', '--exclude-standard', '-z'], { stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 << 20 }).toString().split('\0').filter(Boolean);
+        files = git(['--cached', '--others', '--exclude-standard']);
+        if (all) ign = git(['--others', '--ignored', '--exclude-standard']).filter((f) => !skip(f));
       } catch {
-        files = walk(proj);
+        files = walk(proj, proj, [], all);
       }
-      files = [...new Set(files)].filter((f) => !f.split('/').some((x) => SKIP.has(x))).slice(0, 50000);
-      lists.set(proj, { at: Date.now(), files });
-      return { files };
+      files = [...new Set(files)].filter((f) => !skip(f)).slice(0, 50000);
+      ign = ign.slice(0, Math.max(0, 100000 - files.length));
+      const out = { files: [...files, ...ign], ignored: ign, more: ign.length + files.length >= 100000 };
+      lists.set(key, { at: Date.now(), out });
+      return out;
     },
     /** GET tree?root&dir: {dir, entries: [{name, path, dir, ignored}]}, folders first. */
     'GET tree': ({ root, dir = '' }) => {
@@ -59,7 +68,7 @@ const isDir = (p) => {
 };
 
 /** Not a git repository: the files under `dir` (up to 20000), without .git, .atf, node_modules. */
-function walk(dir, base = dir, out = []) {
+function walk(dir, base = dir, out = [], all = false) {
   let ents = [];
   try {
     ents = fs.readdirSync(dir, { withFileTypes: true });
@@ -68,9 +77,9 @@ function walk(dir, base = dir, out = []) {
   }
   for (const d of ents) {
     if (out.length >= 20000) break;
-    if (SKIP.has(d.name)) continue;
+    if (all ? d.name === '.git' || d.name === '.atf' : SKIP.has(d.name)) continue;
     const p = path.join(dir, d.name);
-    if (d.isDirectory()) walk(p, base, out);
+    if (d.isDirectory()) walk(p, base, out, all);
     else out.push(path.relative(base, p));
   }
   return out;
