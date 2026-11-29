@@ -242,12 +242,28 @@ function locate(repos, abs) {
 
 const timeOf = (s) => (s?.ts ? Date.parse(s.ts) : 0);
 
+// A finished task's changesets lie between two fixed snapshots: they do not change, so they
+// are worked out once (git) and kept. Only tasks still working (the working tree) are read again.
+const doneCache = new Map(); // key -> sets (pristine: callers get copies)
+const DONE_MAX = 5000;
+
 /** One leaf task's changesets in snapshot mode. */
 async function taskSnapshots(projDir, state, id, repos) {
   const t = state.tasks[id];
   const start = t.snapshots?.start;
   if (!start) return [];
   const end = t.status === 'in_progress' ? null : t.snapshots?.end ?? null;
+  const fixed = end && (start.repos || []).every((s) => end.repos?.some((x) => x.path === s.path && x.commit));
+  const key = fixed && JSON.stringify([projDir, id, start.repos, end.repos, t.artifacts.filter((a) => a.kind === 'file' && !a.live).map((a) => a.ref)]);
+  if (key && doneCache.has(key)) return structuredClone(doneCache.get(key));
+  const sets = await snapshotSets(projDir, t, id, repos, start, end);
+  if (key) {
+    if (doneCache.size >= DONE_MAX) doneCache.delete(doneCache.keys().next().value);
+    doneCache.set(key, structuredClone(sets));
+  }
+  return sets;
+}
+async function snapshotSets(projDir, t, id, repos, start, end) {
   const reported = t.artifacts.filter((a) => a.kind === 'file' && !a.live).map((a) => locate(repos, path.resolve(projDir, a.ref))).filter(Boolean);
   const [from, to] = [timeOf(start), end ? timeOf(end) : Infinity];
   const sets = [];
@@ -421,20 +437,35 @@ function annotate(sets, perTask) {
  * Changes of a plan: per leaf task, per parent task (its subtree combined) and for the
  * whole plan. {mode, tasks: {id: sets}, groups: {id: sets}, plan: sets}.
  */
-export async function planChanges(projDir, state, { mode = 'snapshots' } = {}) {
+export async function planChanges(projDir, state, { mode = 'snapshots', only } = {}) {
   const repos = findRepos(projDir);
   const perTask = {};
-  const leaves = leavesOf(state);
+  let leaves = leavesOf(state);
+  // one task's level: only its leaves and those that worked at the same time (the only ones
+  // that can overlap it: markOverlaps); times are in the snapshots, no git needed
+  if (only && state.tasks[only] && mode === 'snapshots') {
+    const span = (tid) => {
+      const t = state.tasks[tid];
+      const a = timeOf(t.snapshots?.start);
+      const end = t.status === 'in_progress' ? null : t.snapshots?.end;
+      return a ? [a, end ? timeOf(end) : Infinity] : null;
+    };
+    const mine = leavesOf(state, only);
+    const wins = mine.map(span).filter(Boolean);
+    leaves = leaves.filter((tid) => mine.includes(tid) || ((w) => w && wins.some(([a, b]) => w[0] < b && w[1] > a))(span(tid)));
+  }
   await Promise.all(leaves.map(async (id) => (perTask[id] = mode === 'artifacts' ? await taskArtifacts(projDir, state, id, repos) : await taskSnapshots(projDir, state, id, repos))));
   for (const id of leaves) if (!perTask[id].length) delete perTask[id];
   if (mode === 'snapshots') markOverlaps(perTask);
+  // `only`: one task's level (a leaf, or a parent's subtree combined): the other parents and
+  // the plan are not combined (every leaf is still needed: overlaps between tasks)
   const groups = {};
   for (const id of state.order) {
-    if (!state.tasks[id].children?.length) continue;
+    if (!state.tasks[id].children?.length || (only && id !== only)) continue;
     const sets = leavesOf(state, id).flatMap((l) => perTask[l] || []);
     if (sets.length) groups[id] = annotate(await combine(sets), perTask);
   }
-  const plan = annotate(await combine(Object.values(perTask).flat()), perTask);
+  const plan = only ? [] : annotate(await combine(Object.values(perTask).flat()), perTask);
   for (const [id, sets] of Object.entries(perTask)) annotate(sets, { [id]: sets });
   return { mode, repos, tasks: perTask, groups, plan };
 }

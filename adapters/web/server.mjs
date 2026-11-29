@@ -492,13 +492,14 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
 
   // ---------- changes (git): per plan, again when it changed or after a while ----------
   const changesCache = new Map(); // key -> {seq, at, promise}
-  function changesOf(root, id) {
-    const key = `${root}#${id}`;
+  /** A plan's changes; `only`: one task's level (its diff: the plan's and other parents' not combined). */
+  function changesOf(root, id, only = null) {
+    const key = `${root}#${id}#${only ?? ''}`;
     const st = plan(root, id);
     const hit = changesCache.get(key);
     // the working tree changes without events (an agent edits): at most 10 s old
     if (hit && hit.seq === st.last_seq && Date.now() - hit.at < 10_000) return hit.promise;
-    const promise = planChanges(path.dirname(root), st, { mode: changeMode(readConfig(root)) });
+    const promise = planChanges(path.dirname(root), st, { mode: changeMode(readConfig(root)), only });
     changesCache.set(key, { seq: st.last_seq, at: Date.now(), promise });
     promise.catch(() => changesCache.delete(key));
     return promise;
@@ -953,7 +954,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       }
       case 'GET /api/diff': {
         const root = known(q.root, q.plan);
-        const c = await changesOf(root, q.plan);
+        const c = await changesOf(root, q.plan, q.task || null);
         let sets = levelSets(c, q.task || null);
         if (q.file) sets = onlyFile(sets, path.dirname(root), q.file);
         return json(res, 200, { text: sets.length ? await patchText(sets) : '' });
