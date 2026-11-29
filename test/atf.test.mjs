@@ -3105,6 +3105,40 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     const all = await get(`/api/ws/files/files?root=${encodeURIComponent(plan.root)}`);
     assert.ok(all.files.includes('src/a.js') && !all.files.some((f) => f.startsWith('.atf/')), 'every file of the project, for finding one by name');
     assert.ok(wsl.workspaces.find((w) => w.name === 'files').search, 'Files adds to the search');
+    // the guide's template (examples/workspaces/template) works as one of yours; switched off
+    // (Settings › Workspaces: [web] workspaces_off), it and its routes are gone
+    fs.cpSync(fileURLToPath(new URL('../examples/workspaces/template', import.meta.url)), path.join(wsDir, 'template'), { recursive: true });
+    assert.ok((await get('/api/workspaces')).workspaces.some((w) => w.name === 'template' && w.search));
+    const topEntries = await get(`/api/ws/template/top?root=${encodeURIComponent(plan.root)}`);
+    assert.ok(topEntries.entries.includes('src'), JSON.stringify(topEntries));
+    // its own settings: in the settings form (yours, a project's), checked; secrets resolved
+    // on the server only (env:, file:); the page sees whether they are set
+    const userForm = await get('/api/settings?scope=user');
+    assert.deepEqual(userForm.settings.filter((s) => s.ws === 'template').map((s) => s.path.at(-1)), ['counts', 'sort', 'token']);
+    assert.deepEqual((await get(`/api/settings?scope=project&root=${encodeURIComponent(plan.root)}`)).settings.filter((s) => s.ws === 'template').map((s) => s.path.at(-1)), ['label']);
+    assert.deepEqual(await get('/api/ws-settings?name=template'), { settings: { counts: true, sort: 'title', token: false, label: null } });
+    assert.notEqual((await post('/api/settings', { scope: 'user', changes: [{ path: ['web', 'workspaces', 'template', 'sort'], value: 'size' }] })).status, 200, 'a choice outside its choices');
+    process.env.ATF_TEST_TOKEN = 's3cret';
+    await post('/api/settings', { scope: 'user', changes: [{ path: ['web', 'workspaces', 'template', 'sort'], value: 'project' }, { path: ['web', 'workspaces', 'template', 'token'], value: 'env:ATF_TEST_TOKEN' }] });
+    await post('/api/settings', { scope: 'project', root: plan.root, changes: [{ path: ['web', 'workspaces', 'template', 'label'], value: 'mine' }] });
+    assert.deepEqual((await get(`/api/ws-settings?name=template&root=${encodeURIComponent(plan.root)}`)).settings, { counts: true, sort: 'project', token: true, label: 'mine' });
+    assert.equal((await get(`/api/ws/template/top?root=${encodeURIComponent(plan.root)}`)).token, true, 'the server part has the secret');
+    await post('/api/settings', { scope: 'user', changes: [{ path: ['web', 'workspaces', 'template', 'token'], value: 'plain-secret' }] });
+    const masked = await get('/api/settings?scope=user');
+    assert.equal(masked.data.web.workspaces.template.token, '••••••', 'a secret written in the file: not in the form');
+    assert.ok(!JSON.stringify(await get('/api/ws-settings?name=template')).includes('plain-secret'));
+    // a bad declaration: the workspace does not load, and says why
+    fs.mkdirSync(path.join(wsDir, 'badset'));
+    fs.writeFileSync(path.join(wsDir, 'badset', 'workspace.json'), JSON.stringify({ api: 1, settings: [{ key: 'x', type: 'colour' }] }));
+    fs.writeFileSync(path.join(wsDir, 'badset', 'client.mjs'), 'export default () => {};\n');
+    assert.match((await get('/api/workspaces')).errors.find((e) => e.name === 'badset')?.error ?? '', /type/);
+    fs.rmSync(path.join(wsDir, 'badset'), { recursive: true });
+    assert.equal((await post('/api/settings', { scope: 'user', changes: [{ path: ['web', 'workspaces_off'], value: ['template'] }] })).status, 200);
+    assert.ok(!(await get('/api/workspaces')).workspaces.some((w) => w.name === 'template'), 'switched off: not listed');
+    assert.ok((await get('/api/workspaces?all=1')).workspaces.find((w) => w.name === 'template')?.off, 'all=1 lists it, off');
+    assert.equal((await fetch(`${base}/api/ws/template/top?root=${encodeURIComponent(plan.root)}`, { headers: H })).status, 404, 'its routes go too');
+    assert.notEqual((await post('/api/settings', { scope: 'user', changes: [{ path: ['web', 'workspaces_off'], value: ['Bad Name'] }] })).status, 200);
+    await post('/api/settings', { scope: 'user', changes: [{ path: ['web', 'workspaces_off'], value: null }] });
     // a shell in a folder of the project; not outside it
     const inSrc = await (await post('/api/shell', { root: plan.root, plan: plan.id, dir: 'src', cols: 80, rows: 24 })).json();
     assert.equal(inSrc.cwd, fs.realpathSync(path.join(dir, 'src')));

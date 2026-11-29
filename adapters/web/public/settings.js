@@ -102,6 +102,8 @@ async function edit(v, p, value) {
       for (const el of rt.page?.querySelectorAll('.src[data-after]') ?? []) (el.textContent = el.dataset.after), (el.className = `src ${srcClass(el.dataset.after)}`), el.removeAttribute('data-after');
     }, 1600);
     if (v.scope === 'user' && k === 'web.theme') ctx.applyTheme(value || 'macchiato');
+    if (v.scope === 'user' && k === 'web.workspaces_off') ctx.workspacesChanged?.();
+    if (p[0] === 'web' && p[1] === 'workspaces' && p.length === 4) ctx.workspaceSettingsChanged?.(p[2]);
   } catch (e) {
     rt.err = { k, msg: e.message.replace(/^.*?: /, '') };
   }
@@ -144,6 +146,7 @@ function fileSettings(v) {
 
 function settingRow(v, s) {
   if (s.type === 'places') return placesEditor(v, s);
+  if (s.type === 'workspaces') return workspacesEditor(v, s);
   const rt = v.rt;
   const cur = valueOf(rt, s.path);
   const shown = cur === undefined ? s.default : cur;
@@ -160,7 +163,11 @@ function settingRow(v, s) {
     );
   else if (s.type === 'bool')
     ctl = h('select', { class: 'field', 'data-k': k, onchange: (e) => set(e.target.value === '' ? null : e.target.value === 'true') }, h('option', { value: '', selected: cur === undefined ? true : null }, `default: ${s.default ? 'on' : 'off'}`), h('option', { value: 'true', selected: cur === true ? true : null }, 'on'), h('option', { value: 'false', selected: cur === false ? true : null }, 'off'));
-  else if (s.type === 'number') ctl = h('input', { class: 'field num', 'data-k': k, type: 'number', min: s.min, max: s.max, value: cur ?? '', placeholder: String(s.default), onchange: (e) => set(e.target.value === '' ? null : Number(e.target.value)) });
+  else if (s.type === 'secret') {
+    // written in the file: masked (the page never gets it); env:NAME and file:path shown as they are
+    const hidden = cur === '••••••';
+    ctl = h('span', { class: 'tx' }, h('input', { class: 'field', 'data-k': k, type: hidden ? 'password' : 'text', value: hidden ? '' : cur ?? '', placeholder: hidden ? 'set, in the file: type to replace' : 'env:NAME, file:~/path, or the value', spellcheck: 'false', autocomplete: 'off', onchange: (e) => e.target.value.trim() !== '' && set(e.target.value.trim()) }));
+  } else if (s.type === 'number') ctl = h('input', { class: 'field num', 'data-k': k, type: 'number', min: s.min, max: s.max, value: cur ?? '', placeholder: String(s.default), onchange: (e) => set(e.target.value === '' ? null : Number(e.target.value)) });
   else if (s.type === 'multi')
     ctl = h(
       'span',
@@ -173,6 +180,41 @@ function settingRow(v, s) {
   }
   return row(s.label, ctl, st, st.err ?? s.help, cur !== undefined ? () => edit(v, s.path, null) : null, !!st.err);
 }
+/** Settings › Workspaces: each one found (where from, its version), a switch each; what did not load, and why. */
+function workspacesEditor(v, s) {
+  const rt = v.rt;
+  const off = valueOf(rt, s.path) || [];
+  if (!rt.wsList) {
+    rt.wsList = 'loading';
+    api('workspaces?all=1')
+      .then((r) => ((rt.wsList = r), redraw(v)))
+      .catch((e) => ((rt.wsList = { workspaces: [], errors: [{ name: '?', error: e.message }] }), redraw(v)));
+  }
+  const L = rt.wsList === 'loading' ? { workspaces: [], errors: [] } : rt.wsList;
+  const set = (name, on) => {
+    const next = on ? off.filter((x) => x !== name) : [...off, name];
+    edit(v, s.path, next.length ? next : null); // all on: the key goes
+  };
+  const err = rt.err?.k === keyOf(s.path) ? rt.err.msg : null;
+  const row = (w, fixed) =>
+    h(
+      'label',
+      { class: 'wsrow' },
+      h('input', { type: 'checkbox', checked: fixed || !off.includes(w.name) ? true : null, disabled: fixed ? true : null, onchange: (e) => set(w.name, e.target.checked) }),
+      h('span', { class: 'wsicon' }, w.icon || '▣'),
+      h('b', {}, w.title),
+      h('span', { class: 'meta' }, [fixed ? 'always on' : w.source, w.version && `v${w.version}`, w.search && 'adds to the search'].filter(Boolean).join(' · ')),
+    );
+  return h(
+    'div',
+    { class: 'srow wide' },
+    h('div', { class: 'lab' }, s.label),
+    h('div', { class: 'wslist' }, row({ name: 'cockpit', title: 'Cockpit', icon: '◫' }, true), rt.wsList === 'loading' ? h('p', { class: 'meta' }, 'loading…') : L.workspaces.map((w) => row(w, false)), (L.errors || []).map((e) => h('p', { class: 'meta err' }, `${e.name}: did not load (${e.error})`))),
+    err ? h('div', { class: 'help err' }, err) : '',
+    h('div', { class: 'help' }, s.help),
+  );
+}
+
 /**
  * [web.places]: the folders new plans get a folder of their own in (the New plan page's
  * shortcuts). Each folder can be typed or picked with the folder browser (folders.js); a

@@ -85,8 +85,9 @@ Settings › Workspaces lists what is loaded (where from, its version), with a s
   `atf.key(key, label, run)` (a single key, in this workspace only, never the frame's),
   `atf.panel({id, label, svg | icon, shown, toggle, badge?})` (a panel of its own on the
   rail; the workspace hides and shows it), `atf.badge(n)` (its tab's badge), `atf.detailKind(name, render)`,
-  `atf.setting({…})` (settings of its own, in the settings editor, stored in
-  `[web.workspaces.<name>]` of your config).
+  settings of its own: declared in `workspace.json` (`settings`), in the settings editor,
+  stored in `[web.workspaces.<name>]` of your config or a project's; secrets (`env:`,
+  `file:`) for the server part only (built: `docs/workspaces.md`).
 - **Server:** `atf.fetch(path, opts)` calls its own server routes.
 
 ### The server API
@@ -170,8 +171,9 @@ the API is not right yet.
    switcher; it stays the page's own code, not a plugin: it is the plans view itself);
    Needs you as a slide-in outside the cockpit.
 2. Files, through the API.
-3. The workspace guide (`docs/workspaces.md`, agent-friendly, like `docs/live-plugins.md`);
-   Settings › Workspaces.
+3. The workspace guide (`docs/workspaces.md`, agent-friendly, like `docs/live-plugins.md`;
+   template in `examples/workspaces/template/`); Settings › Workspaces (a switch each,
+   `[web] workspaces_off`). Done.
 4. A sample workspace from the guide: GitLab merge requests and pipelines linked to plans
    and tasks (built by an agent from the guide, as the guide's test).
 

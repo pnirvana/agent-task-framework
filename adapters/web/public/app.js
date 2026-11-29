@@ -437,12 +437,19 @@ const wsCommands = []; // search commands workspaces added: {ws, label, run, key
 const wsKeys = []; // keys workspaces bound: {ws, key, label, run} (in that workspace only)
 const wsContext = new Map(); // workspace -> fn() -> {plan?: key}: what it shows (g, the coordinator of that plan)
 const editedFrom = new Map(); // an editor's session -> the session shown before it opened
-const wsPanels = []; // panels workspaces declared, for the rail: {ws, id, label, svg|icon, shown(), toggle(), badge?()}
+const wsPanels = [];
+const wsSettingsFns = []; // {ws, fn}: atf.on('settings', fn) // panels workspaces declared, for the rail: {ws, id, label, svg|icon, shown(), toggle(), badge?()}
 // the frame's own keys: a workspace cannot take them
 const FRAME_KEYS = new Set(['n', 'F', 'f', 'C', 'g', ',', '?', '>', 's', 'S', 'N', 'c', 'a', 'x', 'r', 'L', 'd', 'o', '[', ']', 'Escape']);
 const ws = createWorkspaces({
   onSwitch: () => (render(), terms.refit()),
   onNeeds: () => renderRail(),
+  // a workspace switched off: its keys, commands, panels and context go
+  forget: (n) => {
+    for (const arr of [wsKeys, wsCommands, wsPanels, wsSettingsFns]) for (let i = arr.length - 1; i >= 0; i--) if (arr[i].ws === n) arr.splice(i, 1);
+    wsContext.delete(n);
+    renderRail();
+  },
   api: (name) => ({
     version: 1,
     // read: the open plans (folded state), one plan, the focus, the projects
@@ -450,7 +457,9 @@ const ws = createWorkspaces({
     plan: (key) => planByKey(key),
     focus: () => S.focus,
     projects: () => projects().map((pr) => ({ name: pr.name, dir: pr.dir, root: pr.root })),
-    on: (ev, fn) => ev === 'change' && ws.on(name, fn),
+    on: (ev, fn) => (ev === 'change' ? ws.on(name, fn) : ev === 'settings' && typeof fn === 'function' && wsSettingsFns.push({ ws: name, fn })),
+    // its own settings (workspace.json "settings"): a project's for `scope: project` ones; secrets only true / false (set or not)
+    settings: (root) => api(`ws-settings?${q({ name, ...(root ? { root } : {}) })}`).then((r) => r.settings),
     // act: the cockpit's own ways
     openTask: (key, id) => planByKey(key) && openTask(planByKey(key), id),
     openPlan: (key) => planByKey(key) && openPlan(planByKey(key)),
@@ -2077,6 +2086,15 @@ initSettings({
   look,
   setLook,
   openScope: (scope, root) => openSettings(scope, root),
+  workspacesChanged: () => ws.load(),
+  workspaceSettingsChanged: (n) => {
+    for (const x of wsSettingsFns.filter((x) => x.ws === n))
+      try {
+        x.fn();
+      } catch (e) {
+        console.warn(`atf: workspace ${n} failed on its settings`, e);
+      }
+  },
   refresh: (v) => drawer.refresh((x) => x.key === v.key),
   resetLayout: () => {
     for (const k of ['sizes', 'panels', 'dwide', 'terms', 'plansFolded']) localStorage.removeItem(`atf.${k}`);

@@ -18,6 +18,8 @@ export function createWorkspaces(ctx) {
   const searchers = []; // [{name, title, fn(query) -> items}]: workspaces with "search": true
 
   async function load() {
+    // again (Settings › Workspaces): what was switched off goes, its search too
+    searchers.length = 0;
     try {
       const r = await api('workspaces');
       list = [COCKPIT, ...r.workspaces.filter((w) => w.name !== 'cockpit')];
@@ -26,6 +28,16 @@ export function createWorkspaces(ctx) {
       toast(`workspaces: ${e.message}`, true);
     }
     if (!list.some((w) => w.name === cur)) cur = 'cockpit';
+    for (const [n, m] of mounted)
+      if (!list.some((w) => w.name === n)) {
+        try {
+          m.inst?.unmount?.();
+        } catch {}
+        m.el.remove();
+        mounted.delete(n);
+        listeners.delete(n);
+        ctx.forget?.(n);
+      }
     // workspaces that add to the search: their module now (mounted only when opened)
     for (const w of list.filter((x) => x.search))
       try {

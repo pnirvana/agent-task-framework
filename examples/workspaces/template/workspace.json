@@ -1,0 +1,39 @@
+{
+  "title": "Template",
+  "icon": "◇",
+  "version": "0.1",
+  "api": 1,
+  "search": true,
+  "settings": [
+    {
+      "key": "counts",
+      "type": "bool",
+      "label": "Task counts",
+      "default": true,
+      "help": "Show each plan's task counts."
+    },
+    {
+      "key": "sort",
+      "type": "choice",
+      "choices": [
+        "title",
+        "project"
+      ],
+      "default": "title",
+      "label": "Order"
+    },
+    {
+      "key": "token",
+      "type": "secret",
+      "label": "API token",
+      "help": "For the server part only: the page never sees it."
+    },
+    {
+      "key": "label",
+      "type": "text",
+      "scope": "project",
+      "label": "Label",
+      "help": "A label shown with this project's plans (Settings › Project)."
+    }
+  ]
+}

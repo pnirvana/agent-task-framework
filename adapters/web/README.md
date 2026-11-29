@@ -140,6 +140,22 @@ shown and the terminal.
   Dracula, One Dark, Nord, Gruvbox, Solarized; Settings › Yours › Theme, or `>theme` in the search.
 - **The details, wider** (`f` or ⤢): over all the panels; the terminal stays.
 
+## Workspaces: Files, and your own
+
+Next to the cockpit, the top bar has **workspaces**, each a view of its own (`ctrl+alt+1…9`,
+or `?ws=<name>` in the URL); the top bar, the rail on the left, Needs you, the details and
+the terminal panel stay the same in each.
+
+- **Files:** a project's files as a tree (`/` find a file by name, `e` the tree, `j k h l`),
+  the file with a line cursor (`j k`, `gg G`); what tasks changed it marked; `a` asks the
+  plan's coordinator about the file at the cursor line, `E` edits it in your `$EDITOR` in
+  the terminal panel, `g` its plan's coordinator.
+- **Yours:** a folder in `~/.config/atf/workspaces/`; how to write one (an agent can, from
+  the guide alone): [docs/workspaces.md](../../docs/workspaces.md). Settings › Yours ›
+  Workspaces lists them, with a switch each; a workspace's own settings (a URL, a token, …)
+  show in the same dialog, in a group of their own (Settings › Project for what differs per
+  project).
+
 ## Keys
 
 | key | |

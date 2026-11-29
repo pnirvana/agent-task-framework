@@ -60,7 +60,7 @@ import { fold, brief, HUMAN } from '../../src/core.mjs';
 import { attentionOf, liveAgent } from '../../src/attention.mjs';
 import { humanAction, ACTIONS, saveCoordinatorHarness } from '../../src/actions.mjs';
 import { AGENT_KINDS, modelMenu, launcherConfig, launchNewCoordinator } from '../../src/launch.mjs';
-import { SETTINGS, SCOPES, harnessAt, readScope, checkChange, applyChanges, checkText } from '../../src/settings.mjs';
+import { SETTINGS, SCOPES, harnessAt, readScope, checkChange, applyChanges, checkText, workspaceSettings, workspaceValues } from '../../src/settings.mjs';
 import { writeConfigFile } from '../../src/toml.mjs';
 import { liveDir, activeRuns, taskLive, liveBadge, liveView, liveItem, hasView, hasItem, readTail, earlierText, loadLiveKinds, enableAutoRefresh } from '../../src/live.mjs';
 import { planChanges, changeMode, levelSets, totals, onlyFile, patchText, projectPath } from '../../src/changes.mjs';
@@ -645,13 +645,19 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     { dir: path.join(userConfigDir(), 'workspaces'), source: '~/.config/atf/workspaces' },
   ];
   /** The workspaces there are: {workspaces: [{name, title, icon, version, source, client}], errors}. */
-  function workspaces() {
+  function workspaces({ all = false } = {}) {
     const out = new Map();
+    const decls = new Map(); // name -> its settings (switched off too: they stay editable)
+    let off = [];
+    try {
+      off = readScope('user').data?.web?.workspaces_off || [];
+    } catch {}
     const errors = [];
     for (const place of WS_PLACES()) {
       let names = [];
       try {
-        names = fs.readdirSync(place.dir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
+        // folders, or links to one (a workspace developed elsewhere)
+        names = fs.readdirSync(place.dir).filter((n) => fs.statSync(path.join(place.dir, n), { throwIfNoEntry: false })?.isDirectory());
       } catch {
         continue;
       }
@@ -662,13 +668,16 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
           const m = JSON.parse(fs.readFileSync(path.join(dir, 'workspace.json'), 'utf8'));
           if (m.api !== 1) throw new Error(`api ${m.api}: this atf-web speaks api 1`);
           if (!fs.existsSync(path.join(dir, 'client.mjs'))) throw new Error('no client.mjs');
-          out.set(name, { name, dir, search: !!m.search, server: fs.existsSync(path.join(dir, 'server.mjs')) ? path.join(dir, 'server.mjs') : null, title: String(m.title || name).slice(0, 40), icon: String(m.icon || '▣').slice(0, 4), version: String(m.version || ''), source: place.source, client: `/ws/${name}/client.mjs` });
+          const settings = workspaceSettings(name, String(m.title || name).slice(0, 40), m.settings);
+          decls.set(name, settings);
+          if (!all && off.includes(name)) continue;
+          out.set(name, { name, dir, off: off.includes(name), search: !!m.search, settings: settings.map(({ ws, group, path: _p, ...d }) => ({ key: _p[3], ...d })), server: fs.existsSync(path.join(dir, 'server.mjs')) ? path.join(dir, 'server.mjs') : null, title: String(m.title || name).slice(0, 40), icon: String(m.icon || '▣').slice(0, 4), version: String(m.version || ''), source: place.source, client: `/ws/${name}/client.mjs` });
         } catch (e) {
           errors.push({ name, error: e.message });
         }
       }
     }
-    return { workspaces: [...out.values()].map(({ dir, server, ...w }) => w), errors, dirs: new Map([...out].map(([n, w]) => [n, w.dir])), servers: new Map([...out].filter(([, w]) => w.server).map(([n, w]) => [n, w.server])) };
+    return { decls, workspaces: [...out.values()].map(({ dir, server, ...w }) => w), errors, dirs: new Map([...out].map(([n, w]) => [n, w.dir])), servers: new Map([...out].filter(([, w]) => w.server).map(([n, w]) => [n, w.server])) };
   }
   /**
    * A workspace's routes (its server.mjs: export default function routes(atf) -> {'GET tree':
@@ -687,12 +696,22 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     log: (m) => log(m),
   };
   async function routesOf(name) {
+    if (!workspaces().servers.has(name)) return null; // none, or switched off
     if (wsRoutes.has(name)) return wsRoutes.get(name);
     const file = workspaces().servers.get(name);
     let routes = null;
     if (file) {
       const mod = await import(new URL(`file://${file}`).href);
-      routes = (await mod.default({ ...serverApi, name })) || {};
+      routes =
+        (await mod.default({
+          ...serverApi,
+          name,
+          // its settings, secrets resolved (env:, file:); a project's for `scope: project` ones
+          settings: (root) => {
+            const d = workspaces({ all: true }).decls.get(name) || [];
+            return d.length ? workspaceValues(d, root ? known(root) : null, { secrets: true }) : {};
+          },
+        })) || {};
     }
     wsRoutes.set(name, routes);
     return routes;
@@ -763,12 +782,21 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
   function settingsView(scope, root) {
     const r = readScope(scope, root);
     const themes = themeIds();
+    const mine = wsDecls(scope);
+    const data = structuredClone(r.data);
+    for (const d of mine.filter((x) => x.type === 'secret')) {
+      const o = data.web?.workspaces?.[d.ws];
+      if (typeof o?.[d.path[3]] === 'string' && !/^(env|file):/.test(o[d.path[3]])) o[d.path[3]] = '••••••';
+    }
     return {
       ...r,
-      settings: SETTINGS.filter((s) => s.scope === scope).map((s) => ({ ...s, choices: s.choices === 'themes' ? themes : s.choices })),
+      data,
+      settings: [...SETTINGS.filter((s) => s.scope === scope).map((s) => ({ ...s, choices: s.choices === 'themes' ? themes : s.choices })), ...mine],
       harness: { at: harnessAt(scope), kinds: Object.entries(AGENT_KINDS).map(([kind, k]) => ({ kind, model: !!k.model, levels: k.thinking ? k.levels || [] : [] })) },
     };
   }
+  /** The settings workspaces declared, of a scope (user | project). */
+  const wsDecls = (scope) => [...workspaces({ all: true }).decls.values()].flat().filter((d) => d.scope === scope);
   /** The default theme (yours: [web] theme), for the page as it is served. */
   const pageTheme = () => {
     const t = readScope('user').data?.web?.theme;
@@ -825,7 +853,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         } else {
           if (!Array.isArray(b.changes) || !b.changes.length) return json(res, 400, { error: 'no changes' });
           if (cur.error) return json(res, 409, { error: `the file does not parse (${cur.error}): fix it in the File tab first` });
-          const changes = b.changes.map((c) => ({ path: c.path, value: checkChange(b.scope, c, { themes: themeIds() }) }));
+          const changes = b.changes.map((c) => ({ path: c.path, value: checkChange(b.scope, c, { themes: themeIds(), extra: wsDecls(b.scope) }) }));
           writeConfigFile(cur.dir, applyChanges(cur.data, changes), 'config', cur.exists ? '' : `# ${SCOPES[b.scope].label}: written by the cockpit's settings (atf config shows the files in use)\n\n`);
         }
         log(`settings: ${b.scope}${root ? ` (${path.dirname(root)})` : ''} changed`);
@@ -859,8 +887,14 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         poll().catch(() => {});
         return json(res, r.ok ? 200 : 400, r);
       }
+      case 'GET /api/ws-settings': {
+        // a workspace's settings for its page: secrets only as set / not set
+        const d = workspaces({ all: true }).decls.get(q.name);
+        if (!d) return json(res, 404, { error: `no workspace ${q.name}` });
+        return json(res, 200, { settings: d.length ? workspaceValues(d, q.root ? known(q.root) : null) : {} });
+      }
       case 'GET /api/workspaces': {
-        const { workspaces: list, errors } = workspaces();
+        const { workspaces: list, errors } = workspaces({ all: url.searchParams.get('all') === '1' });
         return json(res, 200, { workspaces: list, errors });
       }
       case 'GET /api/search': {

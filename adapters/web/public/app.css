@@ -712,3 +712,7 @@ select option, select optgroup { background: var(--mantle); color: var(--fg); }
   select optgroup { padding: 2px 0; }
   select optgroup::before, select optgroup > legend { color: var(--subtext0); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; padding: 6px 10px 2px; }
 }
+.settings .wslist { display: flex; flex-direction: column; gap: 4px; }
+.settings .wsrow { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.settings .wsrow .wsicon { width: 16px; text-align: center; color: var(--subtext0); }
+.settings .wsrow input[disabled] + .wsicon { opacity: .7; }

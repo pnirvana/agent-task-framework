@@ -31,6 +31,7 @@ export const SETTINGS = [
   // ---- yours
   { scope: 'user', group: 'The web UI', path: ['web', 'theme'], type: 'choice', choices: 'themes', default: 'macchiato', label: 'Theme', help: 'The cockpit’s colours, in every browser. Applies at once.' },
   { scope: 'user', group: 'The web UI', path: ['web', 'places'], type: 'places', default: null, label: 'Places for new plans', help: 'Shortcuts on the “New plan” page: a new plan gets a folder of its own in one of these (any other folder can be picked too). atf-web’s only.' },
+  { scope: 'user', group: 'Workspaces', path: ['web', 'workspaces_off'], type: 'workspaces', default: [], label: 'Workspaces', help: 'The workspaces atf-web found (built in, and yours in ~/.config/atf/workspaces): switched off, a workspace is not loaded (its tab, keys, search and server routes go). The cockpit is always on. How to write one: docs/workspaces.md.' },
   { scope: 'user', group: 'Changes', path: ['diff', 'tool'], type: 'text', suggest: ['git', 'diffview', 'difftool'], default: 'git', label: 'Diff viewer', help: 'For atf diff --open and the board’s d / D: git (in less), diffview (Neovim), difftool, or a command with {repo} {base} {target} {range} {files}.' },
   { scope: 'user', group: 'Notifications', path: ['notify', 'herdr'], type: 'bool', default: true, label: 'herdr’s notification', help: 'When something needs you: herdr’s own notification ([ui.toast] in herdr’s config).' },
   { scope: 'user', group: 'Notifications', path: ['notify', 'terminal'], type: 'multi', choices: ['toast', 'bell', 'progress'], default: [], label: 'In the terminal herdr runs in', help: 'toast: OSC 777 (Windows Terminal 1.26+), bell, progress: a mark on the tab / taskbar. Also over SSH.' },
@@ -74,11 +75,78 @@ export function readScope(scope, root = null) {
 
 const get = (o, p) => p.reduce((x, k) => (x && typeof x === 'object' ? x[k] : undefined), o);
 
+// ---- a workspace's own settings (atf-web, docs/workspaces.md): declared in its workspace.json,
+// kept in [web.workspaces.<name>] of your config or of a project's (`scope: "project"`)
+const WS_TYPES = ['text', 'choice', 'bool', 'number', 'multi', 'secret'];
+/**
+ * A workspace's declared settings, checked, as settings of the editor (SETTINGS' shape, with
+ * `ws`). Throws with what is wrong in the declaration.
+ */
+export function workspaceSettings(name, title, decl) {
+  if (decl == null) return [];
+  if (!Array.isArray(decl) || decl.length > 40) throw new Error('"settings": a list (at most 40)');
+  const seen = new Set();
+  return decl.map((d, i) => {
+    const at = `settings[${i}]`;
+    if (!d || typeof d !== 'object') throw new Error(`${at}: an object`);
+    if (typeof d.key !== 'string' || !/^[a-z][a-z0-9_]{0,40}$/.test(d.key)) throw new Error(`${at}.key: lowercase letters, digits, _`);
+    if (seen.has(d.key)) throw new Error(`${at}.key: ${d.key} twice`);
+    seen.add(d.key);
+    if (!WS_TYPES.includes(d.type)) throw new Error(`${at}.type: one of ${WS_TYPES.join(', ')}`);
+    if ((d.type === 'choice' || d.type === 'multi') && !(Array.isArray(d.choices) && d.choices.length && d.choices.every((c) => typeof c === 'string'))) throw new Error(`${at}.choices: a list of texts`);
+    const scope = d.scope ?? 'user';
+    if (scope !== 'user' && scope !== 'project') throw new Error(`${at}.scope: user or project`);
+    return {
+      scope,
+      ws: name,
+      group: `Workspace: ${title}`,
+      path: ['web', 'workspaces', name, d.key],
+      type: d.type,
+      label: String(d.label || d.key).slice(0, 60),
+      help: String(d.help || '').slice(0, 400) + (d.type === 'secret' ? `${d.help ? ' ' : ''}Best as env:NAME (an environment variable of atf-web) or file:~/path (a file with it): written here, it is plain text in the file.` : ''),
+      default: d.type === 'secret' ? null : d.default ?? (d.type === 'multi' ? [] : d.type === 'bool' ? false : null),
+      ...(d.choices ? { choices: d.choices } : {}),
+      ...(d.type === 'number' ? { min: Number.isFinite(d.min) ? d.min : null, max: Number.isFinite(d.max) ? d.max : null } : {}),
+    };
+  });
+}
+/** env:NAME, file:path, or the value itself. */
+export function resolveSecret(v) {
+  if (typeof v !== 'string') return null;
+  if (v.startsWith('env:')) return process.env[v.slice(4)] ?? null;
+  if (v.startsWith('file:')) {
+    const f = v.slice(5).replace(/^~(?=\/|$)/, process.env.HOME || '');
+    try {
+      return fs.readFileSync(f, 'utf8').trim();
+    } catch {
+      return null;
+    }
+  }
+  return v;
+}
+/**
+ * A workspace's settings' values: the project's (for `scope: project` ones), else yours, else
+ * the default. `secrets`: their values (the server); else only whether each is set (the page).
+ */
+export function workspaceValues(decls, root = null, { secrets = false } = {}) {
+  const mine = get(readScope('user').data, ['web', 'workspaces', decls[0]?.ws ?? '']) || {};
+  let proj = {};
+  if (root) proj = get(readScope('project', root).data, ['web', 'workspaces', decls[0]?.ws ?? '']) || {};
+  const out = {};
+  for (const d of decls) {
+    const k = d.path[3];
+    const v = d.scope === 'project' && proj[k] !== undefined ? proj[k] : mine[k];
+    if (d.type === 'secret') out[k] = secrets ? resolveSecret(v) : v != null && resolveSecret(v) != null;
+    else out[k] = v ?? d.default;
+  }
+  return out;
+}
+
 /**
  * Check one change {path, value} for `scope` (value null: back to the default, i.e. the
  * key goes). Returns the value to write, or throws with what is wrong.
  */
-export function checkChange(scope, { path: p, value }, { themes = [] } = {}) {
+export function checkChange(scope, { path: p, value }, { themes = [], extra = [] } = {}) {
   if (!Array.isArray(p) || !p.length || !p.every((x) => typeof x === 'string' && x)) throw new Error('bad path');
   const bad = (m) => Object.assign(new Error(`${p.join('.')}: ${m}`), { status: 400 });
   if (value === null) return null;
@@ -89,7 +157,15 @@ export function checkChange(scope, { path: p, value }, { themes = [] } = {}) {
     if (value.about != null && (typeof value.about !== 'string' || value.about.length > 300)) throw bad('about: text');
     return Object.fromEntries(Object.entries({ dir: value.dir.trim(), about: value.about?.trim() || null }).filter(([, v]) => v != null));
   }
-  const s = SETTINGS.find((x) => x.scope === scope && x.path.join('.') === p.join('.'));
+  const s = [...SETTINGS, ...extra].find((x) => x.scope === scope && x.path.join('.') === p.join('.'));
+  if (s?.type === 'secret') {
+    if (typeof value !== 'string' || !value.trim() || value.length > 4000) throw bad('text: the secret, env:NAME or file:path');
+    return value.trim();
+  }
+  if (s?.type === 'workspaces') {
+    if (!Array.isArray(value) || !value.every((x) => typeof x === 'string' && /^[a-z0-9][a-z0-9-]{0,40}$/.test(x))) throw bad('a list of workspace names');
+    return [...new Set(value)].sort();
+  }
   if (s) {
     const choices = s.choices === 'themes' ? themes : s.choices;
     if (s.type === 'choice' && !choices.includes(value)) throw bad(`one of ${choices.join(', ')}`);
