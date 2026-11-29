@@ -94,7 +94,7 @@ export async function search(atf, q) {
 /** A file in the search: its name first (what tells it apart), then its folder and project. */
 function fileHit(file, project, run) {
   const i = file.lastIndexOf('/');
-  return { label: file.slice(i + 1), detail: `${i < 0 ? '' : `${file.slice(0, i)}/ · `}${project}`, icon: '▤', run };
+  return { label: file.slice(i + 1), detail: `${i < 0 ? '' : `${file.slice(0, i)}/ · `}${project}`, tip: `${file}\nproject ${project}`, icon: '▤', run };
 }
 async function openIn(atf, root, file) {
   pending = { root, file };
