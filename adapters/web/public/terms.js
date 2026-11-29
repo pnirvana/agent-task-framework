@@ -180,6 +180,16 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
     refit() {
       for (const id of open.keys()) fit(id, true);
     },
+    /** This browser's terminal font changed (--term-font-size / -weight): the terminals take it. */
+    refont() {
+      const o = fontOpts();
+      for (const [id, t] of open) {
+        t.term.options.fontWeight = o.fontWeight;
+        t.term.options.fontWeightBold = o.fontWeightBold;
+        if (!t.mirror) t.term.options.fontSize = o.fontSize;
+        fit(id, true);
+      }
+    },
     /** The theme changed: the terminals take its colours (--term-*). */
     retheme() {
       for (const t of open.values()) t.term.options.theme = theme();

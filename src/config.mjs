@@ -18,11 +18,26 @@ protocol = ${PROTOCOL_VERSION}
 # "artifacts" (only the file, commit and branch artifacts agents report)
 # changes = "snapshots"
 
+# This project's harness, over yours and herdr's for its plans (a plan's own still wins):
+# [harness]
+# agent_kind = "copilot"
+# [harness.copilot]
+# coordinator = { model = "auto" }
+# agent = { model = "auto" }
+# [harness.copilot.models]
+# fast = { model = "gpt-5-mini", thinking = "low", use = "mechanical edits" }
+
 # [hooks] is written by atf-herdr enable-sync / disable-sync
 `;
 
 export const USER_TEMPLATE = `# ATF: your own settings (atf config shows the files in use).
-# Everything is optional: uncomment what you want to change.
+# Everything is optional: uncomment what you want to change. The cockpit edits this file
+# too (Settings: the , key in atf-web), keeping your comments.
+
+[web]
+# theme = "macchiato"   # the cockpit's default (a browser can pick its own): macchiato, mocha,
+#                       # frappe, latte, intellij-dark, intellij-light, darcula, intellij-classic,
+#                       # dracula, one-dark, nord, gruvbox-dark, solarized-dark, solarized-light
 
 [diff]
 # The viewer for atf diff --open and the board's d / D: "git" (git diff in less),

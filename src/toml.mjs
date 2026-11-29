@@ -257,13 +257,25 @@ export function stringifyToml(obj) {
 
 // ---------- editing in place ----------
 
-const canon = (v) => JSON.stringify(v, (k, x) => (isTable(x) ? Object.fromEntries(Object.entries(x).filter(([, y]) => y != null).sort(([a], [b]) => a.localeCompare(b))) : x));
+// (empty tables count as absent: TOML cannot tell `[t]` with nothing in it from no t)
+const prune = (v) => {
+  if (!isTable(v)) return v;
+  const o = {};
+  for (const [k, x] of Object.entries(v)) {
+    const y = prune(x);
+    if (y != null && !(isTable(y) && !Object.keys(y).length)) o[k] = y;
+  }
+  return o;
+};
+const canon = (v) => JSON.stringify(prune(v), (k, x) => (isTable(x) ? Object.fromEntries(Object.entries(x).filter(([, y]) => y != null).sort(([a], [b]) => a.localeCompare(b))) : x));
 const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
- * `text` changed so that it reads as `data`, keeping comments and layout: changed
- * top-level values are replaced on their line, changed tables are rewritten as a section
- * at the end. null when that cannot be done safely (then write the file anew).
+ * `text` changed so that it reads as `data`, keeping comments and layout: a changed value
+ * is replaced on its line in its section ([a.b], or before the first section), a new one
+ * goes at the end of its section (the section is added at the end when missing), a removed
+ * one goes; tables written inline (`k = { … }`) are values. null when that cannot be done
+ * safely (arrays of tables; the result does not read back as `data`): write the file anew.
  */
 export function updateToml(text, data) {
   let old;
@@ -273,36 +285,78 @@ export function updateToml(text, data) {
     return null;
   }
   let lines = text.replace(/\n$/, '').split('\n');
-  const isHeader = (l) => /^\s*\[/.test(l);
-  for (const k of new Set([...Object.keys(old), ...Object.keys(data)])) {
-    if (canon(old[k]) === canon(data[k])) continue;
-    if (isTable(old[k]) || isTable(data[k]) || isTableArray(old[k]) || isTableArray(data[k])) {
-      // drop [k], [k.*] and [[k]] sections, then write the table anew at the end
-      const own = new RegExp(`^\\s*\\[\\[?\\s*${escRe(bareKey(k))}\\s*(\\]|\\.)`);
-      const keep = [];
-      let skipping = false;
-      for (const l of lines) {
-        if (isHeader(l)) skipping = own.test(l);
-        if (!skipping) keep.push(l);
+  // a section header's path: [a.b] / [[a.b]] -> ['a', 'b']
+  const hdr = (l) => {
+    const m = /^\s*\[\[?\s*([^\]]+?)\s*\]\]?\s*(#.*)?$/.exec(l);
+    return m ? m[1].split('.').map((x) => x.trim().replace(/^"(.*)"$/, '$1')) : null;
+  };
+  const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+  const under = (a, p) => p.length <= a.length && p.every((x, i) => a[i] === x);
+  const keyRe = (k) => new RegExp(`^\\s*${escRe(bareKey(k))}\\s*=`);
+  /** The lines of section `path` (root: before the first header): [first, end), or null. */
+  function range(path) {
+    if (!path.length) {
+      const f = lines.findIndex((l) => hdr(l));
+      return [0, f < 0 ? lines.length : f];
+    }
+    const at = lines.findIndex((l) => !/^\s*\[\[/.test(l) && hdr(l) && same(hdr(l), path));
+    if (at < 0) return null;
+    let end = at + 1;
+    while (end < lines.length && !hdr(lines[end])) end++;
+    return [at + 1, end];
+  }
+  function setValue(path, k, v) {
+    const line = v == null ? null : `${bareKey(k)} = ${inline(v)}`;
+    const r = range(path);
+    if (!r) {
+      if (line != null) {
+        while (lines.length && lines.at(-1).trim() === '') lines.pop();
+        lines.push('', `[${path.map(bareKey).join('.')}]`, line);
       }
-      while (keep.length && keep.at(-1).trim() === '') keep.pop();
-      lines = keep;
-      if (data[k] != null) lines.push('', ...stringifyToml({ [k]: data[k] }).replace(/\n$/, '').split('\n'));
-    } else {
-      // a top-level key: its line before the first section
-      const first = lines.findIndex(isHeader);
-      const end = first < 0 ? lines.length : first;
-      const re = new RegExp(`^\\s*${escRe(bareKey(k))}\\s*=`);
-      const at = lines.slice(0, end).findIndex((l) => re.test(l));
-      const line = data[k] == null ? null : `${bareKey(k)} = ${inline(data[k])}`;
-      if (at >= 0) lines.splice(at, 1, ...(line == null ? [] : [line]));
-      else if (line != null) {
-        let pos = end;
-        while (pos > 0 && lines[pos - 1].trim() === '') pos--;
-        lines.splice(pos, 0, line);
-      }
+      return;
+    }
+    const i = lines.slice(r[0], r[1]).findIndex((l) => keyRe(k).test(l));
+    if (i >= 0) return void lines.splice(r[0] + i, 1, ...(line == null ? [] : [line]));
+    if (line == null) return;
+    // after the section's last value (comments and blank lines after it lead the next one)
+    let pos = r[1];
+    while (pos > r[0] && /^\s*(#.*)?$/.test(lines[pos - 1])) pos--;
+    lines.splice(pos, 0, line);
+  }
+  /** Drop [p] and [p.*] with their lines. */
+  function dropSections(p) {
+    const keep = [];
+    let skip = false;
+    for (const l of lines) {
+      const h = hdr(l);
+      if (h) skip = under(h, p);
+      if (!skip) keep.push(l);
+    }
+    lines = keep;
+  }
+  function walk(path, o, n) {
+    for (const k of new Set([...Object.keys(o || {}), ...Object.keys(n || {})])) {
+      const a = o?.[k];
+      const b = n?.[k];
+      if (canon(a) === canon(b)) continue;
+      if (isTableArray(a) || isTableArray(b)) throw new Error('arrays of tables');
+      const sub = [...path, k];
+      const r = range(path);
+      const inlined = !!r && lines.slice(r[0], r[1]).some((l) => keyRe(k).test(l));
+      // a new small table below a section (coordinator = { … }, a menu entry): written inline
+      const small = a == null && isTable(b) && sub.length >= 2 && Object.values(b).every((x) => !isTable(x) && !isTableArray(x));
+      if (!inlined && !small && (isTable(a) || isTable(b)) && (a == null || isTable(a)) && (b == null || isTable(b))) {
+        if (b == null) dropSections(sub);
+        else walk(sub, a || {}, b);
+      } else setValue(path, k, b);
     }
   }
+  try {
+    walk([], old, data);
+  } catch {
+    return null;
+  }
+  while (lines.length && lines.at(-1).trim() === '') lines.pop();
   const out = lines.join('\n') + '\n';
   try {
     return canon(parseToml(out)) === canon(data) ? out : null;

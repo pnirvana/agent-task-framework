@@ -1,0 +1,312 @@
+// Settings, in the details panel: this browser's (kept in the browser), yours
+// (~/.config/atf/config.toml), herdr's plugin config, and a project's (.atf/config.toml).
+// The form comes from the server's description of each file's settings (src/settings.mjs).
+// As in a usual settings dialog, a change applies at once: a choice when made, a text when
+// you leave the field (or press Enter); atf-web checks it and writes it with the file's
+// comments kept. "Edit the file" edits it as text (saved with its button). A view keeps its
+// form while the cockpit refreshes; it is drawn anew when it loads or a change is saved.
+import { h, api, q, toast } from './util.js';
+
+let ctx = null; // {projects(), themes, applyTheme(id), look(), setLook(look), openScope(), refresh(view), resetLayout()}
+export const initSettings = (c) => (ctx = c);
+
+/** The views' tabs: [scope, label]. */
+export const SCOPE_TABS = [
+  ['browser', 'This browser'],
+  ['user', 'Yours'],
+  ['herdr', 'herdr'],
+  ['project', 'Project'],
+];
+
+/** Draw settings view `v` ({scope, root?}) into `el`: its form as it was, unless stale. */
+export function settingsPage(v, el) {
+  const rt = v.rt;
+  if (rt.page && !rt.stale) {
+    if (el.firstChild !== rt.page) el.replaceChildren(rt.page);
+    return;
+  }
+  rt.stale = false;
+  // the field being worked in keeps the focus across the redraw
+  const k = document.activeElement?.dataset?.k;
+  rt.page = h('div', { class: 'page settings' }, build(v));
+  el.replaceChildren(rt.page);
+  if (k) rt.page.querySelector(`[data-k="${CSS.escape(k)}"]`)?.focus();
+}
+const redraw = (v) => ((v.rt.stale = true), ctx.refresh(v));
+
+function build(v) {
+  if (v.scope === 'browser') return browserForm(v);
+  if (v.scope === 'project' && !v.root) {
+    const ps = ctx.projects();
+    return [h('h1', {}, 'Project settings'), ps.length ? projectPicker(v) : h('p', { class: 'meta' }, 'No projects known yet.')];
+  }
+  const rt = v.rt;
+  if (!rt.data && !rt.loading) {
+    rt.loading = api(`settings?${q({ scope: v.scope, root: v.root })}`)
+      .then((d) => (rt.data = d))
+      .catch((e) => (rt.failed = e.message))
+      .finally(() => ((rt.loading = null), redraw(v)));
+  }
+  if (rt.failed) return h('p', { class: 'meta err' }, rt.failed);
+  if (!rt.data) return h('p', { class: 'meta' }, 'loading…');
+  return rt.fileMode ? fileForm(v) : fileSettings(v);
+}
+
+// ---------------------------------------------------------------- this browser
+function browserForm(v) {
+  const look = ctx.look();
+  const set = (k, val) => (ctx.setLook({ ...ctx.look(), [k]: val }), redraw(v));
+  return [
+    h('h1', {}, 'This browser'),
+    h('p', { class: 'meta' }, 'Kept in this browser only (the theme is in Yours: every browser). Changes apply at once.'),
+    section('Terminals', [
+      row('Terminal font size', number(look.fontSize, 9, 24, 1, (x) => set('fontSize', x)), look.fontSize === 13 ? 'default' : 'this browser’s', 'The terminals’ font, in pixels (default 13).'),
+      row(
+        'Terminal font weight',
+        h('select', { class: 'field', onchange: (e) => set('fontWeight', Number(e.target.value)) }, [200, 300, 400].map((w) => h('option', { value: w, selected: look.fontWeight === w ? true : null }, { 200: 'ExtraLight (200)', 300: 'Light (300)', 400: 'Regular (400)' }[w]))),
+        look.fontWeight === 200 ? 'default' : 'this browser’s',
+        'Light themes may read better with Light or Regular.',
+      ),
+      row('herdr panes, scale', number(look.mirrorScale, 0.5, 1.5, 0.05, (x) => set('mirrorScale', x)), look.mirrorScale === 1 ? 'default' : 'this browser’s', 'Mirrored herdr panes: their font, times the terminals’ (they scroll when bigger).'),
+    ]),
+    section('Layout', [row('Panels', h('button', { class: 'btn', onclick: () => confirm('Reset the panels’ sizes, what is shown and hidden, and the details’ width?') && ctx.resetLayout() }, 'Reset the layout'), '', 'Sizes of the panels and the terminal, hidden panels, the details’ width: back to how they start.')]),
+  ];
+}
+function number(val, min, max, step, onset) {
+  return h('input', { class: 'field num', type: 'number', min, max, step, value: val, onchange: (e) => { const x = Number(e.target.value); if (Number.isFinite(x) && x >= min && x <= max) onset(x); } });
+}
+
+// ---------------------------------------------------------------- a file's settings
+const keyOf = (p) => p.join('.');
+const at = (o, p) => p.reduce((x, k) => (x && typeof x === 'object' ? x[k] : undefined), o);
+/** The value in the file; undefined when it is not there (the default holds). */
+const valueOf = (rt, p) => at(rt.data.data, p);
+/** A change, applied at once: saved (checked by atf-web), then shown; a refusal shows on its row. */
+async function edit(v, p, value) {
+  const rt = v.rt;
+  const k = keyOf(p);
+  if (JSON.stringify(value ?? null) === JSON.stringify(at(rt.data.data, p) ?? null)) return;
+  try {
+    const r = await api('settings', { scope: v.scope, root: v.root, changes: [{ path: p, value }] });
+    if (r.error) throw new Error(r.error);
+    rt.data = r;
+    rt.err = null;
+    rt.flash = k;
+    clearTimeout(rt.flashT);
+    // "saved ✓" back to where the value comes from: on the label alone, not a redraw (an open
+    // dropdown elsewhere in the form would close)
+    rt.flashT = setTimeout(() => {
+      if (rt.flash !== k) return;
+      rt.flash = null;
+      for (const el of rt.page?.querySelectorAll('.src[data-after]') ?? []) (el.textContent = el.dataset.after), (el.className = `src ${srcClass(el.dataset.after)}`), el.removeAttribute('data-after');
+    }, 1600);
+    if (v.scope === 'user' && k === 'web.theme') ctx.applyTheme(value || 'macchiato');
+  } catch (e) {
+    rt.err = { k, msg: e.message.replace(/^.*?: /, '') };
+  }
+  redraw(v);
+}
+/** A row's state: just saved, refused (why), or where its value comes from. */
+function state(rt, p, fallback) {
+  const k = keyOf(p);
+  if (rt.err?.k === k) return { src: 'refused', err: rt.err.msg };
+  if (rt.flash === k) return { src: 'saved ✓', after: fallback };
+  return { src: fallback };
+}
+
+const ABOUT = {
+  user: 'Yours: the session daemon (atf-web, atf spawn outside herdr), the CLI, notifications, the web UI.',
+  herdr: 'herdr’s ATF plugin: atf-herdr spawn / coordinate, the board in herdr.',
+  project: 'This project’s, over yours and herdr’s for its plans (a plan’s own settings still win).',
+};
+function fileSettings(v) {
+  const rt = v.rt;
+  const d = rt.data;
+  const groups = [...new Set(d.settings.map((s) => s.group))];
+  return [
+    v.scope === 'project' ? projectPicker(v) : '',
+    h('h1', {}, { user: 'Your settings', herdr: 'herdr', project: `Project: ${ctx.projects().find((x) => x.root === v.root)?.name ?? v.root}` }[v.scope]),
+    h(
+      'p',
+      { class: 'meta' },
+      h('span', { class: 'mono' }, d.file),
+      d.exists ? '' : ' — not there yet: saving creates it',
+      ' · ',
+      h('a', { onclick: () => ((rt.fileMode = true), redraw(v)) }, 'Edit the file'),
+    ),
+    d.error ? h('p', { class: 'meta err' }, `This file does not read as TOML (${d.error}): fix it with “Edit the file”.`) : '',
+    h('p', { class: 'meta' }, ABOUT[v.scope]),
+    groups.map((g) => section(g, d.settings.filter((s) => s.group === g).map((s) => settingRow(v, s)))),
+    harnessSection(v),
+  ];
+}
+
+function settingRow(v, s) {
+  const rt = v.rt;
+  const cur = valueOf(rt, s.path);
+  const shown = cur === undefined ? s.default : cur;
+  const st = state(rt, s.path, cur === undefined ? (s.default == null || s.default === '' ? 'not set' : 'default') : 'set');
+  const set = (x) => edit(v, s.path, x === '' || (Array.isArray(x) && !x.length) ? null : x);
+  const k = keyOf(s.path);
+  let ctl;
+  if (s.type === 'choice')
+    ctl = h(
+      'select',
+      { class: 'field', 'data-k': k, onchange: (e) => set(e.target.value === '' ? null : e.target.value) },
+      h('option', { value: '', selected: cur === undefined ? true : null }, s.default == null ? '(not set)' : `default: ${label(s, s.default)}`),
+      isTheme(s) ? themeOptions(s, cur) : s.choices.map((c) => h('option', { value: c, selected: cur === c ? true : null }, label(s, c))),
+    );
+  else if (s.type === 'bool')
+    ctl = h('select', { class: 'field', 'data-k': k, onchange: (e) => set(e.target.value === '' ? null : e.target.value === 'true') }, h('option', { value: '', selected: cur === undefined ? true : null }, `default: ${s.default ? 'on' : 'off'}`), h('option', { value: 'true', selected: cur === true ? true : null }, 'on'), h('option', { value: 'false', selected: cur === false ? true : null }, 'off'));
+  else if (s.type === 'number') ctl = h('input', { class: 'field num', 'data-k': k, type: 'number', min: s.min, max: s.max, value: cur ?? '', placeholder: String(s.default), onchange: (e) => set(e.target.value === '' ? null : Number(e.target.value)) });
+  else if (s.type === 'multi')
+    ctl = h(
+      'span',
+      { class: 'multi' },
+      s.choices.map((c) => h('label', {}, h('input', { type: 'checkbox', checked: (shown || []).includes(c) ? true : null, onchange: (e) => set(e.target.checked ? [...new Set([...(shown || []), c])] : (shown || []).filter((x) => x !== c)) }), ` ${c}`)),
+    );
+  else {
+    const list = s.suggest ? h('datalist', { id: `dl-${keyOf(s.path)}` }, s.suggest.map((x) => h('option', { value: x }))) : '';
+    ctl = h('span', { class: 'tx' }, h('input', { class: 'field', 'data-k': k, value: cur ?? '', placeholder: s.default ? `default: ${s.default}` : '', list: s.suggest ? `dl-${keyOf(s.path)}` : null, spellcheck: 'false', onchange: (e) => set(e.target.value.trim() === '' ? null : e.target.value) }), list);
+  }
+  return row(s.label, ctl, st, st.err ?? s.help, cur !== undefined ? () => edit(v, s.path, null) : null, !!st.err);
+}
+const isTheme = (s) => s.path.join('.') === 'web.theme';
+/** The themes in their order and groups (Catppuccin, IntelliJ IDEA, Popular), as the cockpit lists them; others after. */
+function themeOptions(s, cur) {
+  const known = ctx.themes.filter((t) => s.choices.includes(t.id));
+  const groups = [...new Set(known.map((t) => t.group))];
+  const rest = s.choices.filter((c) => !known.some((t) => t.id === c)).sort();
+  return [
+    ...groups.map((g) => h('optgroup', { label: g }, known.filter((t) => t.group === g).map((t) => h('option', { value: t.id, selected: cur === t.id ? true : null }, t.name)))),
+    rest.length ? h('optgroup', { label: 'Other' }, rest.map((c) => h('option', { value: c, selected: cur === c ? true : null }, c))) : '',
+  ];
+}
+function label(s, c) {
+  if (s.choices === 'themes' || s.path.at(-1) === 'theme') return ctx.themes.find((t) => t.id === c)?.name ?? c;
+  return String(c);
+}
+
+// ---- the harness settings: per harness, the coordinator's and agents' model and thinking level, the model menu
+function harnessSection(v) {
+  const rt = v.rt;
+  const hs = rt.data.harness;
+  // the harness shown: the one picked, else the file's agent kind, else pi
+  const kind = rt.kind ?? valueOf(rt, [...hs.at, 'agent_kind']) ?? 'pi';
+  rt.kind = hs.kinds.some((k) => k.kind === kind) ? kind : hs.kinds[0].kind;
+  const k = hs.kinds.find((x) => x.kind === rt.kind);
+  const base = [...hs.at, rt.kind];
+  const lv = (p, title) => {
+    const cur = valueOf(rt, p);
+    const st = state(rt, p, cur === undefined ? 'not set' : 'set');
+    return row(title, h('select', { class: 'field', 'data-k': keyOf(p), disabled: k.levels.length ? null : true, onchange: (e) => edit(v, p, e.target.value || null) }, h('option', { value: '' }, k.levels.length ? '(not set)' : `${rt.kind} takes none`), k.levels.map((l) => h('option', { value: l, selected: cur === l ? true : null }, l))), st, st.err ?? '', cur !== undefined ? () => edit(v, p, null) : null, !!st.err);
+  };
+  const md = (p, title) => {
+    const cur = valueOf(rt, p);
+    const st = state(rt, p, cur === undefined ? 'not set' : 'set');
+    return row(title, h('input', { class: 'field', 'data-k': keyOf(p), value: cur ?? '', placeholder: `${rt.kind}’s own default`, disabled: k.model ? null : true, spellcheck: 'false', onchange: (e) => edit(v, p, e.target.value.trim() || null) }), st, st.err ?? '', cur !== undefined ? () => edit(v, p, null) : null, !!st.err);
+  };
+  const menu = { ...(at(rt.data.data, [...base, 'models']) || {}) };
+  const menuErr = rt.err?.k?.startsWith(`${keyOf([...base, 'models'])}.`) ? rt.err.msg : null;
+  return section('Harness settings', [
+    h('p', { class: 'meta' }, 'Model ids are each harness’s own. Precedence: the plan’s › the project’s › yours / herdr’s › the harness’s own. They apply to the next coordinator or agent ATF starts (running ones keep theirs).'),
+    h('div', { class: 'kinds' }, hs.kinds.map((x) => h('button', { class: `btn${x.kind === rt.kind ? ' on' : ''}`, onclick: () => ((rt.kind = x.kind), redraw(v)) }, x.kind, Object.keys(at(rt.data.data, [...hs.at, x.kind]) || {}).length ? ' •' : ''))),
+    md([...base, 'coordinator', 'model'], 'Coordinator: model'),
+    lv([...base, 'coordinator', 'thinking'], 'Coordinator: thinking'),
+    md([...base, 'agent', 'model'], 'Agents: model'),
+    lv([...base, 'agent', 'thinking'], 'Agents: thinking'),
+    h('h3', {}, 'Model menu ', h('span', { class: 'meta' }, '(the coordinator picks one per task: atf models, --model NAME)')),
+    h(
+      'table',
+      { class: 'menu-t' },
+      h('tr', {}, ['name', 'model', 'thinking', 'when to use it', ''].map((x) => h('th', {}, x))),
+      Object.entries(menu).map(([name, e]) =>
+        h(
+          'tr',
+          {},
+          h('td', { class: 'mono' }, name),
+          h('td', {}, h('input', { class: 'field', 'data-k': `${name}.model`, value: e.model ?? '', spellcheck: 'false', onchange: (ev) => edit(v, [...base, 'models', name], { ...e, model: ev.target.value.trim() }) })),
+          h('td', {}, h('select', { class: 'field', 'data-k': `${name}.thinking`, disabled: k.levels.length ? null : true, onchange: (ev) => edit(v, [...base, 'models', name], { ...e, thinking: ev.target.value || undefined }) }, h('option', { value: '' }, '—'), k.levels.map((l) => h('option', { value: l, selected: e.thinking === l ? true : null }, l)))),
+          h('td', {}, h('input', { class: 'field', 'data-k': `${name}.use`, value: e.use ?? '', onchange: (ev) => edit(v, [...base, 'models', name], { ...e, use: ev.target.value }) })),
+          h('td', {}, h('button', { class: 'icon', title: 'remove it', onclick: () => edit(v, [...base, 'models', name], null) }, '×')),
+        ),
+      ),
+    ),
+    menuErr ? h('p', { class: 'meta err' }, menuErr) : '',
+    h(
+      'div',
+      { class: 'add' },
+      h(
+        'button',
+        {
+          class: 'btn',
+          disabled: k.model ? null : true,
+          onclick: () => {
+            const name = prompt('A name for it (e.g. fast, deep):')?.trim();
+            if (!name) return;
+            if (!/^[\w.-]{1,40}$/.test(name)) return toast('a name: letters, digits, . - _', true);
+            const model = prompt(`${rt.kind}’s model id for “${name}”:`)?.trim();
+            if (model) edit(v, [...base, 'models', name], { model });
+          },
+        },
+        '+ add a model',
+      ),
+    ),
+  ]);
+}
+
+/** "Edit the file": the whole text, saved with its button (it must read as TOML). */
+async function save(v, text) {
+  const rt = v.rt;
+  try {
+    const r = await api('settings', { scope: v.scope, root: v.root, text });
+    if (r.error) return toast(r.error, true);
+    const themeWas = at(rt.data.data, ['web', 'theme']);
+    rt.data = r;
+    rt.fileMode = false;
+    toast(`saved: ${r.file}`);
+    if (v.scope === 'user' && at(r.data, ['web', 'theme']) !== themeWas) ctx.applyTheme(at(r.data, ['web', 'theme']) || 'macchiato');
+    redraw(v);
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+// ---- the file as text
+function fileForm(v) {
+  const rt = v.rt;
+  const ta = h('textarea', { class: 'filetext', spellcheck: 'false' });
+  ta.value = rt.data.text || `# ${rt.data.scope === 'project' ? 'This project’s' : 'Your'} ATF settings\n`;
+  return [
+    v.scope === 'project' ? projectPicker(v) : '',
+    h('h1', {}, 'Edit the file'),
+    h('p', { class: 'meta' }, h('span', { class: 'mono' }, rt.data.file), rt.data.exists ? '' : ' — not there yet: saving creates it', '. It must read as TOML; saving checks it.'),
+    ta,
+    h('div', { class: 'savebar' }, h('button', { class: 'btn', onclick: () => ((rt.fileMode = false), redraw(v)) }, 'Back to the form'), h('button', { class: 'btn primary', onclick: () => save(v, ta.value) }, 'Save the file')),
+  ];
+}
+
+// ---- shared bits
+function projectPicker(v) {
+  const ps = ctx.projects();
+  return h(
+    'div',
+    { class: 'picker' },
+    'Project ',
+    h('select', { class: 'field', onchange: (e) => ctx.openScope('project', e.target.value) }, !v.root ? h('option', { value: '' }, 'pick one…') : '', ps.map((p) => h('option', { value: p.root, selected: p.root === v.root ? true : null }, `${p.name} · ${p.dir}`))),
+  );
+}
+function section(title, rows) {
+  return h('section', { class: 'sset' }, h('h2', {}, title), rows);
+}
+const srcClass = (src) => `s-${String(src).replace(/\W+/g, '-')}`;
+function row(title, ctl, src, help, reset = null, refused = false) {
+  return h(
+    'div',
+    { class: `srow${refused ? ' refused' : ''}` },
+    h('label', {}, title),
+    h('div', { class: 'ctl' }, ctl, reset ? h('button', { class: 'icon', title: 'back to the default (removes it from the file)', onclick: reset }, '↺') : ''),
+    h('span', { class: `src ${srcClass(typeof src === 'object' ? src.src : src)}`, 'data-after': typeof src === 'object' ? src.after ?? null : null }, typeof src === 'object' ? src.src : src),
+    help ? h('div', { class: 'help' }, help) : '',
+  );
+}

@@ -36,6 +36,7 @@ import { TERMINAL, attentionFor, launchPlan } from './core.mjs';
 import { listPlanIds, loadPlan, transact, skillInstalled, resolveActor, hasLiveWaiter } from './store.mjs';
 import { resolveAgentDef, piArgsForAgent } from './agents.mjs';
 import { SKILL_DIR, buildPrompt, coordinatorPrompt } from './prompts.mjs';
+import { readConfigFile } from './toml.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const ATF_BIN = path.resolve(HERE, '../bin');
@@ -91,7 +92,29 @@ export const AGENT_KINDS = {
 export function agentKinds(backend) {
   return { ...AGENT_KINDS, ...(backend.config().agents || {}) };
 }
-const defaultKind = (backend) => process.env.ATF_AGENT_KIND || backend.config().agent_kind || 'pi';
+const defaultKind = (backend, root = null) => process.env.ATF_AGENT_KIND || launcherConfig(backend, root).agent_kind || 'pi';
+
+/**
+ * The launcher's config (the session daemon's [sessions], herdr's plugin config) with the
+ * project's [harness] over it (<root>/config.toml, docs/harness-settings-design.md): its
+ * agent_kind, and per harness its coordinator / agent settings (field by field) and model
+ * menu (entry by entry). Without a project: the launcher's as it is.
+ */
+export function launcherConfig(backend, root = null) {
+  const cfg = backend.config() || {};
+  const proj = root ? readConfigFile(root).data?.harness : null;
+  if (!proj || typeof proj !== 'object') return cfg;
+  const out = { ...cfg };
+  if (typeof proj.agent_kind === 'string' && proj.agent_kind) out.agent_kind = proj.agent_kind;
+  for (const [kind, v] of Object.entries(proj)) {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
+    const c = cfg[kind] || {};
+    out[kind] = { ...c };
+    for (const role of ['coordinator', 'agent']) if (v[role]) out[kind][role] = { ...(c[role] || {}), ...v[role] };
+    if (v.models) out[kind].models = { ...(c.models || {}), ...v.models };
+  }
+  return out;
+}
 
 // ---------- harness settings: model and thinking level (docs/harness-settings-design.md) ----------
 /**
@@ -100,9 +123,9 @@ const defaultKind = (backend) => process.env.ATF_AGENT_KIND || backend.config().
  * model ids are a harness's own), else the launcher's config ([sessions.<kind>], herdr:
  * [<kind>]). Returns {model, thinking, from}.
  */
-export function harnessSettings(backend, s, kind, role, over = {}) {
+export function harnessSettings(backend, s, kind, role, over = {}, root = null) {
   const plan = s?.harness?.kind === kind ? s.harness[role] || {} : {};
-  const cfg = (backend.config()?.[kind] || {})[role] || {};
+  const cfg = (launcherConfig(backend, root)?.[kind] || {})[role] || {};
   const pick = (k) => (over[k] ? [over[k], 'task'] : plan[k] ? [plan[k], 'plan'] : cfg[k] ? [cfg[k], 'config'] : [null, null]);
   const [model, mFrom] = pick('model');
   const [thinking, tFrom] = pick('thinking');
@@ -224,8 +247,8 @@ const note = (m) => process.stderr.write(`atf: note: ${m}\n`);
  * its definition (src/agents.mjs). The model: the task's choice (`over`), else the
  * definition's own, else the plan's, the config's (docs/harness-settings-design.md).
  */
-function runArgs(backend, s, kind, kindCfg, role, agent, cwd, over = {}) {
-  const set = harnessSettings(backend, s, kind, role, over);
+function runArgs(backend, s, kind, kindCfg, role, agent, cwd, over = {}, root = null) {
+  const set = harnessSettings(backend, s, kind, role, over, root);
   const taskModel = set.from.model === 'task';
   let defArgs = [];
   if (agent) {
@@ -302,7 +325,7 @@ export function launchAgent({ backend, root, planId, taskId, name, kind, agent, 
   // then the coordinator starts the next)
   const running = backend.agents(root).get(name);
   if (running) throw new Error(`agent "${name}" is still running (${running.handle}, ${running.status}); wait until it ends, or pass another --name`);
-  kind = kind || planKind(s) || defaultKind(backend);
+  kind = kind || planKind(s) || defaultKind(backend, root);
   const kindCfg = agentKinds(backend)[kind] || { start: [] };
   const isPackage = target.children.length > 0;
   // the leaf the agent starts on: the task itself, or the next ready leaf of the package
@@ -320,16 +343,16 @@ export function launchAgent({ backend, root, planId, taskId, name, kind, agent, 
   // the coordinator's model choice: given now (recorded on the task), else the task's, its package's
   let over = {};
   const chosen = model || thinking;
-  if (chosen) over = menuChoice(backend.config(), kind, model, thinking, kindCfg);
+  if (chosen) over = menuChoice(launcherConfig(backend, root), kind, model, thinking, kindCfg);
   else {
     const pick = (k) => leaf[k] || target[k] || null;
     try {
-      over = menuChoice(backend.config(), kind, pick('model'), pick('thinking'), kindCfg);
+      over = menuChoice(launcherConfig(backend, root), kind, pick('model'), pick('thinking'), kindCfg);
     } catch (e) {
       note(`${leaf.id}: ${e.message}; the plan's or the config's setting is used`);
     }
   }
-  const run = runArgs(backend, s, kind, kindCfg, 'agent', agent, path.dirname(root), over);
+  const run = runArgs(backend, s, kind, kindCfg, 'agent', agent, path.dirname(root), over, root);
 
   const env = agentEnv(backend, root, { ATF_PLAN: planId, ATF_ACTOR: name, ATF_ROLE: 'subagent', ATF_LIFECYCLE: lifecycle(backend), ...kindEnv(kindCfg) });
   const newSession = crypto.randomUUID();
@@ -378,7 +401,7 @@ export function launchCoordinator({ backend, root, planId, fresh = false, kind, 
   const s = loadPlan(root, planId);
   const name = s.coordinator || resolveActor().id;
   const prev = readRegistry(backend)[regKey(root, name)];
-  kind = kind || planKind(s) || (prev?.plan === planId && prev?.kind) || defaultKind(backend);
+  kind = kind || planKind(s) || (prev?.plan === planId && prev?.kind) || defaultKind(backend, root);
   // the agent definition it ran with last time, unless another is asked for (none: '')
   agent = agent ?? (prev?.plan === planId ? prev.agent : null) ?? null;
   const kindCfg = agentKinds(backend)[kind] || { start: [] };
@@ -389,7 +412,7 @@ export function launchCoordinator({ backend, root, planId, fresh = false, kind, 
   // (a session of another harness is not resumed: fresh, from the checkpoint)
   const mode = !fresh && s.session?.ref && kindCfg.resume && (!s.session.kind || s.session.kind === kind) ? 'resume' : 'fresh';
   // model / thinking: this start's own (the cockpit's), else the plan's, the config's
-  const run = runArgs(backend, s, kind, kindCfg, 'coordinator', agent, path.dirname(root), { model, thinking });
+  const run = runArgs(backend, s, kind, kindCfg, 'coordinator', agent, path.dirname(root), { model, thinking }, root);
   if (dryRun) return { name, pane: running?.handle ?? null, mode: running && !fresh ? 'running' : mode, session: mode === 'resume' ? s.session.ref : null, leftover: where.leftover ?? null };
   if (running) {
     if (!fresh) return { name, pane: running.handle, mode: 'running' };
@@ -435,11 +458,11 @@ export function launchCoordinator({ backend, root, planId, fresh = false, kind, 
  */
 export function launchNewCoordinator({ backend, root, place = {}, kind, agent, prompt = null }) {
   const name = resolveActor().id;
-  kind = kind || defaultKind(backend);
+  kind = kind || defaultKind(backend, root);
   const kindCfg = agentKinds(backend)[kind] || { start: [] };
   const newSession = crypto.randomUUID();
   const kindArgs = withoutSkill([...(kindCfg.start || []), ...(kindCfg.coordinator || [])]);
-  const run = runArgs(backend, null, kind, kindCfg, 'coordinator', agent, path.dirname(root));
+  const run = runArgs(backend, null, kind, kindCfg, 'coordinator', agent, path.dirname(root), {}, root);
   const args = [...fill(kindArgs, { skill: SKILL_DIR, newsession: newSession, wake: WAKE_EXT }), ...run.args];
   const hname = backend.nameTaken(name) ? `${name}-${crypto.randomUUID().slice(0, 4)}` : name;
   const env = newCoordinatorEnv(backend, root, kind);
@@ -453,7 +476,7 @@ export function launchNewCoordinator({ backend, root, place = {}, kind, agent, p
 
 /** Its environment: a coordinator of whatever plan it creates in `root`. */
 export const newCoordinatorEnv = (backend, root, kind) => {
-  const kindCfg = agentKinds(backend)[kind || defaultKind(backend)] || {};
+  const kindCfg = agentKinds(backend)[kind || defaultKind(backend, root)] || {};
   return agentEnv(backend, root, { ATF_ACTOR: resolveActor().id, ATF_ROLE: 'coordinator', ...kindEnv(kindCfg) });
 };
 

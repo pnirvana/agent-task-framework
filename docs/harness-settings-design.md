@@ -24,9 +24,13 @@ in pi, `sonnet` in Claude Code): every model setting belongs to one harness.
   decides what starts the plan's coordinator and agents, whichever launcher starts them;
   its settings apply only when that kind runs (a Copilot id never reaches pi).
 
-- **Which wins**, coordinator: the plan's, the config's, the harness's default. Task agent:
+- **Per project** (`<project>/.atf/config.toml`, `[harness]`: `agent_kind`, `[harness.<kind>]`
+  coordinator / agent, `[harness.<kind>.models]`): over the launcher's config for that
+  project's plans, field by field and menu entry by entry (`launcherConfig`).
+
+- **Which wins**, coordinator: the plan's, the project's, the config's, the harness's default. Task agent:
   the coordinator's choice for the task (step 3), the agent definition's `model`, the
-  plan's, the config's, the harness's.
+  plan's, the project's, the config's, the harness's.
 
 - **Flags** per harness (`AGENT_KINDS`, overridable in config like the rest): model
   `--model` (codex `-m`); thinking pi `--thinking`, Copilot `--reasoning-effort`, Claude

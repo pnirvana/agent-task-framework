@@ -258,8 +258,17 @@ Layout (herdr's workspaces plus the board):
   subtext0-1, text, the accents) so other palettes map onto them. Catppuccin Macchiato
   (default), Mocha, Frappé, Latte; IntelliJ IDEA's Dark and Light (New UI), Darcula,
   IntelliJ Light (classic); Dracula, One Dark, Nord, Gruvbox Dark, Solarized Dark and Light.
-  Picked with ◐ in the top bar or the search (`>theme`), per browser (localStorage;
-  `theme-boot.js` sets it before the page paints); open terminals take the new colours.
+  One setting: `[web] theme` in your config (Settings › Yours, or `>theme …` in the
+  search), applied at once; atf-web serves the page with it, so every browser shows it from
+  the first paint; open terminals take the new colours.
+- **Settings:** in the details (⚙, `,`, `>settings`), tabs by where they are kept: this
+  browser (terminal font and weight, herdr panes' scale, layout reset), yours
+  (`~/.config/atf/config.toml`), herdr's plugin config, a project's (`.atf/config.toml`,
+  its `[harness]`). The form comes from `src/settings.mjs` (one description per setting);
+  as in a usual settings dialog a change applies at once (a choice when made, a text when
+  the field is left): atf-web checks it (`POST /api/settings`) and writes it in place,
+  comments kept (`updateToml`); a refused value shows why on its row. "Edit the file" edits
+  the TOML as text, saved with its button (it must parse).
 - **Code:** ES modules, no framework, no build. Small helpers for rendering lists and
   keyboard handling written here. xterm.js and its fit and WebGL addons are the only
   third-party code (§11).

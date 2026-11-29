@@ -2296,7 +2296,7 @@ n = 2
   const tpl = fs.readFileSync(made.file, 'utf8');
   assert.match(tpl, /^# tool = "git"$/m);
   assert.match(tpl, /^# terminal = \["toast", "bell", "progress"\]/m);
-  assert.deepEqual(parseToml(tpl), { diff: {}, notify: {}, sessions: {} }, 'all defaults: nothing set');
+  assert.deepEqual(parseToml(tpl), { web: {}, diff: {}, notify: {}, sessions: {} }, 'all defaults: nothing set');
   fs.rmSync(path.join(plugin, 'config.toml'));
   assert.deepEqual(parseToml(fs.readFileSync(run(['config', 'init', 'plugin']).file, 'utf8')), {});
   // the project's: written by atf init, commented; ATF's own changes keep the comments
@@ -2730,6 +2730,21 @@ test('model menu: the coordinator picks a model per task from the human’s menu
   }
 });
 
+test('updateToml: values changed in place inside their tables, comments kept', async () => {
+  const { updateToml, parseToml } = await import('../src/toml.mjs');
+  const text = '# mine\n\n[diff]\n# the viewer\ntool = "diffview" # mine\n\n[sessions]\n# daemon agents\nagent_kind = "pi"\n\n# copilot here\n[sessions.copilot]\ncoordinator = { model = "auto" }\nagent = { model = "auto" }\n';
+  const d = parseToml(text);
+  d.sessions.copilot.agent = { model: 'gpt-5-mini', thinking: 'low' };
+  d.sessions.copilot.models = { fast: { model: 'gpt-5-mini' } };
+  d.sessions.lifecycle = 'persistent';
+  d.web = { theme: 'mocha' };
+  delete d.diff.tool;
+  const out = updateToml(text, d);
+  assert.deepEqual(parseToml(out), d);
+  assert.match(out, /# mine\n\n\[diff\]\n# the viewer\n\n\[sessions\]\n# daemon agents\nagent_kind = "pi"\nlifecycle = "persistent"\n\n# copilot here\n\[sessions.copilot\]/, out);
+  assert.match(out, /\[sessions.copilot.models\]\nfast = \{ model = "gpt-5-mini" \}/, 'a new small table: inline');
+});
+
 test('backendName: $ATF_BACKEND, then herdr, then a running session daemon', async () => {
   const { backendName } = await import('../src/launch.mjs');
   const up = () => true;
@@ -3018,6 +3033,28 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     assert.deepEqual(hv.plan, { kind: 'copilot', coordinator: { model: 'auto' }, agent: { model: 'gpt-5-mini' } }, 'the agents’ settings stay');
     saveCoordinatorHarness(plan.root, plan.id, { kind: 'pi', model: null, thinking: 'high' });
     assert.deepEqual((await get(hq)).plan, { kind: 'pi', coordinator: { thinking: 'high' }, agent: {} }, 'another harness: its ids go');
+
+    // settings: the files' settings, checked, written with comments kept; the default theme in the page
+    const us = await get('/api/settings?scope=user');
+    assert.ok(us.settings.some((x) => x.path.join('.') === 'web.theme' && x.choices.includes('mocha')));
+    assert.equal((await post('/api/settings', { scope: 'user', changes: [{ path: ['web', 'theme'], value: 'nope' }] })).status, 400, 'an unknown theme');
+    assert.equal((await post('/api/settings', { scope: 'user', changes: [{ path: ['sessions', 'copilot', 'agent', 'thinking'], value: 'off' }] })).status, 400, 'a level copilot does not take');
+    assert.equal((await post('/api/settings', { scope: 'user', changes: [{ path: ['anything'], value: 1 }] })).status, 400, 'not a setting');
+    const saved = await (await post('/api/settings', { scope: 'user', changes: [{ path: ['web', 'theme'], value: 'mocha' }, { path: ['sessions', 'copilot', 'models', 'fast'], value: { model: 'gpt-5-mini', thinking: 'low', use: 'small things' } }] })).json();
+    assert.equal(saved.data.web.theme, 'mocha');
+    assert.deepEqual(saved.data.sessions.copilot.models.fast, { model: 'gpt-5-mini', thinking: 'low', use: 'small things' });
+    assert.match(await (await fetch(`${base}/`, { headers: H })).text(), /href="themes\/mocha.css" id="theme" data-default="mocha"/, 'the page comes with your theme');
+    // the project's: [harness], over yours for its plans
+    const ps = await (await post('/api/settings', { scope: 'project', root: plan.root, changes: [{ path: ['harness', 'agent_kind'], value: 'copilot' }, { path: ['harness', 'copilot', 'coordinator', 'model'], value: 'auto' }] })).json();
+    assert.equal(ps.data.harness.agent_kind, 'copilot');
+    const { launcherConfig } = await import('../src/launch.mjs');
+    const merged = launcherConfig({ config: () => ({ agent_kind: 'pi', copilot: { coordinator: { model: 'x', thinking: 'high' }, models: { fast: { model: 'm' } } } }) }, plan.root);
+    assert.equal(merged.agent_kind, 'copilot', 'the project’s kind');
+    assert.deepEqual(merged.copilot.coordinator, { model: 'auto', thinking: 'high' }, 'field by field');
+    assert.deepEqual(merged.copilot.models, { fast: { model: 'm' } }, 'yours kept where the project says nothing');
+    // the whole file: it must parse
+    assert.equal((await post('/api/settings', { scope: 'project', root: plan.root, text: 'changes = [' })).status, 400);
+    assert.equal((await (await post('/api/settings', { scope: 'project', root: plan.root, text: '# mine\nchanges = "artifacts"\n' })).json()).data.changes, 'artifacts');
 
     // the search: closed plans' tasks and documents (open ones come with the overview)
     assert.deepEqual((await get('/api/search')).plans, [], 'no closed plans yet');

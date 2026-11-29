@@ -17,6 +17,11 @@
 //   POST /api/action        {root, plan, action, task?, message?, status?}  as the human
 //   POST /api/coordinator   {root, plan, fresh?, kind?, model?, thinking?, save?}  start / resume /
 //                           replace it; save: the harness, model and level are kept on the plan
+//   GET  /api/settings      ?scope=user|herdr|project[&root]  a config file: its text, its
+//                           data, the settings it can hold (src/settings.mjs)
+//   POST /api/settings      {scope, root?, changes: [{path, value|null}]}  checked, then
+//                           written with the file's comments kept; {scope, root?, text}: the
+//                           whole file (it must parse)
 //   GET  /api/search        the closed plans, for the search: their tasks (id, title, status)
 //                           and documents (the open ones come with the overview)
 //   GET  /api/harness       ?root&plan   what can run its coordinator: the harnesses, their
@@ -42,7 +47,9 @@ import { knownRoots, listPlanIds, readEvents, eventsPath, readConfig } from '../
 import { fold, brief, HUMAN } from '../../src/core.mjs';
 import { attentionOf, liveAgent } from '../../src/attention.mjs';
 import { humanAction, ACTIONS, saveCoordinatorHarness } from '../../src/actions.mjs';
-import { AGENT_KINDS, modelMenu } from '../../src/launch.mjs';
+import { AGENT_KINDS, modelMenu, launcherConfig } from '../../src/launch.mjs';
+import { SETTINGS, SCOPES, harnessAt, readScope, checkChange, applyChanges, checkText } from '../../src/settings.mjs';
+import { writeConfigFile } from '../../src/toml.mjs';
 import { liveDir, activeRuns, taskLive, liveBadge, liveView, liveItem, hasView, hasItem, readTail, earlierText, loadLiveKinds, enableAutoRefresh } from '../../src/live.mjs';
 import { planChanges, changeMode, levelSets, totals, onlyFile, patchText, projectPath } from '../../src/changes.mjs';
 import { keyOf, describe } from '../../src/notify.mjs';
@@ -564,6 +571,32 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       });
     });
 
+  // ---------- settings (src/settings.mjs) ----------
+  const themeIds = () => {
+    try {
+      return fs.readdirSync(path.join(PUBLIC, 'themes')).filter((f) => f.endsWith('.css')).map((f) => f.slice(0, -4));
+    } catch {
+      return [];
+    }
+  };
+  function settingsView(scope, root) {
+    const r = readScope(scope, root);
+    const themes = themeIds();
+    return {
+      ...r,
+      settings: SETTINGS.filter((s) => s.scope === scope).map((s) => ({ ...s, choices: s.choices === 'themes' ? themes : s.choices })),
+      harness: { at: harnessAt(scope), kinds: Object.entries(AGENT_KINDS).map(([kind, k]) => ({ kind, model: !!k.model, levels: k.thinking ? k.levels || [] : [] })) },
+    };
+  }
+  /** The default theme (yours: [web] theme), for the page as it is served. */
+  const pageTheme = () => {
+    const t = readScope('user').data?.web?.theme;
+    if (!t) return 'macchiato';
+    if (themeIds().includes(t)) return t;
+    log(`settings: unknown theme "${t}" ([web] theme in ${readScope('user').file}): macchiato`);
+    return 'macchiato';
+  };
+
   async function api(req, res, url) {
     const q = Object.fromEntries(url.searchParams);
     const route = `${req.method} ${url.pathname}`;
@@ -579,6 +612,28 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         const root = known(url.searchParams.get('root'), url.searchParams.get('plan'));
         const t = fullTask(root, url.searchParams.get('plan'), url.searchParams.get('task'));
         return t ? json(res, 200, t) : json(res, 404, { error: 'no such task' });
+      }
+      case 'GET /api/settings': {
+        const root = q.scope === 'project' ? known(q.root) : null;
+        return json(res, 200, settingsView(q.scope, root));
+      }
+      case 'POST /api/settings': {
+        const b = await readBody(req);
+        const root = b.scope === 'project' ? known(b.root) : null;
+        const cur = readScope(b.scope, root);
+        if (typeof b.text === 'string') {
+          checkText(b.text);
+          fs.mkdirSync(cur.dir, { recursive: true });
+          fs.writeFileSync(cur.file + '.tmp', b.text.endsWith('\n') ? b.text : b.text + '\n');
+          fs.renameSync(cur.file + '.tmp', cur.file);
+        } else {
+          if (!Array.isArray(b.changes) || !b.changes.length) return json(res, 400, { error: 'no changes' });
+          if (cur.error) return json(res, 409, { error: `the file does not parse (${cur.error}): fix it in the File tab first` });
+          const changes = b.changes.map((c) => ({ path: c.path, value: checkChange(b.scope, c, { themes: themeIds() }) }));
+          writeConfigFile(cur.dir, applyChanges(cur.data, changes), 'config', cur.exists ? '' : `# ${SCOPES[b.scope].label}: written by the cockpit's settings (atf config shows the files in use)\n\n`);
+        }
+        log(`settings: ${b.scope}${root ? ` (${path.dirname(root)})` : ''} changed`);
+        return json(res, 200, settingsView(b.scope, root));
       }
       case 'GET /api/search': {
         // closed plans in brief, cached with their log (they rarely change)
@@ -683,8 +738,9 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       }
       case 'GET /api/harness': {
         // what the Start / Replace coordinator dialog offers
-        const st = plan(known(q.root, q.plan), q.plan);
-        const cfg = sessionsConfig();
+        const root = known(q.root, q.plan);
+        const st = plan(root, q.plan);
+        const cfg = launcherConfig({ config: sessionsConfig }, root); // the project's [harness] over yours
         const kinds = { ...AGENT_KINDS, ...(cfg.agents || {}) };
         return json(res, 200, {
           default: cfg.agent_kind || 'pi',
@@ -752,6 +808,11 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     if (!file.startsWith(PUBLIC + path.sep)) return res.writeHead(404).end();
     fs.readFile(file, (err, data) => {
       if (err) return res.writeHead(404).end();
+      // the page: with your default theme (a browser's own choice still wins: theme-boot.js)
+      if (rel === 'index.html') {
+        const t = pageTheme();
+        data = data.toString().replace('href="themes/macchiato.css" id="theme"', `href="themes/${t}.css" id="theme" data-default="${t}"`);
+      }
       res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
       res.end(data);
     });

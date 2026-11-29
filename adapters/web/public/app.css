@@ -537,3 +537,38 @@ dialog.dlg .field:focus { outline: none; border-color: var(--accent); }
 .menu .tm { display: flex; align-items: center; gap: 10px; width: 100%; }
 .menu .tm .ck { margin-left: auto; color: var(--accent); }
 #palette .opt .swatch { width: 22px; height: 14px; font-size: 8px; }
+/* ---------- settings (in the details) ---------- */
+.settings { max-width: 980px; }
+.settings h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--subtext0); margin: 22px 0 8px; }
+.settings h3 { font-size: 13px; margin: 16px 0 6px; }
+.settings .meta.err { color: var(--err); }
+.settings .sset { border-top: 1px solid var(--line); }
+.settings .srow { display: grid; grid-template-columns: minmax(150px, 220px) minmax(0, 1fr) 90px; gap: 2px 14px; align-items: center; padding: 7px 0; }
+.settings .srow > label { color: var(--fg); }
+.settings .srow .ctl { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.settings .srow .help { grid-column: 1 / -1; color: var(--fg-dim); font-size: 12px; padding-left: calc(min(220px, 30%) + 14px); }
+.settings .src { font-size: 11px; color: var(--fg-dim); text-align: right; }
+.settings .src.s-set, .settings .src.s-this-browser-s, .settings .src.s-this-browser-s-own { color: var(--blue); }
+.settings .src.s-changed { color: var(--warn); font-weight: 600; }
+.settings .field { background: var(--base); color: var(--fg); border: 1px solid var(--surface1); border-radius: 4px; padding: 4px 8px; font-size: 13px; min-width: 0; width: 100%; max-width: 420px; }
+.settings .field.num { width: 90px; }
+.settings .field:focus { outline: none; border-color: var(--accent); }
+.settings .field:disabled { opacity: .5; }
+.settings .tx { display: flex; width: 100%; max-width: 420px; }
+.settings .multi { display: flex; gap: 14px; }
+.settings .kinds { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0 4px; }
+.settings .kinds .btn.on { background: var(--accent); border-color: var(--accent); color: var(--crust); }
+.settings .menu-t { border-collapse: collapse; width: 100%; }
+.settings .menu-t th { text-align: left; font-weight: 600; font-size: 12px; color: var(--subtext0); padding: 4px 6px; }
+.settings .menu-t td { padding: 3px 6px; }
+.settings .menu-t .field { max-width: none; }
+.settings .add { margin: 8px 0; }
+.settings .picker { display: flex; align-items: center; gap: 8px; margin: 4px 0 10px; color: var(--subtext0); }
+.settings .picker .field { max-width: 520px; }
+.settings .savebar { position: sticky; bottom: 0; display: flex; align-items: center; gap: 8px; justify-content: flex-end; padding: 10px 0; margin-top: 14px; background: var(--base); border-top: 1px solid var(--line); }
+.settings .savebar > span { margin-right: auto; color: var(--warn); font-weight: 600; }
+.settings .filetext { width: 100%; min-height: 50vh; resize: vertical; background: var(--mantle); color: var(--fg); border: 1px solid var(--surface1); border-radius: 4px; padding: 10px 12px; font: var(--content-weight) 12.5px/1.5 var(--mono); }
+.menu .tm.dim { color: var(--subtext0); }
+.settings .srow.refused .help { color: var(--err); }
+.settings .src.s-refused { color: var(--err); font-weight: 600; }
+.settings .src.s-saved- { color: var(--ok); font-weight: 600; }

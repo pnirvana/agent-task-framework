@@ -12,6 +12,7 @@ import { $, h, ago, first, store, toast, api, q, menu, closeMenu } from './util.
 import { createTerms } from './terms.js';
 import { createDrawer } from './drawer.js';
 import { initPages, renderTab, compose, STATUS_ICON, runGlyph, runClass } from './pages.js';
+import { initSettings, settingsPage, SCOPE_TABS } from './settings.js';
 
 // ---------------------------------------------------------------- what the board says
 const NEED = {
@@ -84,27 +85,43 @@ const THEMES = [
   { id: 'solarized-dark', name: 'Solarized Dark', group: 'Popular', bg: '#002b36', fg: '#93a1a1', accent: '#268bd2' },
   { id: 'solarized-light', name: 'Solarized Light', group: 'Popular', bg: '#fdf6e3', fg: '#073642', accent: '#268bd2', light: true },
 ];
-const themeNow = () => store.get('theme', 'macchiato');
-function setTheme(id) {
-  const t = THEMES.find((x) => x.id === id);
-  if (!t) return;
-  store.set('theme', id);
+/** The theme: yours ([web] theme in your settings; atf-web serves the page with it). */
+const themeNow = () => $('#theme').dataset.default || 'macchiato';
+/** Show theme `id` (it was saved: Settings › Yours, or the search's Theme: …). */
+function applyTheme(id) {
   const link = $('#theme');
+  link.dataset.default = id;
+  if (link.getAttribute('href') === `themes/${id}.css`) return;
   link.onload = () => (terms.retheme(), render(), drawer.refresh());
   link.href = `themes/${id}.css`;
 }
+/** The search's "Theme: …": the setting saved (Settings › Yours › Theme), and shown at once. */
+async function saveTheme(id) {
+  const r = await api('settings', { scope: 'user', changes: [{ path: ['web', 'theme'], value: id }] }).catch((e) => ({ error: e.message }));
+  if (r.error) return toast(r.error, true);
+  applyTheme(id);
+  drawer.refresh((v) => v.kind === 'settings' && v.scope === 'user' && ((v.rt.data = r), (v.rt.stale = true)));
+}
 const swatch = (t) => h('span', { class: 'swatch', style: `background:${t.bg};color:${t.fg};box-shadow: inset -6px 0 0 ${t.accent}` }, 'Aa');
-/** ◐ in the top bar: the themes, grouped, each with a swatch; the current one ticked. */
-function themeMenu(e) {
-  const now = themeNow();
-  const groups = [...new Set(THEMES.map((t) => t.group))];
-  menu(
-    e,
-    groups.flatMap((g, i) => [
-      ...(i ? [null] : []),
-      ...THEMES.filter((t) => t.group === g).map((t) => ({ label: h('span', { class: 'tm' }, swatch(t), h('span', {}, t.name), t.id === now ? h('span', { class: 'ck' }, '✓') : ''), run: () => setTheme(t.id) })),
-    ]),
-  );
+/**
+ * This browser's look (Settings › This browser): the terminals' font size and weight, the
+ * herdr panes' scale, as CSS variables (theme-boot.js sets them before the page paints).
+ */
+const LOOK = { fontSize: 13, fontWeight: 200, mirrorScale: 1 };
+const look = () => ({ ...LOOK, ...store.get('look', {}) });
+function setLook(l) {
+  store.set('look', l);
+  const r = document.documentElement.style;
+  r.setProperty('--term-font-size', String(l.fontSize));
+  r.setProperty('--term-font-weight', String(l.fontWeight));
+  r.setProperty('--term-mirror-scale', String(l.mirrorScale));
+  terms.refont();
+}
+/** Settings (in the details): `scope` browser | user | herdr | project (`root`: the project's). */
+function openSettings(scope = 'user', root = null) {
+  if (scope === 'project' && !root) root = currentPlan()?.root ?? projects()[0]?.root ?? null;
+  const cur = drawer.current();
+  drawer.open({ key: `settings#${scope}${root ? `#${root}` : ''}`, kind: 'settings', scope, root }, { replace: cur?.kind === 'settings' });
 }
 /** The plan focused, in a browser tab of its own (a window: `win`, e.g. for a second screen). */
 function planInTab(p, win = false) {
@@ -347,6 +364,12 @@ const openDiff = (p, task, file) => {
 
 /** The inspector's head for a view: where it is (plan › task) and its tabs. */
 function headOf(v) {
+  if (v.kind === 'settings')
+    return {
+      crumbs: [{ label: 'Settings' }],
+      tabs: SCOPE_TABS.map(([scope, label]) => ({ label, on: v.scope === scope, run: () => openSettings(scope, scope === 'project' ? v.root : null) })),
+      tools: [],
+    };
   const p = planByKey(v.pk);
   const crumbs = [{ label: planTitle(p) || 'plan', run: v.kind === 'plan' ? null : () => openPlan(p), tip: `the plan ${planTitle(p)}${p?.project?.name ? ` · ${p.project.name}` : ''}`, cls: 'pchip' }];
   const t = v.task ? p?.st?.tasks[v.task] : null;
@@ -389,6 +412,7 @@ function headOf(v) {
   return { crumbs, tabs, tools, status, colour: p ? colourOf(p) : null };
 }
 function renderView(v, el) {
+  if (v.kind === 'settings') return settingsPage(v, el);
   const p = planByKey(v.pk);
   if (v.kind === 'need') return needPage(v, el);
   if ((v.kind === 'planlog' || v.kind === 'planchanges') && p?.st) {
@@ -1406,8 +1430,12 @@ function paletteItems(wide = false) {
   const dirs = new Set(); // one per project (its plans share its folder)
   for (const p of openPlans().filter(inFocus)) if (!dirs.has(p.project.dir)) dirs.add(p.project.dir), cmd(`New shell in ${p.project.name}`, shortPath(p.project.dir), () => newShell(p));
   cmd('Turn on notifications', 'when something needs you', () => $('#bell').click());
-  for (const t of THEMES) if (t.id !== themeNow()) cmd(`Theme: ${t.name}`, `${t.group} · ${t.light ? 'light' : 'dark'}`, () => setTheme(t.id), null, 3, swatch(t), 'theme colours colors scheme appearance look dark light');
+  for (const t of THEMES) if (t.id !== themeNow()) cmd(`Theme: ${t.name}`, `${t.group} · ${t.light ? 'light' : 'dark'} · saved in your settings`, () => saveTheme(t.id), null, 3, swatch(t), 'theme colours colors scheme appearance look dark light');
   cmd('Keys and help', 'every shortcut', () => help(), '?');
+  cmd('Settings', 'yours: ~/.config/atf/config.toml', () => openSettings('user'), ',', 2, '⚙', 'preferences config configuration options');
+  cmd('Settings: this browser', 'theme, terminal font, layout', () => openSettings('browser'), null, 2, '⚙', 'preferences font size weight layout reset');
+  cmd('Settings: herdr', 'herdr’s ATF plugin config', () => openSettings('herdr'), null, 2, '⚙', 'preferences config plugin');
+  for (const pr of projects()) cmd(`Settings: project ${pr.name}`, `${shortPath(pr.dir)}/.atf/config.toml`, () => openSettings('project', pr.root), null, 2, '⚙', 'preferences config project harness');
   // content
   for (const p of allPlans().filter(inFocus)) {
     out.push({ kind: 'plan', icon: '▣', label: planTitle(p), detail: `plan · ${p.project.name}${p.open ? '' : ' · closed'}`, run: () => openPlan(p), closed: !p.open });
@@ -1739,6 +1767,7 @@ const HELP = [
     ['esc', 'Close the details · cancel what you write', 'escape dismiss cancel exit'],
     ['f', 'Widen the details over all the panels (the terminal stays), or back (⤢ in their header)', 'wide wider expand enlarge maximize fullscreen full width bigger more room'],
     ['F', 'The focus menu for the plan you are at: F focus here (F F) · t a new tab · w a new window; in focus F F shows all plans again', 'filter only one plan hide others isolate concentrate break out separate browser tab window popup monitor second screen'],
+    [',', 'Open the settings (this browser, yours, herdr’s, a project’s)', 'settings preferences config configuration options setup'],
     ['?', 'Show this help', 'keys shortcuts keyboard hotkeys'],
   ]],
   ['The details of a task', [
@@ -1776,7 +1805,7 @@ function help() {
   d.showModal();
 }
 $('#help-open').onclick = help;
-$('#theme-open').onclick = themeMenu;
+$('#settings-open').onclick = () => openSettings();
 document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') return e.preventDefault(), palette();
   if (e.ctrlKey && e.shiftKey && e.code === 'Backquote') return e.preventDefault(), newShell(drawer.current() ? planByKey(drawer.current().pk) : null);
@@ -1796,6 +1825,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === '?') return help();
   if (e.key === '>') return e.preventDefault(), palette('>');
   if (e.key === 'F') return e.preventDefault(), focusMenu();
+  if (e.key === ',') return e.preventDefault(), openSettings();
   if (e.key === 'C') {
     const p = currentPlan();
     return p ? openCoordinator(p) : toast('no open plan', true);
@@ -1820,6 +1850,19 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ---------------------------------------------------------------- start
+initSettings({
+  projects: () => projects().map((pr) => ({ root: pr.root, name: pr.name, dir: shortPath(pr.dir) })),
+  themes: THEMES,
+  applyTheme,
+  look,
+  setLook,
+  openScope: (scope, root) => openSettings(scope, root),
+  refresh: (v) => drawer.refresh((x) => x.key === v.key),
+  resetLayout: () => {
+    for (const k of ['sizes', 'panels', 'dwide', 'terms', 'plansFolded']) localStorage.removeItem(`atf.${k}`);
+    location.reload();
+  },
+});
 initPages({
   treeRow,
   shortPath,
@@ -1856,6 +1899,6 @@ Promise.all([document.fonts.load("13px 'JetBrains Mono'"), document.fonts.load("
     stream();
     await load();
     // what the details showed: if its plan still exists
-    drawer.restore((v) => !!allPlans().find((p) => p.key === v.pk));
+    drawer.restore((v) => v.kind === 'settings' || !!allPlans().find((p) => p.key === v.pk));
     render();
   });

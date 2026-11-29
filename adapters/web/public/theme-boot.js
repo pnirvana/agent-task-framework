@@ -1,6 +1,9 @@
-// The theme you picked (atf.theme, this browser's), set before the page paints: no flash of
-// the default. app.js lists the themes and switches them (themes/<id>.css).
+// Before the page paints (the theme comes with the page: yours, [web] theme): this browser's
+// look (Settings › This browser): the terminals' font, the herdr panes' scale
 try {
-  const t = JSON.parse(localStorage.getItem('atf.theme'));
-  if (typeof t === 'string' && /^[a-z0-9-]+$/.test(t)) document.getElementById('theme').href = `themes/${t}.css`;
+  const l = JSON.parse(localStorage.getItem('atf.look')) || {};
+  const r = document.documentElement.style;
+  if (Number.isFinite(l.fontSize)) r.setProperty('--term-font-size', String(l.fontSize));
+  if (Number.isFinite(l.fontWeight)) r.setProperty('--term-font-weight', String(l.fontWeight));
+  if (Number.isFinite(l.mirrorScale)) r.setProperty('--term-mirror-scale', String(l.mirrorScale));
 } catch {}

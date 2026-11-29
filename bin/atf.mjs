@@ -24,7 +24,7 @@ import {
 } from '../src/core.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { backendName, AGENT_KINDS, modelMenu, menuChoice } from '../src/launch.mjs';
+import { backendName, AGENT_KINDS, modelMenu, menuChoice, launcherConfig } from '../src/launch.mjs';
 import { daemonUp as sessionsDaemonUp } from '../src/sessions.mjs';
 import { buildPrompt } from '../src/prompts.mjs';
 import { planChanges, levelSets, totals, onlyFile, projectPath, viewerCommand, patchText, changeMode, diffTool, fileOrigin } from '../src/changes.mjs';
@@ -362,7 +362,8 @@ function currentPlanState(root) {
  * session daemon's [sessions]). -> {kind, cfg, why}
  */
 function harnessHere(s) {
-  const cfg = (backendName(process.env) === 'herdr' ? readConfigFile(pluginConfigDir()).data : readConfigFile(userConfigDir()).data?.sessions) || {};
+  const own = (backendName(process.env) === 'herdr' ? readConfigFile(pluginConfigDir()).data : readConfigFile(userConfigDir()).data?.sessions) || {};
+  const cfg = launcherConfig({ config: () => own }, findRoot()); // the project's [harness] over it
   const kind = FLAGS.kind || s?.harness?.kind || process.env.ATF_AGENT_KIND || cfg.agent_kind || 'pi';
   return { kind, cfg, why: FLAGS.kind ? '' : s?.harness?.kind ? ' (the plan’s harness)' : ' (the default)' };
 }
