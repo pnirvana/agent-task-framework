@@ -3102,6 +3102,14 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     assert.deepEqual((await get(`/api/ws/files/tree?root=${encodeURIComponent(plan.root)}&dir=src`)).entries.map((e) => e.name), ['a.js']);
     assert.equal((await fetch(`${base}/api/ws/files/tree?root=${encodeURIComponent(plan.root)}&dir=../..`, { headers: H })).status, 403, 'only inside the project');
     assert.equal((await fetch(`${base}/api/ws/files/nope`, { headers: H })).status, 404);
+    const all = await get(`/api/ws/files/files?root=${encodeURIComponent(plan.root)}`);
+    assert.ok(all.files.includes('src/a.js') && !all.files.some((f) => f.startsWith('.atf/')), 'every file of the project, for finding one by name');
+    assert.ok(wsl.workspaces.find((w) => w.name === 'files').search, 'Files adds to the search');
+    // a shell in a folder of the project; not outside it
+    const inSrc = await (await post('/api/shell', { root: plan.root, plan: plan.id, dir: 'src', cols: 80, rows: 24 })).json();
+    assert.equal(inSrc.cwd, fs.realpathSync(path.join(dir, 'src')));
+    await post('/api/shell/close', { id: inSrc.id });
+    assert.notEqual((await post('/api/shell', { root: plan.root, plan: plan.id, dir: '../..' })).status, 200, 'not outside the project');
 
     // the search: closed plans' tasks and documents (open ones come with the overview)
     assert.deepEqual((await get('/api/search')).plans, [], 'no closed plans yet');

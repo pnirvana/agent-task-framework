@@ -447,9 +447,16 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     }
   }
   /** A new shell: the user's login shell, in a plan's project folder (or home). */
-  async function newShell({ root, plan, cols, rows }) {
+  async function newShell({ root, plan, cols, rows, dir }) {
     const r = root ? known(root, plan) : null;
-    const cwd = r ? path.dirname(r) : os.homedir();
+    let cwd = r ? path.dirname(r) : os.homedir();
+    // a folder of the project (Files: a shell in a file's folder): inside the project only
+    if (r && typeof dir === 'string' && dir) {
+      const d = path.resolve(cwd, dir);
+      if (d !== cwd && !d.startsWith(cwd + path.sep)) throw Object.assign(new Error('outside the project'), { status: 403 });
+      if (!fs.statSync(d, { throwIfNoEntry: false })?.isDirectory()) throw Object.assign(new Error(`no folder ${dir}`), { status: 404 });
+      cwd = d;
+    }
     const n = sessions.filter(isShell).length + 1;
     const id = `sh-${crypto.randomBytes(3).toString('hex')}`;
     const name = `shell ${n}`;
@@ -640,7 +647,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
           const m = JSON.parse(fs.readFileSync(path.join(dir, 'workspace.json'), 'utf8'));
           if (m.api !== 1) throw new Error(`api ${m.api}: this atf-web speaks api 1`);
           if (!fs.existsSync(path.join(dir, 'client.mjs'))) throw new Error('no client.mjs');
-          out.set(name, { name, dir, server: fs.existsSync(path.join(dir, 'server.mjs')) ? path.join(dir, 'server.mjs') : null, title: String(m.title || name).slice(0, 40), icon: String(m.icon || '▣').slice(0, 4), version: String(m.version || ''), source: place.source, client: `/ws/${name}/client.mjs` });
+          out.set(name, { name, dir, search: !!m.search, server: fs.existsSync(path.join(dir, 'server.mjs')) ? path.join(dir, 'server.mjs') : null, title: String(m.title || name).slice(0, 40), icon: String(m.icon || '▣').slice(0, 4), version: String(m.version || ''), source: place.source, client: `/ws/${name}/client.mjs` });
         } catch (e) {
           errors.push({ name, error: e.message });
         }

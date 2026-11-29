@@ -15,6 +15,7 @@ export function createWorkspaces(ctx) {
   const mounted = new Map(); // name -> {el, inst, badge}
   let cur = new URLSearchParams(location.search).get('ws') || store.get('ws', 'cockpit');
   const listeners = new Map(); // name -> [fn] ('change')
+  const searchers = []; // [{name, title, fn(query) -> items}]: workspaces with "search": true
 
   async function load() {
     try {
@@ -25,6 +26,14 @@ export function createWorkspaces(ctx) {
       toast(`workspaces: ${e.message}`, true);
     }
     if (!list.some((w) => w.name === cur)) cur = 'cockpit';
+    // workspaces that add to the search: their module now (mounted only when opened)
+    for (const w of list.filter((x) => x.search))
+      try {
+        const mod = await import(w.client);
+        if (typeof mod.search === 'function') searchers.push({ name: w.name, title: w.title, fn: (q) => mod.search(ctx.api(w.name), q) });
+      } catch (e) {
+        toast(`workspace ${w.name}: its search did not load (${e.message})`, true);
+      }
     drawTabs();
     await switchTo(cur, { quiet: true });
   }
@@ -89,6 +98,7 @@ export function createWorkspaces(ctx) {
 
   return {
     current: () => cur,
+    searchers: () => searchers,
     list: () => list,
     load,
     switchTo,

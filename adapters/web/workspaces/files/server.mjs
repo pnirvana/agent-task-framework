@@ -8,7 +8,26 @@ const SKIP = new Set(['.git', '.atf', 'node_modules']);
 const MAX = 3000;
 
 export default function routes(atf) {
+  const lists = new Map(); // project folder -> {at, files}
   return {
+    /**
+     * GET files?root: every file of the project (git's: tracked and untracked, not ignored;
+     * elsewhere a walk), for finding one by name. Kept 5 s.
+     */
+    'GET files': ({ root }) => {
+      const { dir: proj } = atf.project(root);
+      const hit = lists.get(proj);
+      if (hit && Date.now() - hit.at < 5000) return { files: hit.files };
+      let files;
+      try {
+        files = execFileSync('git', ['-C', proj, 'ls-files', '--cached', '--others', '--exclude-standard', '-z'], { stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 << 20 }).toString().split('\0').filter(Boolean);
+      } catch {
+        files = walk(proj);
+      }
+      files = [...new Set(files)].filter((f) => !f.split('/').some((x) => SKIP.has(x))).slice(0, 50000);
+      lists.set(proj, { at: Date.now(), files });
+      return { files };
+    },
     /** GET tree?root&dir: {dir, entries: [{name, path, dir, ignored}]}, folders first. */
     'GET tree': ({ root, dir = '' }) => {
       const { dir: proj } = atf.project(root);
@@ -38,3 +57,21 @@ const isDir = (p) => {
     return false;
   }
 };
+
+/** Not a git repository: the files under `dir` (up to 20000), without .git, .atf, node_modules. */
+function walk(dir, base = dir, out = []) {
+  let ents = [];
+  try {
+    ents = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const d of ents) {
+    if (out.length >= 20000) break;
+    if (SKIP.has(d.name)) continue;
+    const p = path.join(dir, d.name);
+    if (d.isDirectory()) walk(p, base, out);
+    else out.push(path.relative(base, p));
+  }
+  return out;
+}

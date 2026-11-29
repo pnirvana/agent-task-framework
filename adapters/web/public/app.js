@@ -434,6 +434,9 @@ const refreshTab = (v) => drawer.refresh((x) => x.key === v.key);
 // ---------------------------------------------------------------- workspaces
 // (docs/workspaces-design.md) the cockpit is the first; a workspace plugin gets `atf`:
 const wsCommands = []; // search commands workspaces added: {ws, label, run, key?, words?}
+const wsKeys = []; // keys workspaces bound: {ws, key, label, run} (in that workspace only)
+// the frame's own keys: a workspace cannot take them
+const FRAME_KEYS = new Set(['n', 'F', 'f', 'C', 'g', ',', '?', '>', 's', 'S', 'N', 'c', 'a', 'x', 'r', 'L', 'd', 'o', '[', ']', 'Escape']);
 const ws = createWorkspaces({
   onSwitch: () => (render(), terms.refit()),
   api: (name) => ({
@@ -468,6 +471,21 @@ const ws = createWorkspaces({
     },
     // its own server routes (server.mjs): /api/ws/<name>/<route>
     fetch: (route, body) => api(`ws/${name}/${route}`, body),
+    // a shell in a project's folder (`dir`: in the project), shown in the terminal panel
+    newShell: async (root, dir = '') => {
+      const p = openPlans().find((x) => x.root === root);
+      const r = await api('shell', { root, plan: p?.id, dir }).catch((e) => ({ ok: false, message: e.message }));
+      if (!r.ok) return toast(r.message || r.error || 'could not open a shell', true);
+      await freshLoad();
+      showTerminal(r.id, true);
+    },
+    // another workspace
+    switchTo: (w) => ws.switchTo(w),
+    // a key of its own (a single character, no modifiers): only while it is shown, never the frame's
+    key: (key, label, run) => {
+      if (typeof key !== 'string' || key.length !== 1 || FRAME_KEYS.has(key) || typeof run !== 'function') return console.warn(`atf: workspace ${name}: the key ${JSON.stringify(key)} is not one it can take`);
+      wsKeys.push({ ws: name, key, label: String(label || key), run });
+    },
   }),
 });
 
@@ -1524,6 +1542,10 @@ function paletteItems(wide = false) {
   for (const sh of shells()) out.push({ kind: 'terminal', icon: '▭', label: `${sh.name} · ${shortPath(sh.cwd)}`, detail: sh.exited ? 'shell, exited' : 'shell', run: () => showTerminal(sh.id, !sh.exited) });
   // the keys (the help's table): Enter runs what the key does here, if anything; else the help
   const byKey = new Map(out.filter((x) => x.kind === 'command' && x.key).map((x) => [x.key, x]));
+  for (const k of wsKeys) {
+    const w = ws.list().find((x) => x.name === k.ws);
+    out.push({ kind: 'key', icon: '⌨', label: k.label, detail: `${w?.title ?? k.ws} (that workspace)`, key: k.key, run: () => (ws.current() !== k.ws ? ws.switchTo(k.ws).then(k.run) : k.run()) });
+  }
   for (const [section, rows] of HELP) {
     if (section === 'Mouse') continue;
     for (const [k, what, words] of rows) {
@@ -1630,6 +1652,23 @@ function palette(start = '') {
   const el = $('#palette');
   let wide = false; // in focus: this search over all plans
   let items = paletteItems();
+  // what workspaces find while you type (Files: files by name), in All and / (documents)
+  let extra = [];
+  let askT = null;
+  const ask = (mode, qy) => {
+    clearTimeout(askT);
+    if (!ws.searchers().length || qy.length < 2 || (mode.prefix && mode.prefix !== '/')) return extra.length && ((extra = []), draw(true));
+    askT = setTimeout(async () => {
+      const got = [];
+      for (const s of ws.searchers())
+        try {
+          for (const it of (await s.fn(qy)) || []) if (it && typeof it.label === 'string' && typeof it.run === 'function') got.push({ kind: 'doc', icon: it.icon || '📄', label: it.label, detail: it.detail || s.title, run: it.run });
+        } catch {}
+      if (el.hidden || modeOf(input.value).prefix !== mode.prefix || input.value.slice(mode.prefix.length).trim() !== qy) return;
+      extra = got;
+      draw(true);
+    }, 150);
+  };
   let sel = 0;
   let shown = [];
   const input = h('input', { spellcheck: 'false', value: start });
@@ -1645,9 +1684,10 @@ function palette(start = '') {
     draw();
     input.focus();
   };
-  const draw = () => {
+  const draw = (fromAsk = false) => {
     const mode = modeOf(input.value);
     const qy = input.value.slice(mode.prefix.length).trim();
+    if (!fromAsk) ask(mode, qy);
     input.placeholder = mode.hint;
     tabs.replaceChildren(...MODES.map((m) => h('button', { role: 'tab', 'aria-selected': String(m === mode), onclick: () => setMode(m) }, m.label, m.prefix ? h('kbd', {}, m.prefix) : '')));
     // in focus: say so (results are only the focused plan's), and offer all plans for this search
@@ -1661,7 +1701,7 @@ function palette(start = '') {
         h('a', { onclick: () => ((wide = !wide), (items = paletteItems(wide)), (sel = 0), draw(), input.focus()) }, wide ? `only ${fname}` : 'search all plans'),
       );
     // closed plans' items only when something is typed (the start list: the open plans)
-    const pool = items.filter((it) => (mode.kinds ? mode.kinds.includes(it.kind) : it.kind !== 'key') && (qy || !it.closed));
+    const pool = [...items, ...(qy ? extra : [])].filter((it) => (mode.kinds ? mode.kinds.includes(it.kind) : it.kind !== 'key') && (qy || !it.closed));
     // a key typed as it is written (case matters: F is not f) comes first; keys are searched too
     const keyHit = (it) => !!it.key && keyParts(it.key).includes(qy);
     shown = qy
@@ -1898,6 +1938,8 @@ document.addEventListener('keydown', (e) => {
   if (tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT' || e.target.closest?.('.xterm') || e.metaKey || e.ctrlKey || e.altKey || !$('#palette').hidden) return;
   if (e.key === '?') return help();
   if (e.key === '>') return e.preventDefault(), palette('>');
+  const wk = wsKeys.find((k) => k.ws === ws.current() && k.key === e.key);
+  if (wk) return e.preventDefault(), wk.run();
   if (e.key === 'F') return e.preventDefault(), focusMenu();
   if (e.key === 'n') {
     e.preventDefault();
