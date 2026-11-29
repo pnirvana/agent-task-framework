@@ -196,14 +196,17 @@ when the user asks to open a file of a project in your workspace (the button "Op
 <title>" on a file in the details, which then close):
 
 ```js
-export async function openFile(atf, root, path) {
+export async function openFile(atf, root, path, opts) {
   await atf.switchTo('<name>'); // shows it (mount runs the first time)
   /* then show `path` of project `root` */
 }
 ```
 
-Like `search`, it can be called before your workspace was ever shown: keep what to open
-until `mount` ran (Files does).
+A diff of one file in the details offers the same button; `openFile` then gets a fourth
+argument, `{diff: {key, task}}` (the plan's key, the task: `null` for the plan's diff), so
+it can show that diff (Files shows it in place of the file). Like `search`, `openFile` can
+be called before your workspace was ever shown: keep what to open until `mount` ran
+(Files does).
 
 ## Settings of its own
 

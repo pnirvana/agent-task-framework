@@ -299,7 +299,12 @@ function diffPage(tab, p) {
       .finally(() => ((rt.loading = false), ctx.refreshTab(tab)));
   }
   const label = tab.file ?? (tab.task ? `${tab.task} ${p.st.tasks[tab.task]?.title ?? ''}` : ctx.planTitle(p));
-  const head = h('div', { class: 'vhead' }, h('div', { class: 'vtitle' }, h('span', { class: 'dim' }, 'changes  '), h('b', {}, label)), h('div', { class: 'vtools' }, tab.file ? h('button', { class: 'btn', onclick: () => ctx.openFile(p, tab.file, { preview: false }) }, 'Open file') : '', h('button', { class: 'btn', title: 'again', onclick: () => ((rt.text = null), ctx.refreshTab(tab)) }, '↻')));
+  const head = h('div', { class: 'vhead' }, h('div', { class: 'vtitle' }, h('span', { class: 'dim' }, 'changes  '), h('b', {}, label)), h(
+      'div',
+      { class: 'vtools' },
+      // one file's diff: open it in a workspace (Files) with this diff shown there
+      tab.file ? (ctx.fileOpeners?.() || []).map((o) => h('button', { class: 'btn', title: `this diff in the ${o.title} workspace (the details close)`, onclick: () => o.run(p.root, tab.file, { diff: { key: p.key, task: tab.task ?? null } }) }, `${o.icon || '▣'} Open in ${o.title}`)) : '',
+      tab.file ? h('button', { class: 'btn', onclick: () => ctx.openFile(p, tab.file, { preview: false }) }, 'Open file') : '', h('button', { class: 'btn', title: 'again', onclick: () => ((rt.text = null), ctx.refreshTab(tab)) }, '↻')));
   const body = h('div', { class: 'vbody' });
   if (rt.error) body.append(h('p', { class: 'c-red' }, rt.error));
   else if (rt.text == null) body.append(h('p', { class: 'meta' }, 'loading…'));

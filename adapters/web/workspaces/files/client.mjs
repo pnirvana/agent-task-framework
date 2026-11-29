@@ -96,12 +96,15 @@ function fileHit(file, project, run) {
   const i = file.lastIndexOf('/');
   return { label: file.slice(i + 1), detail: `${i < 0 ? '' : `${file.slice(0, i)}/ · `}${project}`, tip: `${file}\nproject ${project}`, icon: '▤', run };
 }
-/** Open a file of a project here (the details' "Open in Files"; "opens": ["file"]). */
-export const openFile = (atf, root, file) => openIn(atf, root, file);
-async function openIn(atf, root, file) {
-  pending = { root, file };
+/**
+ * Open a file of a project here (the details' "Open in Files"; "opens": ["file"]).
+ * opts.diff {key, task}: with that task's diff of it shown (task null: the plan's).
+ */
+export const openFile = (atf, root, file, opts) => openIn(atf, root, file, opts);
+async function openIn(atf, root, file, opts = null) {
+  pending = { root, file, opts };
   await atf.switchTo('files');
-  if (instance) instance.openAt(root, file);
+  if (instance && pending) instance.openAt(root, file, opts), (pending = null);
 }
 
 export default function mount(host, atf) {
@@ -194,14 +197,18 @@ export default function mount(host, atf) {
     drawTree();
   }
   /** A file from elsewhere (the search): its project, its folders opened, the file shown. */
-  function openAt(root, path) {
+  function openAt(root, path, opts = null) {
     if (root !== S.root) setRoot(root, true);
     const parts = path.split('/');
     for (let i = 1; i < parts.length; i++) {
       const d = parts.slice(0, i).join('/');
       if (!S.open.has(d)) (S.open.add(d), S.dirs.has(d) || loadDir(d));
     }
+    S.sel = path;
+    S.reveal = true;
     openFile(path);
+    if (opts?.diff) showDiff(path, { key: opts.diff.key, task: opts.diff.task ?? null, title: atf.plans().find((p) => p.key === opts.diff.key)?.title ?? '' });
+    else S.diff.delete(path), drawMain();
   }
 
   // ---- what the plans know about the files: changed by a task, a plan's document
@@ -731,7 +738,8 @@ export default function mount(host, atf) {
     else body = atf.render.code(f.text, path);
     // a task's diff of this file, in place of the file (the diff link by its task)
     const dv = S.diff.get(path);
-    if (dv) body = dv.text == null ? el('p', { class: 'fx-meta' }, `${dv.task}'s changes: loading…`) : dv.error ? el('p', { class: 'fx-meta err' }, dv.error) : el('div', {}, el('p', { class: 'fx-meta' }, `What ${dv.task} (${dv.title}) changed in this file`), atf.render.diff(dv.text));
+    const who = dv && (dv.task ? `${dv.task} (${dv.title})` : `the plan ${dv.title}`);
+    if (dv) body = dv.text == null ? el('p', { class: 'fx-meta' }, `the changes of ${who}: loading…`) : dv.error ? el('p', { class: 'fx-meta err' }, dv.error) : el('div', {}, el('p', { class: 'fx-meta' }, `What ${who} changed in this file`), dv.text.trim() ? atf.render.diff(dv.text) : el('p', { class: 'fx-meta' }, 'No changes.'));
     const lineCount = f && typeof f.text === 'string' ? (f.text.endsWith('\n') ? f.text.slice(0, -1) : f.text).split('\n').length : 0;
     const codeEl = body?.classList?.contains('code') ? body : null; // the source view (a cursor there)
     // focusable: a click into it gives it the focus (marked), the keys scroll it
@@ -780,7 +788,7 @@ export default function mount(host, atf) {
   atf.command({ label: 'Files: copy the path of the file shown', words: 'copy path file', run: () => S.tab && navigator.clipboard?.writeText(S.tab) });
   instance = { openAt };
   const last = localStorage.getItem('atf.files.root');
-  if (pending) setRoot(pending.root, true), openAt(pending.root, pending.file), (pending = null);
+  if (pending) setRoot(pending.root, true), openAt(pending.root, pending.file, pending.opts), (pending = null);
   else if (last && projects().some((p) => p.root === last)) setRoot(last, true);
   else pickDefault();
   draw();
