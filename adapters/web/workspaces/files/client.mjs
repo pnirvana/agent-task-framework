@@ -240,11 +240,85 @@ export default function mount(host, atf) {
     drawMain();
   }
   // the side: the project, the search field, the tree; made once (the tree keeps its focus)
-  const pick = el('select', { class: 'fx-field', title: 'the project', onchange: (e) => setRoot(e.target.value) });
+  // the project: a dropdown of two lines a project (its open plans' titles, else its name;
+  // its folder, cut, in full in the tooltip)
+  const pick = el('div', { class: 'fx-pick' });
+  const pickBtn = el('button', { class: 'fx-field fx-pickbtn', 'aria-haspopup': 'listbox' });
+  const pickList = el('div', { class: 'fx-picklist', role: 'listbox', hidden: '' });
+  pick.append(pickBtn, pickList);
+  const planTitles = (root) => atf.plans().filter((p) => p.root === root).map((p) => p.title);
+  const twoLines = (pr) => {
+    const t = planTitles(pr.root);
+    return [el('span', { class: 'l1' }, t.length ? t.join(', ') : pr.name), el('span', { class: 'l2' }, `\u200e${pr.dir}\u200e`)];
+  };
+  const tipOf = (pr) => {
+    const t = planTitles(pr.root);
+    return `${pr.dir}\nproject ${pr.name}${t.length ? `\nplans: ${t.join(', ')}` : ''}`;
+  };
+  let pickAt = -1;
+  const openPick = (on = pickList.hidden) => {
+    pickList.hidden = !on;
+    pickBtn.setAttribute('aria-expanded', String(on));
+    if (on) {
+      const ps = projects();
+      pickAt = Math.max(0, ps.findIndex((p) => p.root === S.root));
+      drawPickList();
+      setTimeout(() => addEventListener('pointerdown', away, { once: true }), 0);
+    }
+  };
+  const away = (e) => (pick.contains(e.target) ? addEventListener('pointerdown', away, { once: true }) : openPick(false));
+  function drawPickList() {
+    const ps = projects();
+    pickList.replaceChildren(
+      ...ps.map((pr, i) =>
+        el('div', { class: `fx-opt${pr.root === S.root ? ' cur' : ''}${i === pickAt ? ' at' : ''}`, role: 'option', title: tipOf(pr), onclick: () => (openPick(false), setRoot(pr.root), pickBtn.focus()) }, twoLines(pr)),
+      ),
+    );
+    pickList.querySelector('.at')?.scrollIntoView({ block: 'nearest' });
+  }
+  pickBtn.addEventListener('click', () => openPick());
+  pickBtn.addEventListener('keydown', (e) => {
+    const ps = projects();
+    if (pickList.hidden) {
+      if (['ArrowDown', 'Enter', ' '].includes(e.key)) e.preventDefault(), e.stopPropagation(), openPick(true);
+      return;
+    }
+    e.stopPropagation();
+    if (e.key === 'ArrowDown' || e.key === 'j') e.preventDefault(), (pickAt = Math.min(ps.length - 1, pickAt + 1)), drawPickList();
+    else if (e.key === 'ArrowUp' || e.key === 'k') e.preventDefault(), (pickAt = Math.max(0, pickAt - 1)), drawPickList();
+    else if (e.key === 'Enter' || e.key === ' ') e.preventDefault(), openPick(false), ps[pickAt] && setRoot(ps[pickAt].root);
+    else if (e.key === 'Escape' || e.key === 'Tab') openPick(false);
+  });
   const filterEl = el('input', { class: 'fx-field', placeholder: 'find a file by name…  (/ · ↓ to the results)', spellcheck: 'false' });
   const tree = el('div', { class: 'fx-tree', tabindex: '0', title: '↑↓ / j k  move · → l unfold · ← h fold, up · ⏎ o open · / find' });
   side.append(el('div', { class: 'fx-top' }, pick, filterEl), tree);
-  filterEl.addEventListener('input', () => ((S.filter = filterEl.value), (S.sel = null), drawTree()));
+  // the explorer's width: dragged at its right edge (kept, this browser); a double-click: back to the default
+  const setWidth = (w) => {
+    if (w) host.querySelector('.fx').style.setProperty('--fx-side', `${w}px`);
+    else host.querySelector('.fx').style.removeProperty('--fx-side');
+  };
+  const grip = el('div', { class: 'fx-grip', title: 'drag to resize · double-click: back to the default' });
+  side.append(grip);
+  setWidth(Number(localStorage.getItem('atf.files.width')) || null);
+  grip.addEventListener('dblclick', () => (setWidth(null), localStorage.removeItem('atf.files.width')));
+  grip.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    grip.setPointerCapture(e.pointerId);
+    const left = side.getBoundingClientRect().left;
+    const max = () => Math.max(180, host.clientWidth - 240); // the file keeps 240px
+    const move = (ev) => setWidth(Math.round(Math.min(max(), Math.max(160, ev.clientX - left))));
+    const up = () => {
+      grip.removeEventListener('pointermove', move);
+      grip.removeEventListener('pointerup', up);
+      document.body.classList.remove('fx-resizing');
+      const w = parseInt(host.querySelector('.fx').style.getPropertyValue('--fx-side'));
+      if (w) localStorage.setItem('atf.files.width', String(w));
+    };
+    document.body.classList.add('fx-resizing');
+    grip.addEventListener('pointermove', move);
+    grip.addEventListener('pointerup', up);
+  });
+  filterEl.addEventListener('input', () => ((S.filter = filterEl.value), (S.sel = null), (S.follow = true), drawTree()));
   filterEl.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowDown') e.preventDefault(), tree.focus(), S.sel || select(firstRow()?.path);
     else if (e.key === 'Enter') e.preventDefault(), openFirst();
@@ -253,7 +327,10 @@ export default function mount(host, atf) {
   });
   function drawSide() {
     const ps = projects();
-    pick.replaceChildren(...(ps.length ? ps.map((p) => el('option', { value: p.root, selected: p.root === S.root }, `${p.name} · ${p.dir}`)) : [el('option', { value: '' }, 'no projects')]));
+    const cur = ps.find((p) => p.root === S.root);
+    pickBtn.replaceChildren(...(cur ? twoLines(cur) : [el('span', { class: 'l1' }, ps.length ? 'pick a project' : 'no projects')]), el('span', { class: 'chev' }, '▾'));
+    pickBtn.title = cur ? tipOf(cur) : '';
+    if (!pickList.hidden) drawPickList();
     drawTree();
   }
   const parentOf = (p) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
@@ -334,10 +411,14 @@ export default function mount(host, atf) {
     render();
   }
   function render(empty = '') {
+    // a redraw (the refresh) keeps where you scrolled to; only what you did moves it: a new
+    // search (its first match), Esc (the file found, centred); the keys scroll in select()
+    const top = tree.scrollTop;
     tree.replaceChildren(...S.view.map(rowEl), empty ? el('p', { class: 'fx-meta' }, empty) : '');
+    tree.scrollTop = top;
     const sel = tree.querySelector('.fx-row.sel');
     if (sel && S.reveal && !S.view.some((r) => r.meta === 'loading…')) (sel.scrollIntoView({ block: 'center' }), (S.reveal = false));
-    else sel?.scrollIntoView({ block: 'nearest' });
+    else if (S.follow) (sel?.scrollIntoView({ block: 'nearest' }), (S.follow = false));
   }
   /** A name, its matched letters marked. */
   function nameEl(name, hl) {
