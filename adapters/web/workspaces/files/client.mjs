@@ -780,6 +780,16 @@ export default function mount(host, atf) {
     });
   }
 
+  /** A file's full path (its project's folder, then the path in it), to the clipboard. */
+  function copyPath(path) {
+    const dir = (projects().find((p) => p.root === S.root)?.dir || S.root.replace(/\/\.atf\/?$/, '')).replace(/\/$/, '');
+    const full = `${dir}/${path}`;
+    navigator.clipboard?.writeText(full).then(
+      () => atf.toast(`copied: ${full}`),
+      () => atf.toast('could not copy (the browser did not allow it)', true),
+    );
+  }
+
   function drawMain() {
     const tabs = el(
       'div',
@@ -799,12 +809,17 @@ export default function mount(host, atf) {
       f?.size != null ? el('span', { class: 'fx-meta' }, `${(f.size / 1024).toFixed(f.size < 10240 ? 1 : 0)} KB${f.truncated ? ' · first 2 MB' : ''}`) : '',
       el('span', { class: 'grow' }),
       marks.map((m) => [el('a', { class: 'tag task', title: `${m.task} of ${m.title}: open the task`, onclick: () => atf.openTask(m.key, m.task) }, m.task), S.diff.get(path)?.task === m.task && S.diff.get(path)?.key === m.key ? '' : el('a', { class: 'fx-link', title: `what ${m.task} changed in this file`, onclick: () => showDiff(path, m) }, 'diff')]),
+      // the combined diff: what all of a plan's tasks changed in this file together (the final change)
+      // (only when two tasks or more of the plan changed it: else it is that task's diff)
+      [...new Map(marks.map((m) => [m.key, m])).values()].filter((m) => marks.filter((x) => x.key === m.key).length > 1).map((m) =>
+        S.diff.get(path)?.key === m.key && S.diff.get(path)?.task == null ? '' : el('a', { class: 'fx-link', title: `what all tasks of ${m.title} changed in this file together (the final change)`, onclick: () => showDiff(path, { key: m.key, task: null, title: m.title }) }, new Set(marks.map((x) => x.key)).size > 1 ? `all (${m.title})` : 'all'),
+      ),
       S.diff.has(path) ? el('button', { class: 'btn', title: 'back to the file (esc)', onclick: () => (S.diff.delete(path), drawMain()) }, '← File') : '',
       md ? el('button', { class: 'btn', onclick: () => (S.mode.set(path, S.mode.get(path) === 'rendered' ? 'source' : 'rendered'), drawMain()) }, S.mode.get(path) === 'rendered' ? 'Source' : 'Rendered') : '',
       busy(path).length ? el('span', { class: 'tag busy', title: `${busy(path).map((m) => `${m.task} (${m.title})`).join(', ')}: in progress, it changed this file; an agent may be editing it` }, `${busy(path).map((m) => m.task).join(', ')} working`) : '',
       el('button', { class: 'btn', title: 'edit it in your editor ($EDITOR), at the cursor line, in the terminal panel (E)', onclick: () => editFile(path) }, 'Edit'),
       el('button', { class: 'btn', title: 'ask the coordinator about this file, at the cursor line (a)', onclick: () => ask(path) }, 'Ask the coordinator'),
-      el('button', { class: 'btn', title: 'copy its path (in the project)', onclick: () => navigator.clipboard?.writeText(path).then(() => atf.toast(`copied: ${path}`)) }, 'Copy path'),
+      el('button', { class: 'btn', title: 'copy its full path', onclick: () => copyPath(path) }, 'Copy path'),
       el('button', { class: 'btn', title: 'a shell in its folder (the terminal panel)', onclick: () => atf.newShell(S.root, path.split('/').slice(0, -1).join('/')) }, '>_ Shell here'),
       el('button', { class: 'btn', title: 'read it again', onclick: () => (S.files.delete(path), openFile(path)) }, '↻'),
     );
@@ -871,7 +886,7 @@ export default function mount(host, atf) {
   const showSide = () => fx.classList.contains('noside') && setSide(true);
   atf.key('/', 'Files: find a file by name', () => (showSide(), filterEl.focus(), filterEl.select()));
   atf.key('e', 'Files: the explorer (the file tree)', () => (showSide(), tree.focus(), S.sel ? select(S.sel) : select(firstRow()?.path)));
-  atf.command({ label: 'Files: copy the path of the file shown', words: 'copy path file', run: () => S.tab && navigator.clipboard?.writeText(S.tab) });
+  atf.command({ label: 'Files: copy the full path of the file shown', words: 'copy path file absolute', run: () => S.tab && copyPath(S.tab) });
   instance = { openAt };
   const last = localStorage.getItem('atf.files.root');
   if (pending) setRoot(pending.root, true), openAt(pending.root, pending.file, pending.opts), (pending = null);
