@@ -1,0 +1,26 @@
+/* Theme: One Dark (palette MIT, Atom's One Dark).
+   A theme is only this file: UI colours as CSS variables (named after Catppuccin's roles:
+   base, mantle, crust, surface0-2, overlay0-2, subtext0-1, text, and the accents), terminal
+   colours as --term-*. */
+:root {
+  color-scheme: dark;
+  --rosewater: #f0a8ac; --flamingo: #e88388; --pink: #d58ee6; --mauve: #c678dd;
+  --red: #e06c75; --maroon: #be5046; --peach: #d19a66; --yellow: #e5c07b;
+  --green: #98c379; --teal: #56b6c2; --sky: #56b6c2; --sapphire: #61afef;
+  --blue: #61afef; --lavender: #a9b7ff; --text: #abb2bf; --subtext1: #9da5b4;
+  --subtext0: #8b929e; --overlay2: #7f848e; --overlay1: #636d83; --overlay0: #5c6370;
+  --surface2: #4b5263; --surface1: #3e4451; --surface0: #2c313a; --base: #282c34;
+  --mantle: #21252b; --crust: #1b1d23;
+
+  --bg: var(--base); --bg-side: var(--mantle); --bg-bar: var(--crust);
+  --fg: var(--text); --fg-dim: var(--overlay1); --accent: #61afef;
+  --ok: var(--green); --warn: var(--yellow); --err: var(--red);
+  --line: var(--surface0); --hover: var(--surface0); --sel: var(--surface1);
+
+  --term-background: #282c34; --term-foreground: #abb2bf; --term-cursor: #528bff;
+  --term-selection: #3e4451;
+  --term-black: #3f4451; --term-red: #e06c75; --term-green: #98c379; --term-yellow: #d19a66;
+  --term-blue: #61afef; --term-magenta: #c678dd; --term-cyan: #56b6c2; --term-white: #abb2bf;
+  --term-brightBlack: #4f5666; --term-brightRed: #be5046; --term-brightGreen: #a5e075; --term-brightYellow: #e5c07b;
+  --term-brightBlue: #4dc4ff; --term-brightMagenta: #de73ff; --term-brightCyan: #4cd1e0; --term-brightWhite: #e6e6e6;
+}

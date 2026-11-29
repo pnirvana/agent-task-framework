@@ -1,0 +1,26 @@
+/* Theme: Catppuccin Frappé (palette MIT, https://github.com/catppuccin/catppuccin).
+   A theme is only this file: UI colours as CSS variables (named after Catppuccin's roles:
+   base, mantle, crust, surface0-2, overlay0-2, subtext0-1, text, and the accents), terminal
+   colours as --term-*. */
+:root {
+  color-scheme: dark;
+  --rosewater: #f2d5cf; --flamingo: #eebebe; --pink: #f4b8e4; --mauve: #ca9ee6;
+  --red: #e78284; --maroon: #ea999c; --peach: #ef9f76; --yellow: #e5c890;
+  --green: #a6d189; --teal: #81c8be; --sky: #99d1db; --sapphire: #85c1dc;
+  --blue: #8caaee; --lavender: #babbf1; --text: #c6d0f5; --subtext1: #b5bfe2;
+  --subtext0: #a5adce; --overlay2: #949cbb; --overlay1: #838ba7; --overlay0: #737994;
+  --surface2: #626880; --surface1: #51576d; --surface0: #414559; --base: #303446;
+  --mantle: #292c3c; --crust: #232634;
+
+  --bg: var(--base); --bg-side: var(--mantle); --bg-bar: var(--crust);
+  --fg: var(--text); --fg-dim: var(--overlay1); --accent: var(--mauve);
+  --ok: var(--green); --warn: var(--yellow); --err: var(--red);
+  --line: var(--surface0); --hover: var(--surface0); --sel: var(--surface1);
+
+  --term-background: #303446; --term-foreground: #c6d0f5; --term-cursor: #f2d5cf;
+  --term-selection: #62688080;
+  --term-black: #51576d; --term-red: #e78284; --term-green: #a6d189; --term-yellow: #e5c890;
+  --term-blue: #8caaee; --term-magenta: #f4b8e4; --term-cyan: #81c8be; --term-white: #b5bfe2;
+  --term-brightBlack: #626880; --term-brightRed: #e78284; --term-brightGreen: #a6d189; --term-brightYellow: #e5c890;
+  --term-brightBlue: #8caaee; --term-brightMagenta: #f4b8e4; --term-brightCyan: #81c8be; --term-brightWhite: #a5adce;
+}

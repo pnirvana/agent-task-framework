@@ -1,0 +1,26 @@
+/* Theme: Gruvbox Dark (palette MIT, https://github.com/morhetz/gruvbox).
+   A theme is only this file: UI colours as CSS variables (named after Catppuccin's roles:
+   base, mantle, crust, surface0-2, overlay0-2, subtext0-1, text, and the accents), terminal
+   colours as --term-*. */
+:root {
+  color-scheme: dark;
+  --rosewater: #f9c5a8; --flamingo: #f69d6a; --pink: #d3869b; --mauve: #d3869b;
+  --red: #fb4934; --maroon: #cc241d; --peach: #fe8019; --yellow: #fabd2f;
+  --green: #b8bb26; --teal: #8ec07c; --sky: #83a598; --sapphire: #83a598;
+  --blue: #83a598; --lavender: #b5a0d3; --text: #ebdbb2; --subtext1: #d5c4a1;
+  --subtext0: #bdae93; --overlay2: #a89984; --overlay1: #928374; --overlay0: #7c6f64;
+  --surface2: #665c54; --surface1: #504945; --surface0: #3c3836; --base: #282828;
+  --mantle: #1d2021; --crust: #161819;
+
+  --bg: var(--base); --bg-side: var(--mantle); --bg-bar: var(--crust);
+  --fg: var(--text); --fg-dim: var(--overlay1); --accent: #fe8019;
+  --ok: var(--green); --warn: var(--yellow); --err: var(--red);
+  --line: var(--surface0); --hover: var(--surface0); --sel: var(--surface1);
+
+  --term-background: #282828; --term-foreground: #ebdbb2; --term-cursor: #ebdbb2;
+  --term-selection: #504945;
+  --term-black: #282828; --term-red: #cc241d; --term-green: #98971a; --term-yellow: #d79921;
+  --term-blue: #458588; --term-magenta: #b16286; --term-cyan: #689d6a; --term-white: #a89984;
+  --term-brightBlack: #928374; --term-brightRed: #fb4934; --term-brightGreen: #b8bb26; --term-brightYellow: #fabd2f;
+  --term-brightBlue: #83a598; --term-brightMagenta: #d3869b; --term-brightCyan: #8ec07c; --term-brightWhite: #ebdbb2;
+}

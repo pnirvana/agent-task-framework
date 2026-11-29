@@ -63,6 +63,49 @@ function setFocus(p) {
   history.replaceState(history.state, '', u);
   render();
 }
+/**
+ * Themes: one file each (themes/<id>.css: the colours as CSS variables, the terminals'
+ * included). The choice is this browser's (localStorage; theme-boot.js sets it before the
+ * page paints). bg / fg / accent: the swatch in the list.
+ */
+const THEMES = [
+  { id: 'macchiato', name: 'Catppuccin Macchiato', group: 'Catppuccin', bg: '#24273a', fg: '#cad3f5', accent: '#c6a0f6' },
+  { id: 'mocha', name: 'Catppuccin Mocha', group: 'Catppuccin', bg: '#1e1e2e', fg: '#cdd6f4', accent: '#cba6f7' },
+  { id: 'frappe', name: 'Catppuccin Frappé', group: 'Catppuccin', bg: '#303446', fg: '#c6d0f5', accent: '#ca9ee6' },
+  { id: 'latte', name: 'Catppuccin Latte', group: 'Catppuccin', bg: '#eff1f5', fg: '#4c4f69', accent: '#8839ef', light: true },
+  { id: 'intellij-dark', name: 'IntelliJ Dark (New UI)', group: 'IntelliJ IDEA', bg: '#1e1f22', fg: '#dfe1e5', accent: '#548af7' },
+  { id: 'intellij-light', name: 'IntelliJ Light (New UI)', group: 'IntelliJ IDEA', bg: '#ffffff', fg: '#1f2024', accent: '#3574f0', light: true },
+  { id: 'darcula', name: 'Darcula', group: 'IntelliJ IDEA', bg: '#2b2b2b', fg: '#bbbbbb', accent: '#4a88c7' },
+  { id: 'intellij-classic', name: 'IntelliJ Light (classic)', group: 'IntelliJ IDEA', bg: '#ffffff', fg: '#080808', accent: '#2675bf', light: true },
+  { id: 'dracula', name: 'Dracula', group: 'Popular', bg: '#282a36', fg: '#f8f8f2', accent: '#bd93f9' },
+  { id: 'one-dark', name: 'One Dark', group: 'Popular', bg: '#282c34', fg: '#abb2bf', accent: '#61afef' },
+  { id: 'nord', name: 'Nord', group: 'Popular', bg: '#2e3440', fg: '#eceff4', accent: '#88c0d0' },
+  { id: 'gruvbox-dark', name: 'Gruvbox Dark', group: 'Popular', bg: '#282828', fg: '#ebdbb2', accent: '#fe8019' },
+  { id: 'solarized-dark', name: 'Solarized Dark', group: 'Popular', bg: '#002b36', fg: '#93a1a1', accent: '#268bd2' },
+  { id: 'solarized-light', name: 'Solarized Light', group: 'Popular', bg: '#fdf6e3', fg: '#073642', accent: '#268bd2', light: true },
+];
+const themeNow = () => store.get('theme', 'macchiato');
+function setTheme(id) {
+  const t = THEMES.find((x) => x.id === id);
+  if (!t) return;
+  store.set('theme', id);
+  const link = $('#theme');
+  link.onload = () => (terms.retheme(), render(), drawer.refresh());
+  link.href = `themes/${id}.css`;
+}
+const swatch = (t) => h('span', { class: 'swatch', style: `background:${t.bg};color:${t.fg};box-shadow: inset -6px 0 0 ${t.accent}` }, 'Aa');
+/** ◐ in the top bar: the themes, grouped, each with a swatch; the current one ticked. */
+function themeMenu(e) {
+  const now = themeNow();
+  const groups = [...new Set(THEMES.map((t) => t.group))];
+  menu(
+    e,
+    groups.flatMap((g, i) => [
+      ...(i ? [null] : []),
+      ...THEMES.filter((t) => t.group === g).map((t) => ({ label: h('span', { class: 'tm' }, swatch(t), h('span', {}, t.name), t.id === now ? h('span', { class: 'ck' }, '✓') : ''), run: () => setTheme(t.id) })),
+    ]),
+  );
+}
 /** The plan focused, in a browser tab of its own (a window: `win`, e.g. for a second screen). */
 function planInTab(p, win = false) {
   const u = new URL(location.pathname, location.origin);
@@ -1363,6 +1406,7 @@ function paletteItems(wide = false) {
   const dirs = new Set(); // one per project (its plans share its folder)
   for (const p of openPlans().filter(inFocus)) if (!dirs.has(p.project.dir)) dirs.add(p.project.dir), cmd(`New shell in ${p.project.name}`, shortPath(p.project.dir), () => newShell(p));
   cmd('Turn on notifications', 'when something needs you', () => $('#bell').click());
+  for (const t of THEMES) if (t.id !== themeNow()) cmd(`Theme: ${t.name}`, `${t.group} · ${t.light ? 'light' : 'dark'}`, () => setTheme(t.id), null, 3, swatch(t), 'theme colours colors scheme appearance look dark light');
   cmd('Keys and help', 'every shortcut', () => help(), '?');
   // content
   for (const p of allPlans().filter(inFocus)) {
@@ -1732,6 +1776,7 @@ function help() {
   d.showModal();
 }
 $('#help-open').onclick = help;
+$('#theme-open').onclick = themeMenu;
 document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') return e.preventDefault(), palette();
   if (e.ctrlKey && e.shiftKey && e.code === 'Backquote') return e.preventDefault(), newShell(drawer.current() ? planByKey(drawer.current().pk) : null);

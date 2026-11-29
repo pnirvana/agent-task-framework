@@ -1,0 +1,26 @@
+/* Theme: Solarized Light (palette MIT, https://ethanschoonover.com/solarized).
+   A theme is only this file: UI colours as CSS variables (named after Catppuccin's roles:
+   base, mantle, crust, surface0-2, overlay0-2, subtext0-1, text, and the accents), terminal
+   colours as --term-*. */
+:root {
+  color-scheme: light;
+  --rosewater: #a65d48; --flamingo: #d33682; --pink: #d33682; --mauve: #6c71c4;
+  --red: #dc322f; --maroon: #cb4b16; --peach: #cb4b16; --yellow: #b58900;
+  --green: #859900; --teal: #2aa198; --sky: #2aa198; --sapphire: #268bd2;
+  --blue: #268bd2; --lavender: #6c71c4; --text: #073642; --subtext1: #586e75;
+  --subtext0: #657b83; --overlay2: #657b83; --overlay1: #839496; --overlay0: #93a1a1;
+  --surface2: #c4bda9; --surface1: #d1cab5; --surface0: #ddd6c1; --base: #fdf6e3;
+  --mantle: #eee8d5; --crust: #e4ddc8;
+
+  --bg: var(--base); --bg-side: var(--mantle); --bg-bar: var(--crust);
+  --fg: var(--text); --fg-dim: var(--overlay1); --accent: #268bd2;
+  --ok: var(--green); --warn: var(--yellow); --err: var(--red);
+  --line: var(--surface0); --hover: var(--surface0); --sel: var(--surface1);
+
+  --term-background: #fdf6e3; --term-foreground: #657b83; --term-cursor: #586e75;
+  --term-selection: #eee8d5;
+  --term-black: #073642; --term-red: #dc322f; --term-green: #859900; --term-yellow: #b58900;
+  --term-blue: #268bd2; --term-magenta: #d33682; --term-cyan: #2aa198; --term-white: #839496;
+  --term-brightBlack: #586e75; --term-brightRed: #cb4b16; --term-brightGreen: #859900; --term-brightYellow: #b58900;
+  --term-brightBlue: #268bd2; --term-brightMagenta: #6c71c4; --term-brightCyan: #2aa198; --term-brightWhite: #93a1a1;
+}

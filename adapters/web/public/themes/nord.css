@@ -1,0 +1,26 @@
+/* Theme: Nord (palette MIT, https://www.nordtheme.com).
+   A theme is only this file: UI colours as CSS variables (named after Catppuccin's roles:
+   base, mantle, crust, surface0-2, overlay0-2, subtext0-1, text, and the accents), terminal
+   colours as --term-*. */
+:root {
+  color-scheme: dark;
+  --rosewater: #e5c3c6; --flamingo: #d08770; --pink: #c895bf; --mauve: #b48ead;
+  --red: #bf616a; --maroon: #c5727a; --peach: #d08770; --yellow: #ebcb8b;
+  --green: #a3be8c; --teal: #8fbcbb; --sky: #88c0d0; --sapphire: #81a1c1;
+  --blue: #81a1c1; --lavender: #a3a8d6; --text: #eceff4; --subtext1: #d8dee9;
+  --subtext0: #b8c2d3; --overlay2: #9aa5bb; --overlay1: #7b88a1; --overlay0: #616e88;
+  --surface2: #4c566a; --surface1: #434c5e; --surface0: #3b4252; --base: #2e3440;
+  --mantle: #292e39; --crust: #242933;
+
+  --bg: var(--base); --bg-side: var(--mantle); --bg-bar: var(--crust);
+  --fg: var(--text); --fg-dim: var(--overlay1); --accent: #88c0d0;
+  --ok: var(--green); --warn: var(--yellow); --err: var(--red);
+  --line: var(--surface0); --hover: var(--surface0); --sel: var(--surface1);
+
+  --term-background: #2e3440; --term-foreground: #d8dee9; --term-cursor: #d8dee9;
+  --term-selection: #434c5e;
+  --term-black: #3b4252; --term-red: #bf616a; --term-green: #a3be8c; --term-yellow: #ebcb8b;
+  --term-blue: #81a1c1; --term-magenta: #b48ead; --term-cyan: #88c0d0; --term-white: #e5e9f0;
+  --term-brightBlack: #4c566a; --term-brightRed: #bf616a; --term-brightGreen: #a3be8c; --term-brightYellow: #ebcb8b;
+  --term-brightBlue: #81a1c1; --term-brightMagenta: #b48ead; --term-brightCyan: #8fbcbb; --term-brightWhite: #eceff4;
+}

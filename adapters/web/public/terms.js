@@ -180,5 +180,9 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
     refit() {
       for (const id of open.keys()) fit(id, true);
     },
+    /** The theme changed: the terminals take its colours (--term-*). */
+    retheme() {
+      for (const t of open.values()) t.term.options.theme = theme();
+    },
   };
 }

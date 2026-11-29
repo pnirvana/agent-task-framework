@@ -1,0 +1,26 @@
+/* Theme: Dracula (palette MIT, https://draculatheme.com).
+   A theme is only this file: UI colours as CSS variables (named after Catppuccin's roles:
+   base, mantle, crust, surface0-2, overlay0-2, subtext0-1, text, and the accents), terminal
+   colours as --term-*. */
+:root {
+  color-scheme: dark;
+  --rosewater: #ffb6c1; --flamingo: #ff92df; --pink: #ff79c6; --mauve: #bd93f9;
+  --red: #ff5555; --maroon: #ff6e6e; --peach: #ffb86c; --yellow: #f1fa8c;
+  --green: #50fa7b; --teal: #8be9fd; --sky: #a4ffff; --sapphire: #80bfff;
+  --blue: #8be9fd; --lavender: #caa9fa; --text: #f8f8f2; --subtext1: #e2e2dc;
+  --subtext0: #c5c8d6; --overlay2: #a2a6bb; --overlay1: #7b84ad; --overlay0: #6272a4;
+  --surface2: #565a71; --surface1: #44475a; --surface0: #383a4a; --base: #282a36;
+  --mantle: #21222c; --crust: #191a21;
+
+  --bg: var(--base); --bg-side: var(--mantle); --bg-bar: var(--crust);
+  --fg: var(--text); --fg-dim: var(--overlay1); --accent: #bd93f9;
+  --ok: var(--green); --warn: var(--yellow); --err: var(--red);
+  --line: var(--surface0); --hover: var(--surface0); --sel: var(--surface1);
+
+  --term-background: #282a36; --term-foreground: #f8f8f2; --term-cursor: #f8f8f2;
+  --term-selection: #44475a;
+  --term-black: #21222c; --term-red: #ff5555; --term-green: #50fa7b; --term-yellow: #f1fa8c;
+  --term-blue: #bd93f9; --term-magenta: #ff79c6; --term-cyan: #8be9fd; --term-white: #f8f8f2;
+  --term-brightBlack: #6272a4; --term-brightRed: #ff6e6e; --term-brightGreen: #69ff94; --term-brightYellow: #ffffa5;
+  --term-brightBlue: #d6acff; --term-brightMagenta: #ff92df; --term-brightCyan: #a4ffff; --term-brightWhite: #ffffff;
+}

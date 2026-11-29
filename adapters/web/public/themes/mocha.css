@@ -1,0 +1,26 @@
+/* Theme: Catppuccin Mocha (palette MIT, https://github.com/catppuccin/catppuccin).
+   A theme is only this file: UI colours as CSS variables (named after Catppuccin's roles:
+   base, mantle, crust, surface0-2, overlay0-2, subtext0-1, text, and the accents), terminal
+   colours as --term-*. */
+:root {
+  color-scheme: dark;
+  --rosewater: #f5e0dc; --flamingo: #f2cdcd; --pink: #f5c2e7; --mauve: #cba6f7;
+  --red: #f38ba8; --maroon: #eba0ac; --peach: #fab387; --yellow: #f9e2af;
+  --green: #a6e3a1; --teal: #94e2d5; --sky: #89dceb; --sapphire: #74c7ec;
+  --blue: #89b4fa; --lavender: #b4befe; --text: #cdd6f4; --subtext1: #bac2de;
+  --subtext0: #a6adc8; --overlay2: #9399b2; --overlay1: #7f849c; --overlay0: #6c7086;
+  --surface2: #585b70; --surface1: #45475a; --surface0: #313244; --base: #1e1e2e;
+  --mantle: #181825; --crust: #11111b;
+
+  --bg: var(--base); --bg-side: var(--mantle); --bg-bar: var(--crust);
+  --fg: var(--text); --fg-dim: var(--overlay1); --accent: var(--mauve);
+  --ok: var(--green); --warn: var(--yellow); --err: var(--red);
+  --line: var(--surface0); --hover: var(--surface0); --sel: var(--surface1);
+
+  --term-background: #1e1e2e; --term-foreground: #cdd6f4; --term-cursor: #f5e0dc;
+  --term-selection: #585b7080;
+  --term-black: #45475a; --term-red: #f38ba8; --term-green: #a6e3a1; --term-yellow: #f9e2af;
+  --term-blue: #89b4fa; --term-magenta: #f5c2e7; --term-cyan: #94e2d5; --term-white: #bac2de;
+  --term-brightBlack: #585b70; --term-brightRed: #f38ba8; --term-brightGreen: #a6e3a1; --term-brightYellow: #f9e2af;
+  --term-brightBlue: #89b4fa; --term-brightMagenta: #f5c2e7; --term-brightCyan: #94e2d5; --term-brightWhite: #a6adc8;
+}

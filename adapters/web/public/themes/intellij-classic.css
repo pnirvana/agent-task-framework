@@ -1,0 +1,26 @@
+/* Theme: IntelliJ Light (classic) (after JetBrains IntelliJ IDEA's bundled theme).
+   A theme is only this file: UI colours as CSS variables (named after Catppuccin's roles:
+   base, mantle, crust, surface0-2, overlay0-2, subtext0-1, text, and the accents), terminal
+   colours as --term-*. */
+:root {
+  color-scheme: light;
+  --rosewater: #a65d48; --flamingo: #c1665b; --pink: #b200b2; --mauve: #871094;
+  --red: #c7222d; --maroon: #a31515; --peach: #b25e00; --yellow: #9e880d;
+  --green: #067d17; --teal: #00627a; --sky: #1750eb; --sapphire: #0033b3;
+  --blue: #2675bf; --lavender: #6c5fc7; --text: #080808; --subtext1: #3d3d3d;
+  --subtext0: #5c5c5c; --overlay2: #707070; --overlay1: #8c8c8c; --overlay0: #a0a0a0;
+  --surface2: #c4c4c4; --surface1: #d1d1d1; --surface0: #e0e0e0; --base: #ffffff;
+  --mantle: #f2f2f2; --crust: #e8e8e8;
+
+  --bg: var(--base); --bg-side: var(--mantle); --bg-bar: var(--crust);
+  --fg: var(--text); --fg-dim: var(--overlay1); --accent: #2675bf;
+  --ok: var(--green); --warn: var(--yellow); --err: var(--red);
+  --line: var(--surface0); --hover: var(--surface0); --sel: var(--surface1);
+
+  --term-background: #ffffff; --term-foreground: #000000; --term-cursor: #000000;
+  --term-selection: #a6d2ff;
+  --term-black: #000000; --term-red: #c7222d; --term-green: #067d17; --term-yellow: #9e880d;
+  --term-blue: #0033b3; --term-magenta: #871094; --term-cyan: #00627a; --term-white: #8c8c8c;
+  --term-brightBlack: #555555; --term-brightRed: #f50000; --term-brightGreen: #208a3c; --term-brightYellow: #c69a00;
+  --term-brightBlue: #1750eb; --term-brightMagenta: #b200b2; --term-brightCyan: #1a8a8a; --term-brightWhite: #6c707e;
+}

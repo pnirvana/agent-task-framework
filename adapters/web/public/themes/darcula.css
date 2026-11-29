@@ -1,0 +1,26 @@
+/* Theme: Darcula (after JetBrains IntelliJ IDEA's bundled theme).
+   A theme is only this file: UI colours as CSS variables (named after Catppuccin's roles:
+   base, mantle, crust, surface0-2, overlay0-2, subtext0-1, text, and the accents), terminal
+   colours as --term-*. */
+:root {
+  color-scheme: dark;
+  --rosewater: #d9a69b; --flamingo: #e8a5a5; --pink: #c77dbb; --mauve: #9876aa;
+  --red: #ff6b68; --maroon: #c75450; --peach: #cc7832; --yellow: #ffc66d;
+  --green: #5f9e3d; --teal: #299999; --sky: #6897bb; --sapphire: #4a88c7;
+  --blue: #589df6; --lavender: #a39fd1; --text: #bbbbbb; --subtext1: #a9b7c6;
+  --subtext0: #999999; --overlay2: #8c8c8c; --overlay1: #808080; --overlay0: #6e7173;
+  --surface2: #5e6366; --surface1: #515658; --surface0: #45494a; --base: #2b2b2b;
+  --mantle: #313335; --crust: #3c3f41;
+
+  --bg: var(--base); --bg-side: var(--mantle); --bg-bar: var(--crust);
+  --fg: var(--text); --fg-dim: var(--overlay1); --accent: #4a88c7;
+  --ok: var(--green); --warn: var(--yellow); --err: var(--red);
+  --line: var(--surface0); --hover: var(--surface0); --sel: var(--surface1);
+
+  --term-background: #2b2b2b; --term-foreground: #a9b7c6; --term-cursor: #bbbbbb;
+  --term-selection: #214283;
+  --term-black: #3c3f41; --term-red: #ff6b68; --term-green: #a8c023; --term-yellow: #d6bf55;
+  --term-blue: #5394ec; --term-magenta: #ae8abe; --term-cyan: #299999; --term-white: #999999;
+  --term-brightBlack: #555555; --term-brightRed: #ff8785; --term-brightGreen: #b3d036; --term-brightYellow: #ffc66d;
+  --term-brightBlue: #7eaef1; --term-brightMagenta: #c798d9; --term-brightCyan: #6cdada; --term-brightWhite: #ffffff;
+}

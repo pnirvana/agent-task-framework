@@ -253,8 +253,13 @@ Layout (herdr's workspaces plus the board):
 - **Agent panes:** below or beside the board (adjustable, or full screen), tabs per
   agent of the plan in scope; `g` on a task opens its agent's pane. The coordinator's
   pane is always there for an active plan. A shell tab in the project on demand.
-- **Theme:** CSS variables in one file per theme (`themes/macchiato.css`), terminal
-  colours included; a setting picks the theme.
+- **Theme:** CSS variables in one file per theme (`themes/<id>.css`), terminal colours
+  included, named after Catppuccin's roles (base, mantle, crust, surface0-2, overlay0-2,
+  subtext0-1, text, the accents) so other palettes map onto them. Catppuccin Macchiato
+  (default), Mocha, Frappé, Latte; IntelliJ IDEA's Dark and Light (New UI), Darcula,
+  IntelliJ Light (classic); Dracula, One Dark, Nord, Gruvbox Dark, Solarized Dark and Light.
+  Picked with ◐ in the top bar or the search (`>theme`), per browser (localStorage;
+  `theme-boot.js` sets it before the page paints); open terminals take the new colours.
 - **Code:** ES modules, no framework, no build. Small helpers for rendering lists and
   keyboard handling written here. xterm.js and its fit and WebGL addons are the only
   third-party code (§11).

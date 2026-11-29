@@ -532,3 +532,8 @@ dialog.dlg .field:focus { outline: none; border-color: var(--accent); }
 .fmenu button kbd { margin: 0; min-width: 18px; text-align: center; }
 .fmenu .ff { padding: 4px 10px 2px; font-size: 11px; color: var(--fg-dim); border-top: 1px solid var(--line); margin-top: 4px; }
 .summary .focus { cursor: pointer; }
+/* the theme list (◐): a swatch of each (its background, text and accent), the current ticked */
+.swatch { display: inline-grid; place-items: center; width: 34px; height: 20px; border-radius: 4px; font: 600 11px var(--ui); border: 1px solid var(--surface1); flex: none; }
+.menu .tm { display: flex; align-items: center; gap: 10px; width: 100%; }
+.menu .tm .ck { margin-left: auto; color: var(--accent); }
+#palette .opt .swatch { width: 22px; height: 14px; font-size: 8px; }
