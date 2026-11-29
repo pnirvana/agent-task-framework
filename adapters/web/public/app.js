@@ -63,6 +63,51 @@ function setFocus(p) {
   history.replaceState(history.state, '', u);
   render();
 }
+/** The plan focused, in a browser tab of its own (a window: `win`, e.g. for a second screen). */
+function planInTab(p, win = false) {
+  const u = new URL(location.pathname, location.origin);
+  u.searchParams.set('focus', p.id);
+  if (win) return void window.open(u, `atf-${p.id}`, 'popup,width=1400,height=900');
+  // a tab: a link's click (window.open with any features opens a window in Safari)
+  h('a', { href: u.href, target: '_blank', rel: 'noopener' }).click();
+}
+/**
+ * F: the focus menu, one key for all of it: F again (or Enter) focuses here / shows all
+ * plans again, T a new tab, W a new window; Esc cancels. `p`: the plan (default: the one
+ * you are at); `anchor`: the element it opens at (default: the top bar's summary).
+ */
+function focusMenu(p = currentPlan(), anchor = null) {
+  if (!p) return toast('no open plan', true);
+  closeMenu();
+  const focused = S.focus === p.id;
+  const items = [
+    { key: 'F', label: focused ? 'Show all plans again' : 'Focus here: only this plan shows', run: () => setFocus(focused ? null : p) },
+    { key: 't', label: 'In a new browser tab, focused', run: () => planInTab(p) },
+    { key: 'w', label: 'In a new window, focused (a second screen)', run: () => planInTab(p, true) },
+  ];
+  const done = () => (closeMenu(), document.removeEventListener('keydown', onKey, true), removeEventListener('pointerdown', onAway, true));
+  const onKey = (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const it = e.key === 'Enter' ? items[0] : items.find((x) => x.key.toLowerCase() === e.key.toLowerCase());
+    if (e.key === 'Escape' || it) e.preventDefault(), e.stopPropagation(), done();
+    if (it) it.run();
+  };
+  const onAway = (e) => !e.target.closest?.('.fmenu') && done();
+  const m = h(
+    'div',
+    { class: 'menu fmenu', role: 'menu', style: `--pc:${colourOf(p)}` },
+    h('div', { class: 'fh' }, h('span', { class: 'mk' }), planTitle(p)),
+    items.map((it) => h('button', { role: 'menuitem', onclick: () => (done(), it.run()) }, h('kbd', {}, it.key), it.label)),
+    h('div', { class: 'ff' }, 'Esc cancel'),
+  );
+  document.body.append(m);
+  const r = (anchor ?? $('#summary')).getBoundingClientRect();
+  const w = m.getBoundingClientRect().width;
+  m.style.left = `${Math.max(8, Math.min(r.left, innerWidth - w - 8))}px`;
+  m.style.top = `${r.bottom + 6}px`;
+  document.addEventListener('keydown', onKey, true);
+  setTimeout(() => addEventListener('pointerdown', onAway, true), 0);
+}
 const projects = () => S.ov?.projects ?? [];
 const allPlans = () => projects().flatMap((pr) => pr.plans.map((p) => ({ ...p, project: pr })));
 const openPlans = () => allPlans().filter((p) => p.open);
@@ -625,7 +670,7 @@ function renderSummary() {
   const showNeeds = () => (shown('needs') || togglePanel('needs', true), $('#needs .body').scrollTo({ top: 0 }));
   $('#summary').replaceChildren(
     S.focus
-      ? h('span', { class: 'focus', style: fp ? `--pc:${colourOf(fp)}` : '', title: 'only this plan shows (F, or × : all plans)' }, h('span', { class: 'mk' }), h('span', { class: 'fl' }, 'Focus'), h('b', {}, fp ? planTitle(fp) : `${S.focus} (not open)`), h('button', { class: 'icon', title: 'show all plans (F)', onclick: () => setFocus(null) }, '×'))
+      ? h('span', { class: 'focus', style: fp ? `--pc:${colourOf(fp)}` : '', title: 'only this plan shows: click for the focus menu (F): all plans, a new tab, a window', onclick: (e) => fp && focusMenu(fp, e.currentTarget) }, h('span', { class: 'mk' }), h('span', { class: 'fl' }, 'Focus'), h('b', {}, fp ? planTitle(fp) : `${S.focus} (not open)`), h('button', { class: 'icon', title: 'show all plans (F F)', onclick: (e) => (e.stopPropagation(), setFocus(null)) }, '×'))
       : '',
     h('button', { class: `pill needs${here ? ' hot' : ''}`, title: here ? 'what needs you: Needs you' : 'nothing waits for you', onclick: showNeeds }, h('b', {}, here || '✓'), here ? ` need${here === 1 ? 's' : ''} you${S.focus ? ' here' : ''}` : S.focus ? ' nothing needs you here' : ' nothing needs you'),
     others.length
@@ -659,7 +704,7 @@ function planHead(p, extra = []) {
 }
 /** ◎ on a plan's header: only this plan (again: all of them). */
 const focusButton = (p) =>
-  h('button', { class: `icon focusb${S.focus === p.id ? ' on' : ''}`, title: S.focus === p.id ? 'show all plans again (F)' : 'focus on this plan: the others out of sight (F)', onclick: (e) => (e.stopPropagation(), setFocus(S.focus === p.id ? null : p)) }, '◎');
+  h('button', { class: `icon focusb${S.focus === p.id ? ' on' : ''}`, title: `${S.focus === p.id ? 'show all plans again' : 'focus on this plan: the others out of sight'} · shift+click: the focus menu (a new tab, a window) · F`, onclick: (e) => (e.stopPropagation(), e.shiftKey ? focusMenu(p, e.currentTarget) : setFocus(S.focus === p.id ? null : p)) }, '◎');
 /**
  * The plan's coordinator, one click away wherever the plan shows: its dot and name; a
  * click opens its terminal (none running: the terminal's place for it, with "Start").
@@ -1305,8 +1350,13 @@ function paletteItems(wide = false) {
     const c = coordState(p);
     cmd(`Coordinator of ${planTitle(p)}`, c.tip, () => openCoordinator(p), here?.key === p.key ? 'C' : null, here?.key === p.key ? 1 : 2, h('span', { class: `dot ${c.cls}` }), 'open go to jump switch show terminal chat talk');
   }
-  if (S.focus) cmd('Show all plans', 'end the focus', () => setFocus(null), 'F', 1, '◎');
-  for (const p of openPlans()) if (S.focus !== p.id) cmd(`Focus on ${planTitle(p)}`, `only this plan · ${p.project.name}`, () => setFocus(p), here?.key === p.key && !S.focus ? 'F' : null, here?.key === p.key ? 1 : 2, '◎');
+  if (S.focus) cmd('Show all plans', 'end the focus', () => setFocus(null), 'F F', 1, '◎');
+  for (const p of openPlans()) {
+    const at = p.key === here?.key;
+    cmd(`Open ${planTitle(p)} in a new tab`, `focused · ${p.project.name}`, () => planInTab(p), at ? 'F t' : null, at ? 1 : 2, '↗', 'break out separate browser tab focus');
+    cmd(`Open ${planTitle(p)} in a new window`, `focused · ${p.project.name} · a second screen`, () => planInTab(p, true), at ? 'F w' : null, 2, '↗', 'break out separate browser window popup monitor screen focus');
+  }
+  for (const p of openPlans()) if (S.focus !== p.id) cmd(`Focus on ${planTitle(p)}`, `only this plan · ${p.project.name}`, () => setFocus(p), here?.key === p.key && !S.focus ? 'F F' : null, here?.key === p.key ? 1 : 2, '◎');
   if (v) cmd(document.body.classList.contains('dwide') ? 'Details back to their width' : 'Details over all the panels', 'more room to read', () => drawer.toggleWide(), 'f', 1);
   PANELS.forEach((x, i) => cmd(`Show / hide ${x.label}`, 'panel', () => togglePanel(x.id), x.id === 'terms' ? 'ctrl+`' : `alt+shift+${i + 1}`));
   cmd('New shell', 'in your home folder', () => newShell(), 'ctrl+shift+`');
@@ -1644,7 +1694,7 @@ const HELP = [
     ['ctrl+]', 'Leave a terminal (the page has the keys again)', 'exit unfocus escape back detach'],
     ['esc', 'Close the details · cancel what you write', 'escape dismiss cancel exit'],
     ['f', 'Widen the details over all the panels (the terminal stays), or back (⤢ in their header)', 'wide wider expand enlarge maximize fullscreen full width bigger more room'],
-    ['F', 'Focus on the plan you are at (only it shows) · show all plans again', 'filter only one plan hide others isolate concentrate'],
+    ['F', 'The focus menu for the plan you are at: F focus here (F F) · t a new tab · w a new window; in focus F F shows all plans again', 'filter only one plan hide others isolate concentrate break out separate browser tab window popup monitor second screen'],
     ['?', 'Show this help', 'keys shortcuts keyboard hotkeys'],
   ]],
   ['The details of a task', [
@@ -1700,11 +1750,7 @@ document.addEventListener('keydown', (e) => {
   if (tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT' || e.target.closest?.('.xterm') || e.metaKey || e.ctrlKey || e.altKey || !$('#palette').hidden) return;
   if (e.key === '?') return help();
   if (e.key === '>') return e.preventDefault(), palette('>');
-  if (e.key === 'F') {
-    if (S.focus) return setFocus(null);
-    const p = currentPlan();
-    return p ? setFocus(p) : toast('no open plan', true);
-  }
+  if (e.key === 'F') return e.preventDefault(), focusMenu();
   if (e.key === 'C') {
     const p = currentPlan();
     return p ? openCoordinator(p) : toast('no open plan', true);

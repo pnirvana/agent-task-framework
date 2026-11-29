@@ -524,3 +524,11 @@ dialog.dlg .field:focus { outline: none; border-color: var(--accent); }
 /* a mirrored herdr pane: at herdr's size; wider than the panel: it scrolls sideways */
 .term.mirror { overflow: auto; }
 .term.mirror .xterm { width: max-content; margin-bottom: 14px; } /* room for an overlaid scrollbar: the last line stays visible */
+/* the focus menu (F): the plan, then F / T / W */
+.fmenu { min-width: 280px; }
+.fmenu .fh { display: flex; align-items: center; gap: 8px; padding: 6px 10px 6px 8px; font-weight: 700; color: var(--fg); border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+.fmenu .fh .mk { width: 4px; height: 14px; border-radius: 2px; background: var(--pc, var(--accent)); flex: none; }
+.fmenu button { justify-content: flex-start; align-items: center; gap: 10px; }
+.fmenu button kbd { margin: 0; min-width: 18px; text-align: center; }
+.fmenu .ff { padding: 4px 10px 2px; font-size: 11px; color: var(--fg-dim); border-top: 1px solid var(--line); margin-top: 4px; }
+.summary .focus { cursor: pointer; }
