@@ -182,11 +182,16 @@ function planByKey(key) {
   return p ?? null;
 }
 const planTitle = (p) => p?.st?.title ?? p?.summary?.title ?? p?.id ?? '';
+/**
+ * A closed plan in full (the overview has its summary only): loaded once, again only when it
+ * changed (its summary's updated_at); the copy there is shown meanwhile (no flicker).
+ */
 async function loadClosed(p) {
-  if (S.closed.has(p.key) || S.closed.has(`loading#${p.key}`)) return;
+  const at = p.summary?.updated_at ?? '';
+  if ((S.closed.has(p.key) && S.closed.get(p.key).__at === at) || S.closed.has(`loading#${p.key}`)) return;
   S.closed.set(`loading#${p.key}`, true);
   try {
-    S.closed.set(p.key, await api(`plan?${q({ root: p.root, plan: p.id })}`));
+    S.closed.set(p.key, { ...(await api(`plan?${q({ root: p.root, plan: p.id })}`)), __at: at });
     drawer.refresh();
   } catch (e) {
     toast(e.message, true);
@@ -315,7 +320,7 @@ async function load(plans = null) {
       S.ov = ov;
       const v = drawer.current();
       const p = v && allPlans().find((x) => x.key === v.pk);
-      if (p && !p.open) S.closed.delete(p.key), loadClosed(p);
+      if (p && !p.open) loadClosed(p); // again only if it changed
       render();
     } catch (e) {
       toast(`could not load: ${e.message}`, true);
