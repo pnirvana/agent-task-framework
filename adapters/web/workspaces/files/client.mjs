@@ -102,6 +102,7 @@ export default function mount(host, atf) {
     tab: null, // the path shown
     files: new Map(), // path -> {text, binary, size, truncated} | 'loading' | {error}
     mode: new Map(), // path -> 'rendered' | 'source' (Markdown)
+    editing: new Set(), // files opened in your editor (read again while shown)
     cursor: new Map(), // path -> the line the cursor is on (1-based; the coordinator will be told it)
     marks: new Map(), // path -> [{key, task, title}] (what changed it)
     docs: new Map(), // path -> [{key, title}] (a plan's documents)
@@ -466,6 +467,7 @@ export default function mount(host, atf) {
       const cur = S.cursor.get(path) || 1;
       const page = Math.max(1, Math.floor(view.clientHeight / lh()) - 2);
       if (e.key === 'a') return e.preventDefault(), e.stopPropagation(), ask(path);
+      if (e.key === 'E') return e.preventDefault(), e.stopPropagation(), editFile(path);
       if (e.key === 'g') {
         e.preventDefault();
         e.stopPropagation();
@@ -528,6 +530,31 @@ export default function mount(host, atf) {
     box.focus();
   }
 
+  /** Tasks in progress that changed this file (an agent may be editing it). */
+  function busy(path) {
+    return (S.marks.get(path) || []).filter((m) => atf.plan(m.key)?.st?.tasks?.[m.task]?.status === 'in_progress');
+  }
+  /**
+   * Edit in your editor: a terminal session runs it at the cursor line; while it is open the
+   * file shown is read again every 2 s (what you save shows here).
+   */
+  async function editFile(path) {
+    const b = busy(path);
+    if (b.length) atf.toast(`careful: ${b.map((m) => m.task).join(', ')} in progress changed this file`, true);
+    const md = /\.(md|markdown)$/i.test(path) && S.mode.get(path) === 'rendered';
+    const id = await atf.edit(S.root, path, md ? 1 : S.cursor.get(path) || 1);
+    if (id) S.editing.add(path);
+  }
+  setInterval(async () => {
+    const path = S.tab;
+    if (!path || !S.editing.has(path) || document.hidden || !host.offsetParent) return;
+    const before = S.files.get(path);
+    const now = await atf.file(S.root, path).catch(() => null);
+    if (!now || S.tab !== path || typeof now.text !== 'string' || now.text === before?.text) return;
+    S.files.set(path, now);
+    drawMain();
+  }, 2000);
+
   function drawMain() {
     const tabs = el(
       'div',
@@ -548,6 +575,8 @@ export default function mount(host, atf) {
       el('span', { class: 'grow' }),
       marks.map((m) => [el('a', { class: 'tag task', title: `${m.task} of ${m.title}: open the task`, onclick: () => atf.openTask(m.key, m.task) }, m.task), el('a', { class: 'fx-link', title: `what ${m.task} changed in this file`, onclick: () => atf.openDiff(m.key, m.task, path) }, 'diff')]),
       md ? el('button', { class: 'btn', onclick: () => (S.mode.set(path, S.mode.get(path) === 'rendered' ? 'source' : 'rendered'), drawMain()) }, S.mode.get(path) === 'rendered' ? 'Source' : 'Rendered') : '',
+      busy(path).length ? el('span', { class: 'tag busy', title: `${busy(path).map((m) => `${m.task} (${m.title})`).join(', ')}: in progress, it changed this file; an agent may be editing it` }, `${busy(path).map((m) => m.task).join(', ')} working`) : '',
+      el('button', { class: 'btn', title: 'edit it in your editor ($EDITOR), at the cursor line, in the terminal panel (E)', onclick: () => editFile(path) }, 'Edit'),
       el('button', { class: 'btn', title: 'ask the coordinator about this file, at the cursor line (a)', onclick: () => ask(path) }, 'Ask the coordinator'),
       el('button', { class: 'btn', title: 'copy its path (in the project)', onclick: () => navigator.clipboard?.writeText(path).then(() => atf.toast(`copied: ${path}`)) }, 'Copy path'),
       el('button', { class: 'btn', title: 'a shell in its folder (the terminal panel)', onclick: () => atf.newShell(S.root, path.split('/').slice(0, -1).join('/')) }, '>_ Shell here'),

@@ -436,6 +436,7 @@ const refreshTab = (v) => drawer.refresh((x) => x.key === v.key);
 const wsCommands = []; // search commands workspaces added: {ws, label, run, key?, words?}
 const wsKeys = []; // keys workspaces bound: {ws, key, label, run} (in that workspace only)
 const wsContext = new Map(); // workspace -> fn() -> {plan?: key}: what it shows (g, the coordinator of that plan)
+const editedFrom = new Map(); // an editor's session -> the session shown before it opened
 const wsPanels = []; // panels workspaces declared, for the rail: {ws, id, label, svg|icon, shown(), toggle(), badge?()}
 // the frame's own keys: a workspace cannot take them
 const FRAME_KEYS = new Set(['n', 'F', 'f', 'C', 'g', ',', '?', '>', 's', 'S', 'N', 'c', 'a', 'x', 'r', 'L', 'd', 'o', '[', ']', 'Escape']);
@@ -481,6 +482,17 @@ const ws = createWorkspaces({
       if (!r.ok) return toast(r.message || r.error || 'could not open a shell', true);
       await freshLoad();
       showTerminal(r.id, true);
+    },
+    // your editor on a file of the project, at a line, in the terminal panel (it has the keys): its session id
+    edit: async (root, file, line = 1) => {
+      const p = openPlans().find((x) => x.root === root);
+      const r = await api('shell', { root, plan: p?.id, edit: { file, line } }).catch((e) => ({ ok: false, message: e.message }));
+      if (!r.ok) return toast(r.message || r.error || 'could not open the editor', true), null;
+      if (S.pane) editedFrom.set(r.id, S.pane);
+      await freshLoad();
+      document.body.classList.remove('terms-max');
+      showTerminal(r.id, true);
+      return r.id;
     },
     // another workspace
     switchTo: (w) => ws.switchTo(w),
@@ -721,7 +733,14 @@ function renderTerminals() {
   const groups = termGroups();
   const items = groups.flatMap((g) => g.items.map((x) => ({ ...x, p: g.p })));
   terms.keep(new Set([...allAgents().filter((a) => !a.exited).map((a) => a.handle), ...shells().map((x) => x.id), ...(S.ov?.drafts ?? []).map((a) => a.handle)]));
-  if (!items.some((x) => x.id === S.pane)) S.pane = (items.find((x) => x.a) || items[0])?.id ?? null;
+  if (!items.some((x) => x.id === S.pane)) {
+    // an editor (Files' Edit) closed: back to what was shown before it (through editors closed too)
+    let back = S.pane;
+    const seen = new Set();
+    while (back && !items.some((x) => x.id === back) && editedFrom.has(back) && !seen.has(back)) seen.add(back), (back = editedFrom.get(back));
+    for (const id of seen) if (!items.some((x) => x.id === id)) editedFrom.delete(id);
+    S.pane = items.some((x) => x.id === back) ? back : (items.find((x) => x.a) || items[0])?.id ?? null;
+  }
   store.set('pane', S.pane);
   const plus = (title, run) => h('button', { class: 'icon tl-add', title, onclick: (e) => (e.stopPropagation(), run()) }, '+');
   $('#term-list').replaceChildren(

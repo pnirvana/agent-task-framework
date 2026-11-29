@@ -56,3 +56,4 @@
 .fx-ask .fx-meta { display: flex; padding: 0; }
 .fx-ask .grow { flex: 1; }
 .fx-ask textarea { resize: vertical; font-family: var(--ui); }
+.fx .tag.busy { color: var(--crust); background: var(--yellow); }

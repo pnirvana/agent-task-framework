@@ -197,6 +197,8 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       if (!daemon) {
         daemon = connect((m) => {
           if (m.ev === 'sessions') sessions = m.list;
+          // an editor's session (Files' Edit) is gone with the editor: nothing left to show
+          if (m.ev === 'exit' && sessions.find((x) => x.id === m.id)?.meta?.edit) daemon?.request({ op: 'remove', id: m.id }).catch(() => {});
           if (m.ev === 'closed') daemon = null;
         }, socket);
       }
@@ -447,7 +449,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     }
   }
   /** A new shell: the user's login shell, in a plan's project folder (or home). */
-  async function newShell({ root, plan, cols, rows, dir }) {
+  async function newShell({ root, plan, cols, rows, dir, edit }) {
     const r = root ? known(root, plan) : null;
     let cwd = r ? path.dirname(r) : os.homedir();
     // a folder of the project (Files: a shell in a file's folder): inside the project only
@@ -457,13 +459,26 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       if (!fs.statSync(d, { throwIfNoEntry: false })?.isDirectory()) throw Object.assign(new Error(`no folder ${dir}`), { status: 404 });
       cwd = d;
     }
+    // edit: {file, line}: the shell runs your editor ($VISUAL, $EDITOR, else vi) on that file of
+    // the project, at that line; it ends with the editor
+    let argv = [process.env.SHELL || '/bin/sh', '-l'];
+    const extra = {};
+    if (edit) {
+      if (!r) throw Object.assign(new Error('a file to edit needs its project'), { status: 400 });
+      const base = path.dirname(r);
+      const f = path.resolve(base, String(edit.file || ''));
+      if (!f.startsWith(base + path.sep)) throw Object.assign(new Error('outside the project'), { status: 403 });
+      if (!fs.statSync(f, { throwIfNoEntry: false })?.isFile()) throw Object.assign(new Error(`no file ${edit.file}`), { status: 404 });
+      cwd = path.dirname(f);
+      Object.assign(extra, { ATF_EDIT_FILE: f, ATF_EDIT_LINE: String(Math.max(1, Number(edit.line) || 1)) });
+      argv = [argv[0], '-lc', 'exec ${VISUAL:-${EDITOR:-vi}} +"$ATF_EDIT_LINE" "$ATF_EDIT_FILE"'];
+    }
     const n = sessions.filter(isShell).length + 1;
     const id = `sh-${crypto.randomBytes(3).toString('hex')}`;
-    const name = `shell ${n}`;
-    const env = { ...process.env };
+    const name = edit ? `edit ${path.basename(extra.ATF_EDIT_FILE)}` : `shell ${n}`;
+    const env = { ...process.env, ...extra };
     for (const k of Object.keys(env)) if (/^ATF_(PLAN|ACTOR|ROLE|DIR)$/.test(k)) delete env[k]; // not an agent of a plan
-    const shell = process.env.SHELL || '/bin/sh';
-    await daemon.request({ op: 'create', id, name, argv: [shell, '-l'], cwd, env, cols: cols || 120, rows: rows || 32, meta: { role: 'shell', name, actor: `shell:${id}`, pk: r && plan ? `${r}#${plan}` : null, project: r ? path.basename(cwd) : null } });
+    await daemon.request({ op: 'create', id, name, argv, cwd, env, cols: cols || 120, rows: rows || 32, meta: { role: 'shell', name, actor: `shell:${id}`, ...(edit ? { edit: true } : {}), pk: r && plan ? `${r}#${plan}` : null, project: r ? path.basename(cwd) : null } });
     await refreshSessions();
     return { ok: true, id, name, cwd };
   }
