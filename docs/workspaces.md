@@ -76,6 +76,7 @@ you) stays the cockpit's: your workspace links to it.
 | `version` | | yours, shown in Settings |
 | `search` | | `true`: `client.mjs` exports `search(atf, q)` (see [Adding to the search](#adding-to-the-search)) |
 | `settings` | | its own settings (see [Settings of its own](#settings-of-its-own)) |
+| `opens` | | `["file"]`: `client.mjs` exports `openFile(atf, root, path)`; a file shown in the details then offers "Open in <title>" (see [Opening what the cockpit shows](#opening-what-the-cockpit-shows)) |
 
 ## The page part: `client.mjs`
 
@@ -187,6 +188,22 @@ path.
 Return at most a few dozen items, quickly (it is called as the user types). Respect
 `atf.focus()`. To show an item in your workspace, `await atf.switchTo('<name>')` in `run`
 and then open it there (Files keeps the item until its `mount` ran).
+
+## Opening what the cockpit shows
+
+With `"opens": ["file"]` in the manifest, `client.mjs` exports a function the frame calls
+when the user asks to open a file of a project in your workspace (the button "Open in
+<title>" on a file in the details, which then close):
+
+```js
+export async function openFile(atf, root, path) {
+  await atf.switchTo('<name>'); // shows it (mount runs the first time)
+  /* then show `path` of project `root` */
+}
+```
+
+Like `search`, it can be called before your workspace was ever shown: keep what to open
+until `mount` ran (Files does).
 
 ## Settings of its own
 

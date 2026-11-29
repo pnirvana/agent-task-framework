@@ -16,10 +16,12 @@ export function createWorkspaces(ctx) {
   let cur = new URLSearchParams(location.search).get('ws') || store.get('ws', 'cockpit');
   const listeners = new Map(); // name -> [fn] ('change')
   const searchers = []; // [{name, title, fn(query) -> items}]: workspaces with "search": true
+  const openers = []; // [{name, title, kind, fn(...)}]: workspaces with "opens": ["file"] (an export openFile)
 
   async function load() {
     // again (Settings › Workspaces): what was switched off goes, its search too
     searchers.length = 0;
+    openers.length = 0;
     try {
       const r = await api('workspaces');
       list = [COCKPIT, ...r.workspaces.filter((w) => w.name !== 'cockpit')];
@@ -39,10 +41,11 @@ export function createWorkspaces(ctx) {
         ctx.forget?.(n);
       }
     // workspaces that add to the search: their module now (mounted only when opened)
-    for (const w of list.filter((x) => x.search))
+    for (const w of list.filter((x) => x.search || x.opens?.length))
       try {
         const mod = await import(w.client);
-        if (typeof mod.search === 'function') searchers.push({ name: w.name, title: w.title, fn: (q) => mod.search(ctx.api(w.name), q) });
+        if (w.search && typeof mod.search === 'function') searchers.push({ name: w.name, title: w.title, fn: (q) => mod.search(ctx.api(w.name), q) });
+        if (w.opens?.includes('file') && typeof mod.openFile === 'function') openers.push({ name: w.name, title: w.title, icon: w.icon, kind: 'file', fn: (root, path) => mod.openFile(ctx.api(w.name), root, path) });
       } catch (e) {
         toast(`workspace ${w.name}: its search did not load (${e.message})`, true);
       }
@@ -112,6 +115,8 @@ export function createWorkspaces(ctx) {
   return {
     current: () => cur,
     searchers: () => searchers,
+    /** Workspaces that open a kind of thing ('file'): [{name, title, icon, fn}]. */
+    openers: (kind) => openers.filter((o) => o.kind === kind),
     list: () => list,
     load,
     switchTo,

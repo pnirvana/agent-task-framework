@@ -1,1 +1,10 @@
-{ "title": "Files", "icon": "▤", "version": "1.1", "api": 1, "search": true }
+{
+  "title": "Files",
+  "icon": "▤",
+  "version": "1.1",
+  "api": 1,
+  "search": true,
+  "opens": [
+    "file"
+  ]
+}

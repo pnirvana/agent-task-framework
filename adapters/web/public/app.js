@@ -2117,6 +2117,8 @@ initSettings({
   },
 });
 initPages({
+  // workspaces that open a file of a project (Files): its view in the details offers them
+  fileOpeners: () => ws.openers('file').map((o) => ({ title: o.title, icon: o.icon, run: (root, path) => (drawer.close(), o.fn(root, path)) })),
   treeRow,
   shortPath,
   taskFull,

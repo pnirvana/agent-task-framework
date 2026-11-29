@@ -263,7 +263,13 @@ function filePage(tab, p) {
     'div',
     { class: 'vhead' },
     h('div', { class: 'vtitle' }, h('b', {}, tab.path), f ? h('span', { class: 'dim' }, `  ${(f.size / 1024).toFixed(f.size < 10240 ? 1 : 0)} KB${f.truncated ? ' · first 2 MB' : ''}`) : ''),
-    h('div', { class: 'vtools' }, md ? h('button', { class: 'btn', onclick: () => ((rt.mode = rt.mode === 'rendered' ? 'source' : 'rendered'), ctx.refreshTab(tab)) }, rt.mode === 'rendered' ? 'Source' : 'Rendered') : '', h('button', { class: 'btn', title: 'read it again', onclick: () => ((rt.file = null), ctx.refreshTab(tab)) }, '↻')),
+    h(
+      'div',
+      { class: 'vtools' },
+      (ctx.fileOpeners?.() || []).map((o) => h('button', { class: 'btn', title: `open it in the ${o.title} workspace (the details close)`, onclick: () => o.run(p.root, tab.path) }, `${o.icon || '▣'} Open in ${o.title}`)),
+      md ? h('button', { class: 'btn', onclick: () => ((rt.mode = rt.mode === 'rendered' ? 'source' : 'rendered'), ctx.refreshTab(tab)) }, rt.mode === 'rendered' ? 'Source' : 'Rendered') : '',
+      h('button', { class: 'btn', title: 'read it again', onclick: () => ((rt.file = null), ctx.refreshTab(tab)) }, '↻'),
+    ),
   );
   const body = h('div', { class: 'vbody' });
   if (rt.error) body.append(h('p', { class: 'c-red' }, rt.error));

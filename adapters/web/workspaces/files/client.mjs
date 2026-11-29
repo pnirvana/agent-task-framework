@@ -96,6 +96,8 @@ function fileHit(file, project, run) {
   const i = file.lastIndexOf('/');
   return { label: file.slice(i + 1), detail: `${i < 0 ? '' : `${file.slice(0, i)}/ · `}${project}`, tip: `${file}\nproject ${project}`, icon: '▤', run };
 }
+/** Open a file of a project here (the details' "Open in Files"; "opens": ["file"]). */
+export const openFile = (atf, root, file) => openIn(atf, root, file);
 async function openIn(atf, root, file) {
   pending = { root, file };
   await atf.switchTo('files');

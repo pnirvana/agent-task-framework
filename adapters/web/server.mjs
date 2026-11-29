@@ -672,7 +672,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
           const settings = workspaceSettings(name, String(m.title || name).slice(0, 40), m.settings);
           decls.set(name, settings);
           if (!all && off.includes(name)) continue;
-          out.set(name, { name, dir, off: off.includes(name), search: !!m.search, settings: settings.map(({ ws, group, path: _p, ...d }) => ({ key: _p[3], ...d })), server: fs.existsSync(path.join(dir, 'server.mjs')) ? path.join(dir, 'server.mjs') : null, title: String(m.title || name).slice(0, 40), icon: String(m.icon || '▣').slice(0, 4), version: String(m.version || ''), source: place.source, client: `/ws/${name}/client.mjs` });
+          out.set(name, { name, dir, off: off.includes(name), search: !!m.search, opens: Array.isArray(m.opens) ? m.opens.filter((k) => k === 'file') : [], settings: settings.map(({ ws, group, path: _p, ...d }) => ({ key: _p[3], ...d })), server: fs.existsSync(path.join(dir, 'server.mjs')) ? path.join(dir, 'server.mjs') : null, title: String(m.title || name).slice(0, 40), icon: String(m.icon || '▣').slice(0, 4), version: String(m.version || ''), source: place.source, client: `/ws/${name}/client.mjs` });
         } catch (e) {
           errors.push({ name, error: e.message });
         }
