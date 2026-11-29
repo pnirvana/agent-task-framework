@@ -165,6 +165,8 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
       for (const el of host.querySelectorAll(':scope > .term')) el.classList.remove('on');
     },
     focus: (id) => open.get(id)?.term.focus(),
+    /** Type `data` into session `id` (as if typed in its terminal). */
+    input: (id, data) => (ensure(id), send({ op: 'input', id, data })),
     /** Where session `id` shows now (its element's parent), or null. */
     hostOf: (id) => open.get(id)?.el.parentNode ?? null,
     /** Stop watching sessions that are gone (detaches from them). */

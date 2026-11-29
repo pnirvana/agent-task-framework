@@ -486,6 +486,27 @@ const ws = createWorkspaces({
     switchTo: (w) => ws.switchTo(w),
     // what it shows belongs to a plan: fn() -> {plan: key} (g then goes to that plan's coordinator)
     context: (fn) => typeof fn === 'function' && wsContext.set(name, fn),
+    // the plan in view (as g takes it): {key, title, coordinator: its name | null, tip}
+    currentPlan: () => {
+      const p = currentPlan();
+      if (!p) return null;
+      const c = coordState(p);
+      return { key: p.key, title: planTitle(p), coordinator: c.ca?.name ?? null, tip: c.tip };
+    },
+    // a message to the coordinator of the plan in view, typed into its terminal (shown, so its
+    // answer is seen): true if sent
+    askCoordinator: (text) => {
+      const p = currentPlan();
+      if (!p) return toast('no open plan', true), false;
+      const c = coordState(p);
+      if (!c.ca) return toast(`${planTitle(p)}: ${c.tip}`, true), false;
+      showTerminal(c.ca.handle);
+      if (document.body.classList.contains('terms-max')) document.body.classList.remove('terms-max');
+      terms.input(c.ca.handle, `\x1b[200~${text}\x1b[201~`);
+      setTimeout(() => terms.input(c.ca.handle, '\r'), 200);
+      toast(`asked ${c.ca.name} (${planTitle(p)}): its answer comes in the terminal below`);
+      return true;
+    },
     // the frame's g: the coordinator of the plan in view
     goCoordinator: () => {
       const p = currentPlan();

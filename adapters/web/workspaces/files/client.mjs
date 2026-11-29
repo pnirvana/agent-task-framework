@@ -465,6 +465,7 @@ export default function mount(host, atf) {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const cur = S.cursor.get(path) || 1;
       const page = Math.max(1, Math.floor(view.clientHeight / lh()) - 2);
+      if (e.key === 'a') return e.preventDefault(), e.stopPropagation(), ask(path);
       if (e.key === 'g') {
         e.preventDefault();
         e.stopPropagation();
@@ -479,6 +480,52 @@ export default function mount(host, atf) {
       e.stopPropagation();
       place(to);
     });
+  }
+
+  /**
+   * Ask the coordinator about the file shown: a box under the header; what is sent names the
+   * file, the cursor line and the lines around it, then the question. The answer comes in the
+   * coordinator's terminal (the frame shows it).
+   */
+  function ask(path) {
+    if (main.querySelector('.fx-ask')) return main.querySelector('.fx-ask textarea').focus();
+    const to = atf.currentPlan();
+    if (!to) return atf.toast('no open plan to ask', true);
+    if (!to.coordinator) return atf.toast(`${to.title}: ${to.tip}`, true);
+    const f = S.files.get(path);
+    const text = typeof f?.text === 'string' ? f.text : '';
+    const lines = (text.endsWith('\n') ? text.slice(0, -1) : text).split('\n');
+    const source = S.mode.get(path) !== 'rendered' || !/\.(md|markdown)$/i.test(path);
+    const line = source && text ? S.cursor.get(path) || 1 : null;
+    const box = el('textarea', { class: 'fx-field', rows: '3', placeholder: 'your question…' });
+    const send = () => {
+      const q = box.value.trim();
+      if (!q) return;
+      let msg = `About the file ${path} (in ${S.root})`;
+      if (line) {
+        const a = Math.max(1, line - 3);
+        const b = Math.min(lines.length, line + 3);
+        const w = String(b).length;
+        const snip = lines.slice(a - 1, b).map((l, i) => `${a + i === line ? '>' : ' '} ${String(a + i).padStart(w)}  ${l}`).join('\n');
+        msg += `, line ${line} (the cursor, marked >):\n\n${snip}\n\n`;
+      } else msg += ':\n\n';
+      msg += q;
+      if (atf.askCoordinator(msg)) close();
+    };
+    const close = () => (wrap.remove(), main.querySelector('.fx-body')?.focus({ preventScroll: true }));
+    box.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter' && !e.shiftKey) e.preventDefault(), send();
+      else if (e.key === 'Escape') e.preventDefault(), close();
+    });
+    const wrap = el(
+      'div',
+      { class: 'fx-ask' },
+      el('div', { class: 'fx-meta' }, `Ask ${to.coordinator} (${to.title}) about ${path}${line ? `, line ${line}` : ''}`, el('span', { class: 'grow' }), '⏎ send · shift+⏎ new line · esc cancel'),
+      box,
+    );
+    main.querySelector('.fx-head').after(wrap);
+    box.focus();
   }
 
   function drawMain() {
@@ -501,6 +548,7 @@ export default function mount(host, atf) {
       el('span', { class: 'grow' }),
       marks.map((m) => [el('a', { class: 'tag task', title: `${m.task} of ${m.title}: open the task`, onclick: () => atf.openTask(m.key, m.task) }, m.task), el('a', { class: 'fx-link', title: `what ${m.task} changed in this file`, onclick: () => atf.openDiff(m.key, m.task, path) }, 'diff')]),
       md ? el('button', { class: 'btn', onclick: () => (S.mode.set(path, S.mode.get(path) === 'rendered' ? 'source' : 'rendered'), drawMain()) }, S.mode.get(path) === 'rendered' ? 'Source' : 'Rendered') : '',
+      el('button', { class: 'btn', title: 'ask the coordinator about this file, at the cursor line (a)', onclick: () => ask(path) }, 'Ask the coordinator'),
       el('button', { class: 'btn', title: 'copy its path (in the project)', onclick: () => navigator.clipboard?.writeText(path).then(() => atf.toast(`copied: ${path}`)) }, 'Copy path'),
       el('button', { class: 'btn', title: 'a shell in its folder (the terminal panel)', onclick: () => atf.newShell(S.root, path.split('/').slice(0, -1).join('/')) }, '>_ Shell here'),
       el('button', { class: 'btn', title: 'read it again', onclick: () => (S.files.delete(path), openFile(path)) }, '↻'),
