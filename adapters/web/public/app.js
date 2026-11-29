@@ -1284,34 +1284,115 @@ function changesList(p) {
 }
 
 // ---------------------------------------------------------------- the command palette
-function paletteItems() {
+/**
+ * What the search finds: {kind, icon, label, detail, key?, run, rank?}. kind: 'command',
+ * 'plan', 'task', 'doc', 'terminal'. A command's key is shown only where it works now.
+ */
+function paletteItems(wide = false) {
   const out = [];
-  for (const p of allPlans()) {
-    out.push({ icon: '▣', label: planTitle(p), detail: `plan · ${p.project.name}${p.open ? '' : ' · closed'}`, run: () => openPlan(p) });
+  const inFocus = (p) => wide || !S.focus || p.id === S.focus; // (wide: this search over all plans)
+  const v = drawer.current();
+  const here = currentPlan();
+  const cmd = (label, detail, run, key = null, rank = 2, icon = '›', words = '') => out.push({ kind: 'command', icon, label, detail, key, run, rank, words: `${words} ${WORDS(label)}` });
+  // commands: the details' task or plan first (their keys work), then the plan you are at, then the rest
+  if (v?.kind === 'task') {
+    const p = planByKey(v.pk);
+    if (p?.open) for (const a of actionsFor({ p, task: v.task, tab: v })) cmd(`${a.label}: ${v.task}`, `${p.st.tasks[v.task]?.title ?? ''} · ${planTitle(p)}`, a.run, a.key, 0);
+  }
+  for (const p of openPlans().filter(inFocus)) {
+    const shownHere = v?.kind === 'plan' && v.pk === p.key;
+    for (const a of actionsFor({ p, tab: shownHere ? v : undefined }).filter((x) => shownHere || !['N', 'c'].includes(x.key))) cmd(`${a.label}: ${planTitle(p)}`, p.project.name, a.run, shownHere ? a.key : null, shownHere ? 0 : p === here ? 1 : 2);
+    const c = coordState(p);
+    cmd(`Coordinator of ${planTitle(p)}`, c.tip, () => openCoordinator(p), here?.key === p.key ? 'C' : null, here?.key === p.key ? 1 : 2, h('span', { class: `dot ${c.cls}` }), 'open go to jump switch show terminal chat talk');
+  }
+  if (S.focus) cmd('Show all plans', 'end the focus', () => setFocus(null), 'F', 1, '◎');
+  for (const p of openPlans()) if (S.focus !== p.id) cmd(`Focus on ${planTitle(p)}`, `only this plan · ${p.project.name}`, () => setFocus(p), here?.key === p.key && !S.focus ? 'F' : null, here?.key === p.key ? 1 : 2, '◎');
+  if (v) cmd(document.body.classList.contains('dwide') ? 'Details back to their width' : 'Details over all the panels', 'more room to read', () => drawer.toggleWide(), 'f', 1);
+  PANELS.forEach((x, i) => cmd(`Show / hide ${x.label}`, 'panel', () => togglePanel(x.id), x.id === 'terms' ? 'ctrl+`' : `alt+shift+${i + 1}`));
+  cmd('New shell', 'in your home folder', () => newShell(), 'ctrl+shift+`');
+  const dirs = new Set(); // one per project (its plans share its folder)
+  for (const p of openPlans().filter(inFocus)) if (!dirs.has(p.project.dir)) dirs.add(p.project.dir), cmd(`New shell in ${p.project.name}`, shortPath(p.project.dir), () => newShell(p));
+  cmd('Turn on notifications', 'when something needs you', () => $('#bell').click());
+  cmd('Keys and help', 'every shortcut', () => help(), '?');
+  // content
+  for (const p of allPlans().filter(inFocus)) {
+    out.push({ kind: 'plan', icon: '▣', label: planTitle(p), detail: `plan · ${p.project.name}${p.open ? '' : ' · closed'}`, run: () => openPlan(p), closed: !p.open });
+    if (!p.open) {
+      // a closed plan: its tasks and documents from the search's index (/api/search)
+      const x = S.search?.plans.get(p.key);
+      if (!x) continue;
+      for (const t of x.tasks) out.push({ kind: 'task', icon: STATUS_ICON[t.status] ?? '·', label: `${t.id} ${t.title}`, detail: `${planTitle(p)} · closed`, run: () => openTask(p, t.id), closed: true });
+      for (const d of x.docs) out.push({ kind: 'doc', icon: '📄', label: d, detail: `document · ${planTitle(p)} · closed`, run: () => openFile(p, d), closed: true });
+      continue;
+    }
     if (!p.st) continue;
     for (const id of p.st.order) {
       const t = p.st.tasks[id];
-      out.push({ icon: STATUS_ICON[t.status] ?? '·', label: `${id} ${t.title}`, detail: planTitle(p), run: () => openTask(p, id) });
+      out.push({ kind: 'task', icon: STATUS_ICON[t.status] ?? '·', label: `${id} ${t.title}`, detail: planTitle(p), run: () => openTask(p, id) });
     }
-    for (const d of p.st.docs || []) out.push({ icon: '📄', label: d, detail: `document · ${planTitle(p)}`, run: () => openFile(p, d) });
-    for (const a of (p.agents || []).filter((x) => !x.exited)) out.push({ icon: '⌨', label: a.name, detail: `terminal · ${a.task ?? a.role ?? ''} · ${planTitle(p)}`, run: () => showTerminal(a.handle, true) });
-    if (p.open) for (const a of actionsFor({ p }).filter((x) => !['N', 'c'].includes(x.key))) out.push({ icon: '›', label: `${a.label}: ${planTitle(p)}`, detail: 'command', run: a.run });
+    for (const d of p.st.docs || []) out.push({ kind: 'doc', icon: '📄', label: d, detail: `document · ${planTitle(p)}`, run: () => openFile(p, d) });
+    for (const a of (p.agents || []).filter((x) => !x.exited)) out.push({ kind: 'terminal', icon: '⌨', label: a.name, detail: `terminal · ${a.task ?? a.role ?? ''} · ${planTitle(p)}`, run: () => showTerminal(a.handle, true) });
   }
-  for (const x of PANELS) out.push({ icon: '›', label: `Show / hide ${x.label}`, detail: 'command', run: () => togglePanel(x.id) });
-  if (S.focus) out.push({ icon: '◎', label: 'Show all plans', detail: 'end the focus · F', run: () => setFocus(null) });
-  for (const p of openPlans()) if (S.focus !== p.id) out.push({ icon: '◎', label: `Focus on ${planTitle(p)}`, detail: `only this plan · ${p.project.name}`, run: () => setFocus(p) });
-  for (const p of openPlans()) {
-    const c = coordState(p);
-    out.push({ icon: h('span', { class: `dot ${c.cls}` }), label: `Coordinator of ${planTitle(p)}`, detail: c.tip, run: () => openCoordinator(p) });
+  for (const sh of shells()) out.push({ kind: 'terminal', icon: '▭', label: `${sh.name} · ${shortPath(sh.cwd)}`, detail: sh.exited ? 'shell, exited' : 'shell', run: () => showTerminal(sh.id, !sh.exited) });
+  // the keys (the help's table): Enter runs what the key does here, if anything; else the help
+  const byKey = new Map(out.filter((x) => x.kind === 'command' && x.key).map((x) => [x.key, x]));
+  for (const [section, rows] of HELP) {
+    if (section === 'Mouse') continue;
+    for (const [k, what, words] of rows) {
+      const cmd = keyParts(k).map((x) => byKey.get(x)).find(Boolean);
+      out.push({ kind: 'key', icon: '⌨', label: what, detail: section, key: k, words, run: cmd ? cmd.run : () => help() });
+    }
   }
-  out.push({ icon: '›', label: 'New shell', detail: 'in your home folder · ctrl+shift+`', run: () => newShell() });
-  for (const p of openPlans()) out.push({ icon: '›', label: `New shell in ${p.project.name}`, detail: `${shortPath(p.project.dir)} · ${planTitle(p)}`, run: () => newShell(p) });
-  for (const sh of shells()) out.push({ icon: '▭', label: `${sh.name} · ${shortPath(sh.cwd)}`, detail: sh.exited ? 'shell, exited' : 'shell', run: () => showTerminal(sh.id, !sh.exited) });
-  out.push({ icon: '›', label: 'Turn on notifications', detail: 'command', run: () => $('#bell').click() });
   return out;
 }
+/** More words a command is found by, from what it does (people search for what they want to do). */
+const WORDS = (label) =>
+  [
+    [/^Start coordinator|^Replace coordinator/, 'run launch begin restart new session'],
+    [/^Approve|^Mark done/, 'accept ok lgtm confirm finish complete'],
+    [/^Request changes|^Comment/, 'reject decline send back rework fix'],
+    [/^Answer|^Message|^Note/, 'reply respond write tell send chat'],
+    [/terminal|Terminal/, 'open go to jump switch show chat talk console'],
+    [/^Focus on|^Show all plans/, 'filter only one plan hide others isolate concentrate'],
+    [/^Details /, 'wide wider expand enlarge maximize fullscreen full width bigger more room'],
+    [/^Show \/ hide/, 'toggle open close panel'],
+    [/^New shell/, 'new create start terminal console shell bash zsh'],
+    [/^Close plan/, 'finish complete end done archive'],
+    [/^Keys and help/, 'shortcuts keyboard hotkeys'],
+    [/^Turn on notifications/, 'alerts bell notify sound'],
+  ]
+    .filter(([re]) => re.test(label))
+    .map(([, w]) => w)
+    .join(' ');
+/** The search's modes: a prefix picks one (as in VS Code); Tab cycles them. */
+const MODES = [
+  { prefix: '', label: 'All', kinds: null, hint: 'Search plans, tasks, documents, terminals, commands…' },
+  { prefix: '>', label: 'Commands', kinds: ['command'], hint: 'A command…' },
+  { prefix: '#', label: 'Plans & tasks', kinds: ['plan', 'task'], hint: 'A plan or a task…' },
+  { prefix: '/', label: 'Documents', kinds: ['doc'], hint: 'A document of a plan…' },
+  { prefix: ':', label: 'Terminals', kinds: ['terminal'], hint: 'A terminal or a shell…' },
+  { prefix: '?', label: 'Keys', kinds: ['key'], hint: 'A key (F, alt+shift+1 …) or what it does…' },
+];
+/** The keys of a help row: 'r · n' -> ['r', 'n'], '⌘K / ctrl+K' -> ['⌘K', 'ctrl+K']. */
+const keyParts = (k) => String(k).split(/ · | \/ /).map((x) => x.trim()).filter(Boolean);
+const modeOf = (text) => MODES.find((m) => m.prefix && text.startsWith(m.prefix)) ?? MODES[0];
+/**
+ * A match of a query: every word of it found (in any order: "coordinator open" finds what
+ * "open coordinator" finds), each fuzzily (fuzzy, below); -1 when a word is not found.
+ */
+function score(text, query) {
+  const words = query.trim().split(/\s+/).filter(Boolean);
+  if (words.length < 2) return fuzzy(text, query);
+  let s = 0;
+  for (const w of words) {
+    const x = fuzzy(text, w);
+    if (x < 0) return -1;
+    s += x;
+  }
+  return s + fuzzy(text, query) * 0.5; // in the order typed: better
+}
 /** A fuzzy match: the query's characters in order; better when together and at word starts. */
-function score(label, query) {
+function fuzzy(label, query) {
   const l = label.toLowerCase();
   let s = 0,
     i = 0,
@@ -1327,26 +1408,91 @@ function score(label, query) {
   }
   return s - l.length / 100;
 }
-function palette() {
+/**
+ * The closed plans' tasks and documents, for the search (fetched once, again when the
+ * closed plans change). S.search: {sig, plans: Map key -> {tasks, docs}}.
+ */
+async function searchIndex() {
+  const sig = allPlans().filter((p) => !p.open).map((p) => p.key).join('\n');
+  if (S.search?.sig === sig) return false;
+  const r = await api('search').catch(() => null);
+  if (!r) return false;
+  S.search = { sig, plans: new Map(r.plans.map((x) => [x.key, x])) };
+  return true;
+}
+/**
+ * Why a search shows nothing: nothing of that kind at all, or nothing that matches. In focus
+ * (`focusName`) only that plan is searched (closed plans not at all): said so, with the way out.
+ */
+function emptyText(mode, qy, any, focusName) {
+  const other = focusName ? ' To search the other plans: “search all plans” above.' : '';
+  const noun = { '/': 'document', '#': 'plan or task', ':': 'terminal or shell', '>': 'command' }[mode.prefix] ?? 'result';
+  if (qy && any) return `No ${noun} matches “${qy}”${focusName ? ` in ${focusName}` : ''}.${other}`;
+  if (mode.prefix === '/') {
+    const how = ' A plan lists its documents with --doc (atf plan update --doc FILE).';
+    if (focusName) return `${focusName} has no documents.${how}${other}`;
+    return qy ? `No plan has documents, open or closed.${how}` : `The open plans have no documents. Type to search the closed plans too.${how}`;
+  }
+  if (mode.prefix === ':') return focusName ? `No terminal or shell of ${focusName} is running.${other}` : 'No terminal or shell is running.';
+  if (mode.prefix === '#') return focusName ? `${focusName} has no tasks.${other}` : 'No open plans. Type to search the closed plans too.';
+  return `Nothing matches${focusName ? ` in ${focusName}` : ''}.${other}`;
+}
+/** ⌘K: everything; `start` a mode's prefix ('>' commands …). */
+function palette(start = '') {
   const el = $('#palette');
-  const items = paletteItems();
+  let wide = false; // in focus: this search over all plans
+  let items = paletteItems();
   let sel = 0;
   let shown = [];
-  const input = h('input', { placeholder: 'Search plans, tasks, documents, agents, commands…', spellcheck: 'false' });
+  const input = h('input', { spellcheck: 'false', value: start });
+  const tabs = h('div', { class: 'modes', role: 'tablist' });
   const list = h('div', { class: 'list' });
+  const scope = h('div', { class: 'scope' });
+  const foot = h('div', { class: 'foot' }, MODES.filter((m) => m.prefix).map((m) => h('span', {}, h('kbd', {}, m.prefix), ` ${m.label.toLowerCase()}`)), h('span', {}, h('kbd', {}, 'Tab'), ' next mode'));
   const close = () => ((el.hidden = true), el.replaceChildren());
+  const setMode = (m) => {
+    const rest = input.value.slice(modeOf(input.value).prefix.length).trimStart();
+    input.value = m.prefix + rest;
+    sel = 0;
+    draw();
+    input.focus();
+  };
   const draw = () => {
-    const qy = input.value.trim();
+    const mode = modeOf(input.value);
+    const qy = input.value.slice(mode.prefix.length).trim();
+    input.placeholder = mode.hint;
+    tabs.replaceChildren(...MODES.map((m) => h('button', { role: 'tab', 'aria-selected': String(m === mode), onclick: () => setMode(m) }, m.label, m.prefix ? h('kbd', {}, m.prefix) : '')));
+    // in focus: say so (results are only the focused plan's), and offer all plans for this search
+    const fp = S.focus ? openPlans().find((p) => p.id === S.focus) : null;
+    const fname = fp ? planTitle(fp) : S.focus;
+    scope.hidden = !S.focus;
+    if (S.focus)
+      scope.replaceChildren(
+        h('span', { class: 'mk', style: fp ? `--pc:${colourOf(fp)}` : '' }),
+        h('span', {}, wide ? ['Searching ', h('b', {}, 'all plans'), ' (your focus stays on ', fname, ')'] : ['Only ', h('b', {}, fname), ' is searched: your focus']),
+        h('a', { onclick: () => ((wide = !wide), (items = paletteItems(wide)), (sel = 0), draw(), input.focus()) }, wide ? `only ${fname}` : 'search all plans'),
+      );
+    // closed plans' items only when something is typed (the start list: the open plans)
+    const pool = items.filter((it) => (mode.kinds ? mode.kinds.includes(it.kind) : it.kind !== 'key') && (qy || !it.closed));
+    // a key typed as it is written (case matters: F is not f) comes first; keys are searched too
+    const keyHit = (it) => !!it.key && keyParts(it.key).includes(qy);
     shown = qy
-      ? items
-          .map((it) => ({ it, s: score(`${it.label} ${it.detail}`, qy) }))
-          .filter((x) => x.s >= 0)
+      ? pool
+          .map((it) => ({ it, s: (keyHit(it) ? 100 : 0) + score(`${it.label} ${it.detail}${it.key ? ` ${it.key}` : ''}${it.words ? ` ${it.words}` : ''}`, qy) - (it.rank ?? 1) * 0.5 - (it.closed ? 1.5 : 0) }))
+          .filter((x) => x.s > -1)
           .sort((a, b) => b.s - a.s)
-          .slice(0, 60)
+          .slice(0, 80)
           .map((x) => x.it)
-      : items.slice(0, 60);
+      : // nothing typed: commands by what is at hand; the rest in their order
+        [...pool].sort((a, b) => (mode.kinds?.includes('command') ? (a.rank ?? 1) - (b.rank ?? 1) : 0)).slice(0, 80);
     sel = Math.min(sel, Math.max(0, shown.length - 1));
-    list.replaceChildren(...(shown.length ? shown.map((it, i) => h('div', { class: `opt${i === sel ? ' on' : ''}`, onmousemove: () => sel !== i && ((sel = i), draw()), onclick: () => (close(), it.run()) }, h('span', {}, it.icon), h('span', { class: 'l' }, it.label), h('span', { class: 'd' }, it.detail))) : [h('div', { class: 'empty' }, 'Nothing matches.')]));
+    list.replaceChildren(
+      ...(shown.length
+        ? shown.map((it, i) =>
+            h('div', { class: `opt${i === sel ? ' on' : ''}`, onmousemove: () => sel !== i && ((sel = i), draw()), onclick: () => (close(), it.run()) }, h('span', {}, it.icon), h('span', { class: 'l' }, it.label), h('span', { class: 'd' }, it.detail), it.key ? h('kbd', { class: 'k', title: 'its key, where you are now' }, it.key) : h('span')),
+          )
+        : [h('div', { class: 'empty' }, emptyText(mode, qy, pool.length, S.focus && !wide ? fname : null))]),
+    );
     list.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
   };
   input.oninput = () => ((sel = 0), draw());
@@ -1355,12 +1501,20 @@ function palette() {
     else if (e.key === 'ArrowUp') (e.preventDefault(), (sel = Math.max(0, sel - 1)), draw());
     else if (e.key === 'Enter') (e.preventDefault(), shown[sel] && (close(), shown[sel].run()));
     else if (e.key === 'Escape') (e.preventDefault(), e.stopPropagation(), close());
+    else if (e.key === 'Tab') {
+      e.preventDefault();
+      const i = MODES.indexOf(modeOf(input.value));
+      setMode(MODES[(i + (e.shiftKey ? MODES.length - 1 : 1)) % MODES.length]);
+    }
   };
   el.onclick = (e) => e.target === el && close();
-  el.replaceChildren(h('div', { class: 'box' }, input, list));
+  el.replaceChildren(h('div', { class: 'box' }, input, tabs, scope, list, foot));
   el.hidden = false;
   draw();
+  // the closed plans join once their index is here
+  searchIndex().then((got) => got && !el.hidden && ((items = paletteItems(wide)), draw()));
   input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
 }
 
 // ---------------------------------------------------------------- notifications
@@ -1465,7 +1619,7 @@ bell();
     });
   }
 })();
-$('#palette-open').onclick = palette;
+$('#palette-open').onclick = () => palette();
 for (const b of document.querySelectorAll('.panel > header .hide')) b.onclick = (e) => (e.stopPropagation(), togglePanel(b.dataset.hide, false));
 renderRail();
 $('#term-hide').onclick = () => toggleTerminals(false);
@@ -1473,42 +1627,48 @@ $('#term-max').onclick = () => (document.body.classList.toggle('terms-max'), req
 addEventListener('resize', () => terms.refit());
 
 // ---------------------------------------------------------------- keys
+/**
+ * The keys: [key, what it does (a verb first: people search for what they want to do),
+ * more words the search finds it by (not shown)].
+ */
 const HELP = [
   ['Everywhere', [
-    ['⌘K / ctrl+K', 'search: plans, tasks, documents, agents, commands'],
-    ['alt+1 … 9', 'the coordinators’ terminals, in the order of the plans'],
-    ['C', 'the coordinator of the plan you are at (the details’, else the terminal’s)'],
-    ['ctrl+`', 'hide / show the terminal'],
-    ['ctrl+shift+`', 'a new shell (in the shown plan’s project, else your home folder)'],
-    ['alt+shift+1 … 4', 'show / hide Plans, Needs you, Your tasks, the terminal (or the rail on the left)'],
-    ['ctrl+]', 'leave a terminal (the page has the keys again)'],
-    ['esc', 'close the details · cancel what you write'],
-    ['f', 'the details over all the panels (the terminal stays), or back (⤢ in their header)'],
-    ['F', 'focus on the plan you are at (only it shows) · all plans again'],
-    ['?', 'this help'],
+    ['⌘K / ctrl+K', 'Search everything; > commands, # plans and tasks, / documents, : terminals, ? keys (Tab: the next)', 'find look up palette go to jump open'],
+    ['>', 'Search the commands (each with its key, where it works)', 'find run do action palette'],
+    ['? (in the search)', 'Search the keys: a key, or what it does', 'find shortcut keyboard hotkey binding'],
+    ['alt+1 … 9', 'Open a coordinator’s terminal, in the order of the plans', 'go to jump switch show coordinator chat talk'],
+    ['C', 'Open the coordinator of the plan you are at (the details’, else the terminal’s)', 'go to jump switch show coordinator terminal chat talk'],
+    ['ctrl+`', 'Hide / show the terminal', 'toggle open close terminal panel console'],
+    ['ctrl+shift+`', 'Open a new shell (in the shown plan’s project, else your home folder)', 'new create start terminal console shell bash zsh'],
+    ['alt+shift+1 … 4', 'Hide / show Plans, Needs you, Your tasks, the terminal (or the rail on the left)', 'toggle open close panel sidebar'],
+    ['ctrl+]', 'Leave a terminal (the page has the keys again)', 'exit unfocus escape back detach'],
+    ['esc', 'Close the details · cancel what you write', 'escape dismiss cancel exit'],
+    ['f', 'Widen the details over all the panels (the terminal stays), or back (⤢ in their header)', 'wide wider expand enlarge maximize fullscreen full width bigger more room'],
+    ['F', 'Focus on the plan you are at (only it shows) · show all plans again', 'filter only one plan hide others isolate concentrate'],
+    ['?', 'Show this help', 'keys shortcuts keyboard hotkeys'],
   ]],
   ['The details of a task', [
-    ['a', 'approve a review · mark your task done'],
-    ['x', 'request changes'],
-    ['r · n', 'answer a question · a message for the coordinator'],
-    ['L · d', 'its live view · its changes'],
-    ['g', 'its agent’s terminal'],
+    ['a', 'Approve a review · mark your task done', 'accept ok lgtm confirm finish complete'],
+    ['x', 'Request changes', 'reject decline send back rework fix comment'],
+    ['r · n', 'Answer a question · send a message to the coordinator', 'reply respond write tell note chat'],
+    ['L · d', 'Open its live view · its changes', 'go to show runs output logs build test diff changes files'],
+    ['g', 'Open its agent’s terminal', 'go to jump switch show agent terminal chat talk'],
   ]],
   ['The details of a plan', [
-    ['s · S', 'start · replace the coordinator'],
-    ['N', 'a note for the coordinator'],
-    ['c', 'close the plan'],
-    ['g', 'the coordinator’s terminal'],
+    ['s · S', 'Start · replace the coordinator', 'run launch begin restart new session'],
+    ['N', 'Write a note for the coordinator', 'message tell send comment'],
+    ['c', 'Close the plan', 'finish complete end done archive'],
+    ['g', 'Open the coordinator’s terminal', 'go to jump switch show coordinator chat talk'],
   ]],
   ['A live view', [
-    ['[ ]', 'the previous · next run'],
-    ['o', 'the raw output / the view'],
+    ['[ ]', 'Go to the previous · next run', 'back forward prior earlier later step'],
+    ['o', 'Switch between the raw output and the view', 'toggle show log text'],
   ]],
   ['Mouse', [
-    ['click', 'a task, a run, a plan: its details, over In flight'],
-    ['‹ / browser back', 'what the details showed before'],
-    ['a terminal in the list', 'show it (the list beside the terminal, per plan)'],
-    ['drag', 'the lines between the panels; double-click the one above the terminals: taller'],
+    ['click', 'A task, a run, a plan: its details, over In flight'],
+    ['‹ / browser back', 'What the details showed before'],
+    ['a terminal in the list', 'Show it (the list beside the terminal, per plan)'],
+    ['drag', 'The lines between the panels; double-click the one above the terminals: taller'],
   ]],
 ];
 function help() {
@@ -1539,6 +1699,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT' || e.target.closest?.('.xterm') || e.metaKey || e.ctrlKey || e.altKey || !$('#palette').hidden) return;
   if (e.key === '?') return help();
+  if (e.key === '>') return e.preventDefault(), palette('>');
   if (e.key === 'F') {
     if (S.focus) return setFocus(null);
     const p = currentPlan();

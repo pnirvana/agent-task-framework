@@ -17,6 +17,8 @@
 //   POST /api/action        {root, plan, action, task?, message?, status?}  as the human
 //   POST /api/coordinator   {root, plan, fresh?, kind?, model?, thinking?, save?}  start / resume /
 //                           replace it; save: the harness, model and level are kept on the plan
+//   GET  /api/search        the closed plans, for the search: their tasks (id, title, status)
+//                           and documents (the open ones come with the overview)
 //   GET  /api/harness       ?root&plan   what can run its coordinator: the harnesses, their
 //                           thinking levels, the config's settings and model menus, the plan's
 //   GET  /api/stream        server-sent events: {plans: [key], sessions: bool} on changes
@@ -577,6 +579,18 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         const root = known(url.searchParams.get('root'), url.searchParams.get('plan'));
         const t = fullTask(root, url.searchParams.get('plan'), url.searchParams.get('task'));
         return t ? json(res, 200, t) : json(res, 404, { error: 'no such task' });
+      }
+      case 'GET /api/search': {
+        // closed plans in brief, cached with their log (they rarely change)
+        const out = [];
+        for (const root of roots())
+          for (const id of listPlanIds(root)) {
+            const e = entry(root, id);
+            if (['active', 'paused'].includes(e.st.status)) continue;
+            e.search ??= { key: `${root}#${id}`, title: e.st.title, status: e.st.status, docs: e.st.docs || [], tasks: e.st.order.map((tid) => ({ id: tid, title: e.st.tasks[tid].title, status: e.st.tasks[tid].status })) };
+            out.push(e.search);
+          }
+        return json(res, 200, { plans: out });
       }
       case 'GET /api/plan':
         return json(res, 200, planView(known(q.root, q.plan), q.plan));

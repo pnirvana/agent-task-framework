@@ -3018,6 +3018,15 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     assert.deepEqual(hv.plan, { kind: 'copilot', coordinator: { model: 'auto' }, agent: { model: 'gpt-5-mini' } }, 'the agents’ settings stay');
     saveCoordinatorHarness(plan.root, plan.id, { kind: 'pi', model: null, thinking: 'high' });
     assert.deepEqual((await get(hq)).plan, { kind: 'pi', coordinator: { thinking: 'high' }, agent: {} }, 'another harness: its ids go');
+
+    // the search: closed plans' tasks and documents (open ones come with the overview)
+    assert.deepEqual((await get('/api/search')).plans, [], 'no closed plans yet');
+    run(['plan', 'update', '--doc', 'README.md']);
+    assert.equal((await post('/api/action', { root: plan.root, plan: plan.id, action: 'close-plan', message: 'done for now' })).status, 200);
+    const found = (await get('/api/search')).plans.find((x) => x.key === plan.key);
+    assert.deepEqual(found.tasks.map((t) => t.id), ['T1', 'T2']);
+    assert.deepEqual(found.docs, ['README.md']);
+    assert.notEqual(found.status, 'active');
   } finally {
     await w.close();
     try {
