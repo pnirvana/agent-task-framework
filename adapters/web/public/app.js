@@ -49,6 +49,20 @@ const S = {
   drafts: new Map(),
   busy: false,
 };
+/**
+ * Focus: one plan only (its id in the URL, ?focus=<plan>: a browser tab per plan). Needs you,
+ * Your tasks, In flight, Plans and the terminals show that plan; the top bar still counts
+ * what needs you in the others, so nothing waits unseen.
+ */
+S.focus = new URLSearchParams(location.search).get('focus') || null;
+const inFocus = (p) => !S.focus || p.id === S.focus;
+function setFocus(p) {
+  S.focus = p ? p.id : null;
+  const u = new URL(location.href);
+  p ? u.searchParams.set('focus', p.id) : u.searchParams.delete('focus');
+  history.replaceState(history.state, '', u);
+  render();
+}
 const projects = () => S.ov?.projects ?? [];
 const allPlans = () => projects().flatMap((pr) => pr.plans.map((p) => ({ ...p, project: pr })));
 const openPlans = () => allPlans().filter((p) => p.open);
@@ -82,7 +96,7 @@ function colourOf(p) {
 /** The open plans in the cockpit's order: those that need you, then those at work, then the quiet ones. */
 function planOrder() {
   const rank = (p) => (p.attention.mine.length ? 0 : currentWork(p.st).length ? 1 : 2);
-  return openPlans().sort((a, b) => rank(a) - rank(b) || planTitle(a).localeCompare(planTitle(b)));
+  return openPlans().filter(inFocus).sort((a, b) => rank(a) - rank(b) || planTitle(a).localeCompare(planTitle(b)));
 }
 
 /** A subtask's parents, outermost first: its id alone says little, its parents' titles do. */
@@ -466,7 +480,7 @@ function termGroups() {
     for (const sh of shells().filter((x) => x.pk === p.key)) items.push(shellItem(sh));
     return { p, items };
   });
-  const keys = new Set(groups.map((g) => g.p.key));
+  const keys = new Set(openPlans().map((p) => p.key)); // (a plan out of focus keeps its shells)
   const own = shells().filter((x) => !x.pk || !keys.has(x.pk));
   groups.push({ p: null, items: own.map(shellItem) });
   return groups;
@@ -591,16 +605,35 @@ function render() {
   renderTerminals();
   renderRail();
   drawer.refresh();
-  const plans = openPlans();
-  const n = plans.reduce((a, p) => a + p.attention.mine.length + orphansOf(p).length, 0);
-  document.title = n ? `(${n}) ATF` : 'ATF';
-  const running = plans.reduce((a, p) => a + currentWork(p.st).length, 0);
-  $('#summary').replaceChildren(
-    h('span', { class: n ? 'hot' : '' }, h('b', {}, n || 'nothing'), n ? ` need${n === 1 ? 's' : ''} you` : ' needs you'),
-    h('span', {}, h('b', {}, running), ' in progress'),
-    h('span', {}, h('b', {}, plans.length), ` open plan${plans.length === 1 ? '' : 's'}`),
-  );
+  renderSummary();
   notifyCheck();
+}
+/**
+ * The top bar: what needs you (in front, in colour), what is in progress, the plans; in focus
+ * the focused plan, and what needs you in the others (a click: which, and go there).
+ */
+function renderSummary() {
+  const all = openPlans();
+  const needsOf = (p) => p.attention.mine.length + orphansOf(p).length;
+  const n = all.reduce((a, p) => a + needsOf(p), 0);
+  document.title = n ? `(${n}) ATF` : 'ATF';
+  const fp = S.focus ? all.find((p) => p.id === S.focus) ?? null : null;
+  const vis = all.filter(inFocus);
+  const here = vis.reduce((a, p) => a + needsOf(p), 0);
+  const others = all.filter((p) => !inFocus(p) && needsOf(p));
+  const running = vis.reduce((a, p) => a + currentWork(p.st).length, 0);
+  const showNeeds = () => (shown('needs') || togglePanel('needs', true), $('#needs .body').scrollTo({ top: 0 }));
+  $('#summary').replaceChildren(
+    S.focus
+      ? h('span', { class: 'focus', style: fp ? `--pc:${colourOf(fp)}` : '', title: 'only this plan shows (F, or × : all plans)' }, h('span', { class: 'mk' }), h('span', { class: 'fl' }, 'Focus'), h('b', {}, fp ? planTitle(fp) : `${S.focus} (not open)`), h('button', { class: 'icon', title: 'show all plans (F)', onclick: () => setFocus(null) }, '×'))
+      : '',
+    h('button', { class: `pill needs${here ? ' hot' : ''}`, title: here ? 'what needs you: Needs you' : 'nothing waits for you', onclick: showNeeds }, h('b', {}, here || '✓'), here ? ` need${here === 1 ? 's' : ''} you${S.focus ? ' here' : ''}` : S.focus ? ' nothing needs you here' : ' nothing needs you'),
+    others.length
+      ? h('button', { class: 'pill other', title: 'what needs you in the plans out of focus: go there', onclick: (e) => menu(e, [...others.map((p) => ({ label: `${planTitle(p)}: ${needsOf(p)} need${needsOf(p) === 1 ? 's' : ''} you`, run: () => setFocus(p) })), null, { label: 'Show all plans', key: 'F', run: () => setFocus(null) }]) }, h('b', {}, others.reduce((a, p) => a + needsOf(p), 0)), ' in other plans')
+      : '',
+    h('span', { class: 'stat' }, h('span', { class: `dot ${running ? 'working' : 'off'}` }), h('b', {}, running), ' in progress'),
+    S.focus ? '' : h('span', { class: 'stat dim' }, h('b', {}, all.length), ` open plan${all.length === 1 ? '' : 's'}`),
+  );
 }
 /** The cockpit's rows show what the inspector shows. */
 function markOpen() {
@@ -621,9 +654,12 @@ function planHead(p, extra = []) {
     h('span', { class: 'mk' }),
     h('span', { class: 'pname' }, planTitle(p)),
     h('span', { class: 'proj', title: `project ${p.project.name}: ${shortPath(p.project.dir)}` }, p.project.name),
-    h('span', { class: 'right' }, coordChip(p), extra),
+    h('span', { class: 'right' }, coordChip(p), extra, focusButton(p)),
   );
 }
+/** ◎ on a plan's header: only this plan (again: all of them). */
+const focusButton = (p) =>
+  h('button', { class: `icon focusb${S.focus === p.id ? ' on' : ''}`, title: S.focus === p.id ? 'show all plans again (F)' : 'focus on this plan: the others out of sight (F)', onclick: (e) => (e.stopPropagation(), setFocus(S.focus === p.id ? null : p)) }, '◎');
 /**
  * The plan's coordinator, one click away wherever the plan shows: its dot and name; a
  * click opens its terminal (none running: the terminal's place for it, with "Start").
@@ -856,7 +892,7 @@ function renderNeeds() {
     kids.push(h('section', { class: 'pgrp', style: `--pc:${colourOf(p)}` }, planHead(p, [h('span', { class: 'n c-red' }, String(items.length))]), h('div', { class: 'grp-body' }, items.map((it) => needItem(it, p)))));
   }
   $('#needs-n').textContent = n || '';
-  if (!n) kids.push(h('div', { class: 'empty' }, plans.length ? 'Nothing needs you: every plan is moving on its own.' : 'No open plans.'));
+  if (!n) kids.push(h('div', { class: 'empty' }, S.focus ? (plans.length ? `Nothing needs you in ${planTitle(plans[0])}.` : 'The plan in focus is not open.') : plans.length ? 'Nothing needs you: every plan is moving on its own.' : 'No open plans.'));
   redraw($('#needs .body'), kids);
   renderTodos();
   markOpen();
@@ -866,7 +902,7 @@ function renderTodos() {
   const plans = planOrder().filter((p) => p.attention.todos.length);
   const n = plans.reduce((a, p) => a + p.attention.todos.length, 0);
   $('#todos-n').textContent = n || '';
-  redraw($('#todos .body'), n ? plans.map((p) => h('section', { class: 'pgrp', style: `--pc:${colourOf(p)}` }, planHead(p, [h('span', { class: 'n' }, String(p.attention.todos.length))]), h('div', { class: 'grp-body' }, p.attention.todos.map((it) => needItem(it, p))))) : [h('div', { class: 'empty' }, 'No tasks of yours in the open plans.')]);
+  redraw($('#todos .body'), n ? plans.map((p) => h('section', { class: 'pgrp', style: `--pc:${colourOf(p)}` }, planHead(p, [h('span', { class: 'n' }, String(p.attention.todos.length))]), h('div', { class: 'grp-body' }, p.attention.todos.map((it) => needItem(it, p))))) : [h('div', { class: 'empty' }, S.focus ? 'No tasks of yours in this plan.' : 'No tasks of yours in the open plans.')]);
 }
 
 // ---------------------------------------------------------------- Plans: every plan with its tasks
@@ -939,7 +975,7 @@ function treeRow(p, t, more = null) {
 function renderPlans() {
   if (document.body.classList.contains('hide-plans')) return;
   const kids = [];
-  const open = openPlans().sort((a, b) => a.project.name.localeCompare(b.project.name) || planTitle(a).localeCompare(planTitle(b)));
+  const open = openPlans().filter(inFocus).sort((a, b) => a.project.name.localeCompare(b.project.name) || planTitle(a).localeCompare(planTitle(b)));
   for (const p of open) {
     const st = p.st;
     const folded = S.plansFolded.has(p.key);
@@ -956,7 +992,7 @@ function renderPlans() {
     kids.push(h('section', { class: 'pgrp', style: `--pc:${colourOf(p)}` }, head, folded ? '' : h('div', { class: 'tree' }, st.order.length ? st.order.map((id) => treeRow(p, st.tasks[id])) : h('div', { class: 'empty' }, 'no tasks yet'))));
   }
   if (!open.length) kids.push(h('div', { class: 'empty' }, 'No open plans.'));
-  const closed = allPlans().filter((p) => !p.open);
+  const closed = S.focus ? [] : allPlans().filter((p) => !p.open);
   if (closed.length) {
     kids.push(h('div', { class: 'sub-h', onclick: () => ((S.closedOpen = !S.closedOpen), renderPlans()) }, S.closedOpen ? '▾' : '▸', 'Closed plans', h('span', { class: 'n' }, closed.length)));
     if (S.closedOpen) for (const p of closed) kids.push(h('div', { class: 'trow fin', dataset: { open: `plan#${p.key}` }, onclick: () => openPlan(p) }, h('span', {}, '▣'), h('span', { class: 'tt' }, planTitle(p)), h('span', { class: 'side' }, p.project.name)));
@@ -991,7 +1027,7 @@ function togglePanel(id, show = !shown(id)) {
   requestAnimationFrame(() => terms.refit());
 }
 function renderRail() {
-  const plans = S.ov ? openPlans() : [];
+  const plans = S.ov ? openPlans().filter(inFocus) : [];
   const needs = plans.reduce((a, p) => a + p.attention.mine.length + orphansOf(p).length, 0);
   const todos = plans.reduce((a, p) => a + p.attention.todos.length, 0);
   const waiting = plans.some((p) => p.attention.mine.some((it) => it.kind === 'coordinator' || it.kind === 'prompt'));
@@ -1262,6 +1298,8 @@ function paletteItems() {
     if (p.open) for (const a of actionsFor({ p }).filter((x) => !['N', 'c'].includes(x.key))) out.push({ icon: '›', label: `${a.label}: ${planTitle(p)}`, detail: 'command', run: a.run });
   }
   for (const x of PANELS) out.push({ icon: '›', label: `Show / hide ${x.label}`, detail: 'command', run: () => togglePanel(x.id) });
+  if (S.focus) out.push({ icon: '◎', label: 'Show all plans', detail: 'end the focus · F', run: () => setFocus(null) });
+  for (const p of openPlans()) if (S.focus !== p.id) out.push({ icon: '◎', label: `Focus on ${planTitle(p)}`, detail: `only this plan · ${p.project.name}`, run: () => setFocus(p) });
   for (const p of openPlans()) {
     const c = coordState(p);
     out.push({ icon: h('span', { class: `dot ${c.cls}` }), label: `Coordinator of ${planTitle(p)}`, detail: c.tip, run: () => openCoordinator(p) });
@@ -1446,6 +1484,7 @@ const HELP = [
     ['ctrl+]', 'leave a terminal (the page has the keys again)'],
     ['esc', 'close the details · cancel what you write'],
     ['f', 'the details over all the panels (the terminal stays), or back (⤢ in their header)'],
+    ['F', 'focus on the plan you are at (only it shows) · all plans again'],
     ['?', 'this help'],
   ]],
   ['The details of a task', [
@@ -1500,6 +1539,11 @@ document.addEventListener('keydown', (e) => {
   }
   if (tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT' || e.target.closest?.('.xterm') || e.metaKey || e.ctrlKey || e.altKey || !$('#palette').hidden) return;
   if (e.key === '?') return help();
+  if (e.key === 'F') {
+    if (S.focus) return setFocus(null);
+    const p = currentPlan();
+    return p ? setFocus(p) : toast('no open plan', true);
+  }
   if (e.key === 'C') {
     const p = currentPlan();
     return p ? openCoordinator(p) : toast('no open plan', true);

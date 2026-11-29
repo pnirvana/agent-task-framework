@@ -49,11 +49,31 @@ kbd { font: 11px var(--mono); color: var(--subtext0); background: var(--surface0
 .icon { background: none; border: 0; padding: 4px 6px; border-radius: 4px; color: var(--subtext0); line-height: 1; }
 .icon:hover { background: var(--surface0); color: var(--fg); }
 .search { display: flex; align-items: center; gap: 24px; justify-content: space-between; margin-left: 12px; width: min(460px, 40vw); background: var(--mantle); border: 1px solid var(--surface0); border-radius: var(--radius); padding: 4px 10px; color: var(--fg-dim); text-align: left; }
+.search { min-width: 150px; flex: 0 1 auto; gap: 12px; }
+.search > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.search kbd { flex: none; }
 .search:hover { border-color: var(--surface1); color: var(--subtext0); }
-.summary { display: flex; gap: 14px; font-size: 12px; color: var(--fg-dim); white-space: nowrap; }
-.summary b { color: var(--fg); font-weight: 600; }
-.summary .hot b { color: var(--red); }
-.summary .warn b { color: var(--yellow); }
+/* the top bar's summary: what needs you first and in colour (it is what the cockpit is for) */
+.summary { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--fg-dim); white-space: nowrap; }
+.summary b { color: var(--fg); font-weight: 700; }
+.summary .pill { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 11px; border-radius: 13px; border: 1px solid var(--surface1); background: var(--surface0); color: var(--fg); font-size: 13px; }
+.summary .pill:hover { filter: brightness(1.12); }
+.summary .pill.needs.hot { background: var(--red); border-color: var(--red); color: var(--crust); font-weight: 600; box-shadow: 0 0 0 3px color-mix(in srgb, var(--red) 22%, transparent); }
+.summary .pill.needs.hot b { color: var(--crust); font-size: 14px; }
+.summary .pill.needs:not(.hot) b { color: var(--ok, var(--green)); }
+.summary .pill.other { border-color: color-mix(in srgb, var(--red) 55%, var(--surface1)); }
+.summary .pill.other b { color: var(--red); }
+.summary .stat { display: inline-flex; align-items: center; gap: 5px; }
+.summary .stat.dim { opacity: .75; }
+.summary .focus { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 4px 0 8px; border-radius: 6px; background: color-mix(in srgb, var(--pc, var(--surface2)) 26%, var(--surface0)); box-shadow: inset 3px 0 0 var(--pc, var(--surface2)); color: var(--fg); }
+.summary .focus .mk { display: none; }
+.summary .focus .fl { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--subtext0); }
+.summary .focus .icon { padding: 2px 6px; }
+/* ◎ on a plan's header: focus on it (shown on hover, lit while focused) */
+.grp-h .focusb { padding: 0 4px; font-size: 13px; color: var(--overlay1); visibility: hidden; }
+.grp-h:hover .focusb, .grp-h .focusb.on { visibility: visible; }
+.grp-h .focusb.on { color: var(--accent); }
+.grp-h .focusb:hover { color: var(--fg); }
 .conn { color: var(--err); font-size: 10px; }
 .conn.up { color: var(--ok); }
 
