@@ -666,3 +666,42 @@ body.ws-other.dwide #drawer { left: 0; }
 /* search: a button (it opens the search), not a field that pretends to take typing */
 #top .search { width: auto; min-width: 0; flex: none; gap: 6px; padding: 4px 8px; }
 #top .search svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+
+/* ---------- dropdowns: the theme's look, not the browser's ----------
+   The field everywhere; the opened list too where the browser lets a page style it
+   (appearance: base-select, Chrome / Edge 135+); elsewhere the browser's own list. */
+select {
+  appearance: none; -webkit-appearance: none;
+  background-color: var(--base); color: var(--fg);
+  border: 1px solid var(--surface1); border-radius: 6px;
+  padding: 4px 28px 4px 10px; font: inherit; font-size: 13px; line-height: 1.4;
+  cursor: pointer; min-height: 28px;
+  /* the chevron, in the theme's dim text colour */
+  background-image: linear-gradient(45deg, transparent 50%, var(--overlay1) 50%), linear-gradient(135deg, var(--overlay1) 50%, transparent 50%);
+  background-position: calc(100% - 14px) 52%, calc(100% - 9px) 52%;
+  background-size: 5px 5px, 5px 5px; background-repeat: no-repeat;
+  transition: border-color .12s ease, background-color .12s ease;
+}
+select:hover { border-color: var(--surface2); background-color: color-mix(in srgb, var(--surface0) 40%, var(--base)); }
+select:focus, select:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+select:disabled { opacity: .5; cursor: default; }
+select.btn { background-color: var(--surface0); }
+select option, select optgroup { background: var(--mantle); color: var(--fg); }
+
+@supports (appearance: base-select) {
+  select, ::picker(select) { appearance: base-select; }
+  select { background-image: none; padding-right: 10px; display: inline-flex; align-items: center; gap: 8px; }
+  select::picker-icon { color: var(--overlay1); transition: rotate .15s ease; }
+  select:open::picker-icon { rotate: 180deg; }
+  ::picker(select) {
+    background: var(--mantle); color: var(--fg);
+    border: 1px solid var(--surface1); border-radius: 8px; padding: 4px;
+    box-shadow: 0 10px 30px #0007; margin-top: 4px; max-height: min(60vh, 420px);
+  }
+  select option { padding: 5px 10px; border-radius: 5px; background: transparent; display: flex; gap: 8px; align-items: center; }
+  select option:hover, select option:focus { background: var(--surface0); outline: none; }
+  select option:checked { color: var(--accent); font-weight: 600; background: color-mix(in srgb, var(--accent) 12%, transparent); }
+  select option::checkmark { color: var(--accent); }
+  select optgroup { padding: 2px 0; }
+  select optgroup::before, select optgroup > legend { color: var(--subtext0); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; padding: 6px 10px 2px; }
+}
