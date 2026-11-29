@@ -117,6 +117,7 @@ export default function mount(host, atf) {
     tab: null, // the path shown
     files: new Map(), // path -> {text, binary, size, truncated} | 'loading' | {error}
     mode: new Map(), // path -> 'rendered' | 'source' (Markdown)
+    diff: new Map(), // path -> {key, task, title, text}: a task's diff shown in place of the file
     editing: new Set(), // files opened in your editor (read again while shown)
     cursor: new Map(), // path -> the line the cursor is on (1-based; the coordinator will be told it)
     marks: new Map(), // path -> [{key, task, title}] (what changed it)
@@ -673,6 +674,17 @@ export default function mount(host, atf) {
     drawMain();
   }, 2000);
 
+  /** What task `m` changed in the file, shown in the file view (← File, or Esc, back). */
+  function showDiff(path, m) {
+    const dv = { key: m.key, task: m.task, title: m.title, text: null };
+    S.diff.set(path, dv);
+    drawMain();
+    atf.diff(m.key, m.task, path).then(
+      (t) => ((dv.text = t), S.diff.get(path) === dv && S.tab === path && drawMain()),
+      (e) => ((dv.error = e.message), (dv.text = ''), S.diff.get(path) === dv && S.tab === path && drawMain()),
+    );
+  }
+
   function drawMain() {
     const tabs = el(
       'div',
@@ -691,7 +703,8 @@ export default function mount(host, atf) {
       el('span', { class: 'fx-meta fx-pos' }),
       f?.size != null ? el('span', { class: 'fx-meta' }, `${(f.size / 1024).toFixed(f.size < 10240 ? 1 : 0)} KB${f.truncated ? ' · first 2 MB' : ''}`) : '',
       el('span', { class: 'grow' }),
-      marks.map((m) => [el('a', { class: 'tag task', title: `${m.task} of ${m.title}: open the task`, onclick: () => atf.openTask(m.key, m.task) }, m.task), el('a', { class: 'fx-link', title: `what ${m.task} changed in this file`, onclick: () => atf.openDiff(m.key, m.task, path) }, 'diff')]),
+      marks.map((m) => [el('a', { class: 'tag task', title: `${m.task} of ${m.title}: open the task`, onclick: () => atf.openTask(m.key, m.task) }, m.task), S.diff.get(path)?.task === m.task && S.diff.get(path)?.key === m.key ? '' : el('a', { class: 'fx-link', title: `what ${m.task} changed in this file`, onclick: () => showDiff(path, m) }, 'diff')]),
+      S.diff.has(path) ? el('button', { class: 'btn', title: 'back to the file (esc)', onclick: () => (S.diff.delete(path), drawMain()) }, '← File') : '',
       md ? el('button', { class: 'btn', onclick: () => (S.mode.set(path, S.mode.get(path) === 'rendered' ? 'source' : 'rendered'), drawMain()) }, S.mode.get(path) === 'rendered' ? 'Source' : 'Rendered') : '',
       busy(path).length ? el('span', { class: 'tag busy', title: `${busy(path).map((m) => `${m.task} (${m.title})`).join(', ')}: in progress, it changed this file; an agent may be editing it` }, `${busy(path).map((m) => m.task).join(', ')} working`) : '',
       el('button', { class: 'btn', title: 'edit it in your editor ($EDITOR), at the cursor line, in the terminal panel (E)', onclick: () => editFile(path) }, 'Edit'),
@@ -714,6 +727,9 @@ export default function mount(host, atf) {
         },
       });
     else body = atf.render.code(f.text, path);
+    // a task's diff of this file, in place of the file (the diff link by its task)
+    const dv = S.diff.get(path);
+    if (dv) body = dv.text == null ? el('p', { class: 'fx-meta' }, `${dv.task}'s changes: loading…`) : dv.error ? el('p', { class: 'fx-meta err' }, dv.error) : el('div', {}, el('p', { class: 'fx-meta' }, `What ${dv.task} (${dv.title}) changed in this file`), atf.render.diff(dv.text));
     const lineCount = f && typeof f.text === 'string' ? (f.text.endsWith('\n') ? f.text.slice(0, -1) : f.text).split('\n').length : 0;
     const codeEl = body?.classList?.contains('code') ? body : null; // the source view (a cursor there)
     // focusable: a click into it gives it the focus (marked), the keys scroll it
@@ -721,7 +737,8 @@ export default function mount(host, atf) {
     const view = el('div', { class: 'fx-body', tabindex: '0' }, body);
     main.replaceChildren(tabs, head, view);
     if (keepFocus) view.focus({ preventScroll: true });
-    cursorOn(view, codeEl, path, lineCount, head.querySelector('.fx-pos'));
+    if (dv) view.addEventListener('keydown', (e) => e.key === 'Escape' && (e.preventDefault(), e.stopPropagation(), S.diff.delete(path), drawMain()));
+    else cursorOn(view, codeEl, path, lineCount, head.querySelector('.fx-pos'));
   }
 
   // ---- the plans changed: the focus may pick another project; what tasks changed, again (at most every 5 s)

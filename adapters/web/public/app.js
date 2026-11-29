@@ -15,7 +15,7 @@ import { initPages, renderTab, compose, STATUS_ICON, runGlyph, runClass } from '
 import { initSettings, settingsPage, SCOPE_TABS } from './settings.js';
 import { initNewPlan, newPlanPage } from './newplan.js';
 import { createWorkspaces } from './workspaces.js';
-import { renderMarkdown, codeBlock, langOf } from './viewer.js';
+import { renderMarkdown, codeBlock, langOf, diffBlock } from './viewer.js';
 
 // ---------------------------------------------------------------- what the board says
 const NEED = {
@@ -481,6 +481,12 @@ const ws = createWorkspaces({
     render: {
       markdown: (text, opts) => renderMarkdown(text, opts),
       code: (text, path) => codeBlock(text, langOf(path), h),
+      diff: (text) => diffBlock(text, h),
+    },
+    // a diff's text (unified): what a task (or the plan, task null) changed, in one file or all
+    diff: (key, task = null, file = null) => {
+      const p = planByKey(key);
+      return p ? api(`diff?${q({ root: p.root, plan: p.id, task, file })}`).then((r) => r.text) : Promise.resolve('');
     },
     // its own server routes (server.mjs): /api/ws/<name>/<route>
     fetch: (route, body) => api(`ws/${name}/${route}`, body),
