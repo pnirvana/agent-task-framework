@@ -125,6 +125,7 @@ if (!document.getElementById('ws-mine-css'))
 | `atf.currentPlan()` | the plan in view, as `g` takes it: `{key, title, coordinator, tip}` (`coordinator`: its running coordinator's name, or null; `tip`: why not) |
 | `atf.file(root, path)` | a file of a project: `{text, size, truncated}` or `{binary}` (a promise) |
 | `atf.changes(key)` | the files each task of a plan changed (a promise) |
+| `atf.diff(key, task, file)` | a diff's text (unified): what `task` changed (`null`: the whole plan), in one `file` of the project or (`null`) all (a promise) |
 | `atf.on('change', fn)` | `fn()` whenever the plans or agents changed |
 | `atf.settings(root?)` | its own settings' values (a promise); with a project's `root`, that project's for `scope: "project"` ones. Secrets only as `true` / `false` (set or not) |
 | `atf.on('settings', fn)` | `fn()` when one of its settings was changed in the settings dialog |
@@ -143,7 +144,7 @@ if (!document.getElementById('ws-mine-css'))
 | `atf.edit(root, file, line)` | the user's editor (`$VISUAL` / `$EDITOR`) on a file of the project, at a line, in the terminal panel |
 | `atf.switchTo(name)` | another workspace |
 | `atf.toast(text, isError)` | a short message at the bottom |
-| `atf.render.markdown(text, {onLink})`, `atf.render.code(text, path)` | the cockpit's viewer: Markdown rendered (sanitized), code with colours and line numbers. Return elements |
+| `atf.render.markdown(text, {onLink})`, `atf.render.code(text, path)`, `atf.render.diff(text)` | the cockpit's viewer: Markdown rendered (sanitized), code with colours and line numbers, a diff in colour (long lines scroll). Return elements |
 | `atf.fetch(route, body)` | your own server route (below): GET without `body`, POST with. A promise of its JSON |
 
 ### Adding to the frame
@@ -174,9 +175,14 @@ With `"search": true` in the manifest, `client.mjs` exports a second function. T
 
 ```js
 export async function search(atf, q) {
-  return [{ label: 'what it is', detail: 'where, dimmed', icon: '◆', run: () => { /* open it */ } }];
+  return [{ label: 'what it is', detail: 'where, dimmed', icon: '◆', tip: 'all of it', run: () => { /* open it */ } }];
 }
 ```
+
+`label` comes first and tells the item apart (a file's name); `detail` follows it, dimmed
+(where it is: its folder, its project). Both are searched. `tip` (optional) is the tooltip
+of an item the popup cuts off (default: the label and detail); Files gives a file's full
+path.
 
 Return at most a few dozen items, quickly (it is called as the user types). Respect
 `atf.focus()`. To show an item in your workspace, `await atf.switchTo('<name>')` in `run`
