@@ -14,6 +14,7 @@ import { createDrawer } from './drawer.js';
 import { initPages, renderTab, compose, STATUS_ICON, runGlyph, runClass } from './pages.js';
 import { initSettings, settingsPage, SCOPE_TABS } from './settings.js';
 import { initNewPlan, newPlanPage } from './newplan.js';
+import { createWorkspaces } from './workspaces.js';
 
 // ---------------------------------------------------------------- what the board says
 const NEED = {
@@ -429,6 +430,31 @@ function renderView(v, el) {
 const drawer = createDrawer({ host: $('#drawer'), render: renderView, head: headOf, onChange: () => markOpen() });
 const refreshTab = (v) => drawer.refresh((x) => x.key === v.key);
 
+// ---------------------------------------------------------------- workspaces
+// (docs/workspaces-design.md) the cockpit is the first; a workspace plugin gets `atf`:
+const wsCommands = []; // search commands workspaces added: {ws, label, run, key?, words?}
+const ws = createWorkspaces({
+  onSwitch: () => (render(), terms.refit()),
+  api: (name) => ({
+    version: 1,
+    // read: the open plans (folded state), one plan, the focus, the projects
+    plans: () => openPlans().map((p) => ({ key: p.key, id: p.id, title: planTitle(p), root: p.root, project: { name: p.project.name, dir: p.project.dir }, st: p.st, agents: p.agents || [] })),
+    plan: (key) => planByKey(key),
+    focus: () => S.focus,
+    projects: () => projects().map((pr) => ({ name: pr.name, dir: pr.dir, root: pr.root })),
+    on: (ev, fn) => ev === 'change' && ws.on(name, fn),
+    // act: the cockpit's own ways
+    openTask: (key, id) => planByKey(key) && openTask(planByKey(key), id),
+    openPlan: (key) => planByKey(key) && openPlan(planByKey(key)),
+    showTerminal: (handle) => showTerminal(handle, true),
+    act: (key, task, action, message) => api('action', { root: planByKey(key)?.root, plan: planByKey(key)?.id, action, task, message }),
+    // add to the frame: search commands, its tab's badge
+    command: (c) => typeof c?.label === 'string' && typeof c.run === 'function' && wsCommands.push({ ...c, ws: name }),
+    badge: (n) => ws.badge(name, n),
+    toast,
+  }),
+});
+
 // ---------------------------------------------------------------- actions
 const agentOf = (p, actor) => (actor ? (p.agents || []).find((a) => !a.exited && (a.actor === actor || a.name === actor)) : null);
 const coordAgentOf = (p) => (p.agents || []).find((a) => a.role === 'coordinator' && !a.exited);
@@ -541,7 +567,7 @@ function actionsFor({ p, task, tab }) {
     } else if (t.status === 'review') out.push({ key: 'x', label: 'Comment for the coordinator', run: c('changes', `Your view on ${t.id}, for the coordinator`) });
     if (t.owner === human && !['done', 'failed', 'cancelled', 'review'].includes(t.status)) out.push({ key: 'a', label: 'Mark done', primary: true, run: c('finish', `${t.id} done: anything to say? (optional)`, { button: 'Mark done' }) });
     const question = t.status === 'blocked' && !t.blocked_on.length;
-    out.push({ key: question ? 'r' : 'n', label: question ? 'Answer' : 'Message', primary: question, run: c('note', question ? `Your answer on ${t.id}` : `A message on ${t.id}, for the coordinator`, { button: question ? 'Send answer' : 'Send' }) });
+    out.push({ key: question ? 'r' : null, label: question ? 'Answer' : 'Message', primary: question, run: c('note', question ? `Your answer on ${t.id}` : `A message on ${t.id}, for the coordinator`, { button: question ? 'Send answer' : 'Send' }) });
     const agent = agentOf(p, t.owner);
     if (agent) out.push({ key: 'g', label: `Terminal: ${agent.name}`, run: () => showTerminal(agent.handle, true) });
     return dedupe(out);
@@ -734,6 +760,8 @@ function render() {
   drawer.refresh();
   renderSummary();
   notifyCheck();
+  ws.changed();
+  if (ws.needsOpen() && !openPlans().filter(inFocus).some((p) => p.attention.mine.length + orphansOf(p).length)) ws.toggleNeeds(false);
 }
 /**
  * The top bar: what needs you (in front, in colour), what is in progress, the plans; in focus
@@ -749,7 +777,7 @@ function renderSummary() {
   const here = vis.reduce((a, p) => a + needsOf(p), 0);
   const others = all.filter((p) => !inFocus(p) && needsOf(p));
   const running = vis.reduce((a, p) => a + currentWork(p.st).length, 0);
-  const showNeeds = () => (shown('needs') || togglePanel('needs', true), $('#needs .body').scrollTo({ top: 0 }));
+  const showNeeds = () => (ws.current() !== 'cockpit' ? ws.toggleNeeds(true) : (shown('needs') || togglePanel('needs', true), $('#needs .body').scrollTo({ top: 0 })));
   $('#summary').replaceChildren(
     S.focus
       ? h('span', { class: 'focus', style: fp ? `--pc:${colourOf(fp)}` : '', title: 'only this plan shows: click for the focus menu (F): all plans, a new tab, a window', onclick: (e) => fp && focusMenu(fp, e.currentTarget) }, h('span', { class: 'mk' }), h('span', { class: 'fl' }, 'Focus'), h('b', {}, fp ? planTitle(fp) : `${S.focus} (not open)`), h('button', { class: 'icon', title: 'show all plans (F F)', onclick: (e) => (e.stopPropagation(), setFocus(null)) }, '×'))
@@ -1451,6 +1479,8 @@ function paletteItems(wide = false) {
   cmd('Turn on notifications', 'when something needs you', () => $('#bell').click());
   for (const t of THEMES) if (t.id !== themeNow()) cmd(`Theme: ${t.name}`, `${t.group} · ${t.light ? 'light' : 'dark'} · saved in your settings`, () => saveTheme(t.id), null, 3, swatch(t), 'theme colours colors scheme appearance look dark light');
   cmd('New plan', 'in one of your places, a project, any folder', () => openNewPlan(), null, 1, '+', 'create start begin project folder');
+  ws.list().forEach((w, i) => w.name !== ws.current() && cmd(`Workspace: ${w.title}`, w.builtin ? 'built in' : w.source || 'a workspace', () => ws.switchTo(w.name), i < 9 ? `ctrl+alt+${i + 1}` : null, 2, w.icon || '▣', 'workspace switch layout'));
+  for (const c of wsCommands) cmd(c.label, ws.list().find((w) => w.name === c.ws)?.title ?? c.ws, () => (ws.current() !== c.ws ? ws.switchTo(c.ws).then(c.run) : c.run()), null, 2, '›', c.words || '');
   cmd('Keys and help', 'every shortcut', () => help(), '?');
   cmd('Settings', 'yours: ~/.config/atf/config.toml', () => openSettings('user'), ',', 2, '⚙', 'preferences config configuration options');
   cmd('Settings: this browser', 'theme, terminal font, layout', () => openSettings('browser'), null, 2, '⚙', 'preferences font size weight layout reset');
@@ -1786,6 +1816,8 @@ const HELP = [
     ['ctrl+]', 'Leave a terminal (the page has the keys again)', 'exit unfocus escape back detach'],
     ['esc', 'Close the details · cancel what you write', 'escape dismiss cancel exit'],
     ['f', 'Widen the details over all the panels (the terminal stays), or back (⤢ in their header)', 'wide wider expand enlarge maximize fullscreen full width bigger more room'],
+    ['n', 'Show what needs you (outside the cockpit: slides in from the left; n or esc closes it)', 'needs you inbox attention questions reviews'],
+    ['ctrl+alt+1 … 9', 'Switch workspaces (the cockpit is the first)', 'workspace switch files layout'],
     ['F', 'The focus menu for the plan you are at: F focus here (F F) · t a new tab · w a new window; in focus F F shows all plans again', 'filter only one plan hide others isolate concentrate break out separate browser tab window popup monitor second screen'],
     [',', 'Open the settings (this browser, yours, herdr’s, a project’s)', 'settings preferences config configuration options setup'],
     ['?', 'Show this help', 'keys shortcuts keyboard hotkeys'],
@@ -1793,7 +1825,7 @@ const HELP = [
   ['The details of a task', [
     ['a', 'Approve a review · mark your task done', 'accept ok lgtm confirm finish complete'],
     ['x', 'Request changes', 'reject decline send back rework fix comment'],
-    ['r · n', 'Answer a question · send a message to the coordinator', 'reply respond write tell note chat'],
+    ['r', 'Answer a question (a message to the coordinator: its button)', 'reply respond write tell note chat'],
     ['L · d', 'Open its live view · its changes', 'go to show runs output logs build test diff changes files'],
     ['g', 'Open its agent’s terminal', 'go to jump switch show agent terminal chat talk'],
   ]],
@@ -1832,12 +1864,17 @@ document.addEventListener('keydown', (e) => {
   if (e.ctrlKey && e.shiftKey && e.code === 'Backquote') return e.preventDefault(), newShell(drawer.current() ? planByKey(drawer.current().pk) : null);
   if (e.ctrlKey && (e.key === '`' || e.code === 'Backquote')) return e.preventDefault(), toggleTerminals();
   if (e.altKey && e.shiftKey && /^Digit[1-4]$/.test(e.code)) return e.preventDefault(), togglePanel(PANELS[Number(e.code.slice(5)) - 1].id);
-  if (e.altKey && /^Digit[1-9]$/.test(e.code)) {
+  if (e.altKey && !e.ctrlKey && /^Digit[1-9]$/.test(e.code)) {
     const g = termGroups().filter((x) => x.p)[Number(e.code.slice(5)) - 1];
     if (g) (e.preventDefault(), showTerminal(g.items[0].id, true));
     return;
   }
   const tag = e.target.tagName;
+  if (e.ctrlKey && e.altKey && /^Digit[1-9]$/.test(e.code)) {
+    const w = ws.list()[Number(e.code.slice(5)) - 1];
+    if (w) return e.preventDefault(), ws.switchTo(w.name);
+  }
+  if (e.key === 'Escape' && ws.needsOpen() && tag !== 'TEXTAREA' && !e.target.closest?.('.xterm')) return closeMenu(), ws.toggleNeeds(false);
   if (e.key === 'Escape') {
     closeMenu();
     if (tag !== 'TEXTAREA' && !e.target.closest?.('.xterm') && $('#palette').hidden && !$('#help').open && drawer.isOpen()) return drawer.close();
@@ -1846,6 +1883,11 @@ document.addEventListener('keydown', (e) => {
   if (e.key === '?') return help();
   if (e.key === '>') return e.preventDefault(), palette('>');
   if (e.key === 'F') return e.preventDefault(), focusMenu();
+  if (e.key === 'n') {
+    e.preventDefault();
+    if (ws.current() !== 'cockpit') return ws.toggleNeeds();
+    return togglePanel('needs', true), $('#needs .body').scrollTo({ top: 0 });
+  }
   if (e.key === ',') return e.preventDefault(), openSettings();
   if (e.key === 'C') {
     const p = currentPlan();
@@ -1936,6 +1978,7 @@ Promise.all([document.fonts.load("13px 'JetBrains Mono'"), document.fonts.load("
     terms.connect();
     stream();
     await load();
+    await ws.load();
     // what the details showed: if its plan still exists
     drawer.restore((v) => v.kind === 'settings' || v.kind === 'newplan' || !!allPlans().find((p) => p.key === v.pk));
     render();

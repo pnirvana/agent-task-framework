@@ -1,0 +1,113 @@
+// Workspaces (docs/workspaces-design.md): the cockpit is the first; the others are plugins
+// (a folder with workspace.json and client.mjs: built in, or yours in ~/.config/atf/workspaces).
+// A workspace gets its own area under the top bar; the frame stays: the top bar, Needs you
+// (in the cockpit a panel, elsewhere slid in from the left), the details, the terminal panel.
+// The URL carries the workspace (?ws=name): a browser tab per workspace works.
+import { h, api, toast, store } from './util.js';
+
+/**
+ * `ctx`: {api(name) -> the `atf` object a workspace gets, onSwitch(name)}. Returns
+ * {current(), list(), load(), switchTo(name), toggleNeeds(open?), needsOpen(), changed()}.
+ */
+export function createWorkspaces(ctx) {
+  const COCKPIT = { name: 'cockpit', title: 'Cockpit', icon: '◫', builtin: true };
+  let list = [COCKPIT];
+  const mounted = new Map(); // name -> {el, inst, badge}
+  let cur = new URLSearchParams(location.search).get('ws') || store.get('ws', 'cockpit');
+  const listeners = new Map(); // name -> [fn] ('change')
+
+  async function load() {
+    try {
+      const r = await api('workspaces');
+      list = [COCKPIT, ...r.workspaces.filter((w) => w.name !== 'cockpit')];
+      for (const e of r.errors || []) toast(`workspace ${e.name}: ${e.error}`, true);
+    } catch (e) {
+      toast(`workspaces: ${e.message}`, true);
+    }
+    if (!list.some((w) => w.name === cur)) cur = 'cockpit';
+    drawTabs();
+    await switchTo(cur, { quiet: true });
+  }
+
+  function drawTabs() {
+    const tabs = document.getElementById('ws-tabs');
+    if (list.length < 2) return tabs.replaceChildren();
+    tabs.replaceChildren(
+      ...list.map((w, i) => {
+        const b = mounted.get(w.name)?.badge;
+        return h('button', { role: 'tab', 'aria-selected': String(w.name === cur), title: `${w.title}${i < 9 ? ` (ctrl+alt+${i + 1})` : ''}${w.source && !w.builtin ? ` · ${w.source}` : ''}`, onclick: () => switchTo(w.name) }, h('span', {}, w.icon || '▣'), w.title, b ? h('span', { class: 'badge' }, String(b)) : '');
+      }),
+    );
+  }
+
+  async function switchTo(name, { quiet = false } = {}) {
+    const w = list.find((x) => x.name === name);
+    if (!w) return toast(`no workspace ${name}`, true);
+    cur = name;
+    store.set('ws', name);
+    const u = new URL(location.href);
+    name === 'cockpit' ? u.searchParams.delete('ws') : u.searchParams.set('ws', name);
+    history.replaceState(history.state, '', u);
+    if (name === 'cockpit') {
+      document.body.classList.remove('ws-other');
+      toggleNeeds(false);
+    } else {
+      document.body.classList.add('ws-other');
+      const host = document.getElementById('ws-host');
+      for (const el of host.children) el.classList.toggle('on', el.dataset.ws === name);
+      if (!mounted.has(name)) {
+        const el = h('div', { class: 'ws on', dataset: { ws: name } }, h('p', { class: 'meta', style: 'padding:16px' }, 'loading…'));
+        host.append(el);
+        mounted.set(name, { el, inst: null, badge: 0 });
+        try {
+          const mod = await import(w.client);
+          el.replaceChildren();
+          mounted.get(name).inst = (await mod.default(el, ctx.api(name))) || null;
+        } catch (e) {
+          el.replaceChildren(h('p', { class: 'meta err', style: 'padding:16px' }, `This workspace did not load: ${e.message}`));
+        }
+      }
+    }
+    drawTabs();
+    if (!quiet) ctx.onSwitch(name);
+  }
+
+  // ---- Needs you outside the cockpit: the cockpit's own panel, moved into the slide-in
+  const slide = document.getElementById('needs-slide');
+  const needs = document.getElementById('needs');
+  const home = document.getElementById('leftcol');
+  slide.append(h('button', { class: 'icon close', title: 'close (esc, n)', onclick: () => toggleNeeds(false) }, '×'));
+  function toggleNeeds(open = !slide.classList.contains('on')) {
+    if (open && cur !== 'cockpit') {
+      if (needs.parentNode !== slide) slide.append(needs);
+      slide.classList.add('on');
+    } else {
+      slide.classList.remove('on');
+      if (needs.parentNode !== home) home.prepend(needs);
+    }
+  }
+
+  return {
+    current: () => cur,
+    list: () => list,
+    load,
+    switchTo,
+    toggleNeeds,
+    needsOpen: () => slide.classList.contains('on'),
+    /** The plans or agents changed: tell the workspaces that asked (atf.on('change')). */
+    changed() {
+      for (const fns of listeners.values()) for (const fn of fns) {
+        try {
+          fn();
+        } catch (e) {
+          console.warn('atf: a workspace failed on change', e);
+        }
+      }
+    },
+    on: (name, fn) => listeners.set(name, [...(listeners.get(name) || []), fn]),
+    badge(name, n) {
+      const m = mounted.get(name);
+      if (m) (m.badge = Number(n) || 0), drawTabs();
+    },
+  };
+}

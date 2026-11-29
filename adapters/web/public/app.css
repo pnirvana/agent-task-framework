@@ -640,3 +640,26 @@ dialog.dlg .field:focus { outline: none; border-color: var(--accent); }
 .newplan .srow > label { font-size: 12.5px; color: var(--subtext0); }
 .newplan .srow .help { padding-left: 0; }
 .newplan .srow .ctl > .field, .newplan .srow .ctl > .tx { max-width: 760px; width: 100%; }
+
+/* ---------- workspaces (docs/workspaces-design.md): a shared frame, the cockpit the first ---------- */
+#main { position: relative; display: grid; grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); min-height: 0; overflow: hidden; }
+#main > #cockpit, #main > #ws-host { grid-area: 1 / 1; min-height: 0; }
+#ws-host { display: none; position: relative; background: var(--base); }
+#ws-host > .ws { position: absolute; inset: 0; display: none; overflow: auto; }
+#ws-host > .ws.on { display: block; }
+body.ws-other #cockpit { display: none; }
+body.ws-other #ws-host { display: block; }
+body.ws-other.dwide #drawer { left: 0; }
+/* the workspace tabs in the top bar (shown when there is more than the cockpit) */
+#ws-tabs { display: flex; gap: 2px; margin-left: 10px; }
+#ws-tabs:empty { display: none; }
+#ws-tabs button { background: none; border: 0; border-radius: 5px; padding: 3px 10px; color: var(--subtext0); font-size: 12.5px; display: inline-flex; gap: 6px; align-items: center; }
+#ws-tabs button:hover { background: var(--surface0); color: var(--fg); }
+#ws-tabs button[aria-selected=true] { background: var(--surface0); color: var(--fg); box-shadow: inset 0 -2px 0 var(--accent); }
+#ws-tabs .badge { min-width: 15px; height: 15px; padding: 0 4px; border-radius: 8px; font-size: 10px; font-weight: 700; line-height: 15px; color: var(--crust); background: var(--overlay1); }
+/* Needs you outside the cockpit: slides in from the left (the details' mirror image) */
+#needs-slide { position: absolute; top: 0; left: 0; bottom: 0; z-index: 6; width: min(var(--w-needs), calc(100% - 48px)); display: flex; flex-direction: column; background: var(--mantle); border-right: 1px solid var(--surface1); box-shadow: 14px 0 32px #0007; transform: translateX(-104%); visibility: hidden; transition: transform .16s ease, visibility 0s .16s; }
+#needs-slide.on { transform: none; visibility: visible; transition: transform .16s ease; }
+#needs-slide > #needs { flex: 1; min-height: 0; visibility: visible !important; }
+#needs-slide .hide { display: none; }
+#needs-slide .close { position: absolute; top: 4px; right: 6px; z-index: 2; }

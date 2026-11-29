@@ -29,6 +29,9 @@
 //                           text | title, goal, docs, kind, model, thinking, start}: the folder
 //                           made an ATF project if it is none, then a new-plan coordinator to
 //                           talk it through, or the plan created (and its coordinator started)
+//   GET  /api/workspaces    the workspaces (docs/workspaces-design.md) besides the cockpit: built
+//                           in (./workspaces/<name>) and yours (~/.config/atf/workspaces/<name>);
+//                           their files are served at /ws/<name>/<file>
 //   GET  /api/search        the closed plans, for the search: their tasks (id, title, status)
 //                           and documents (the open ones come with the overview)
 //   GET  /api/harness       ?root&plan   what can run its coordinator: the harnesses, their
@@ -611,6 +614,39 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       });
     });
 
+  // ---------- workspaces (docs/workspaces-design.md) ----------
+  // only these two places: never fetched or discovered elsewhere
+  const WS_PLACES = () => [
+    { dir: path.join(HERE, 'workspaces'), source: 'built in' },
+    { dir: path.join(userConfigDir(), 'workspaces'), source: '~/.config/atf/workspaces' },
+  ];
+  /** The workspaces there are: {workspaces: [{name, title, icon, version, source, client}], errors}. */
+  function workspaces() {
+    const out = new Map();
+    const errors = [];
+    for (const place of WS_PLACES()) {
+      let names = [];
+      try {
+        names = fs.readdirSync(place.dir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
+      } catch {
+        continue;
+      }
+      for (const name of names) {
+        const dir = path.join(place.dir, name);
+        try {
+          if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(name)) throw new Error('its folder name: lowercase letters, digits, -');
+          const m = JSON.parse(fs.readFileSync(path.join(dir, 'workspace.json'), 'utf8'));
+          if (m.api !== 1) throw new Error(`api ${m.api}: this atf-web speaks api 1`);
+          if (!fs.existsSync(path.join(dir, 'client.mjs'))) throw new Error('no client.mjs');
+          out.set(name, { name, dir, title: String(m.title || name).slice(0, 40), icon: String(m.icon || '▣').slice(0, 4), version: String(m.version || ''), source: place.source, client: `/ws/${name}/client.mjs` });
+        } catch (e) {
+          errors.push({ name, error: e.message });
+        }
+      }
+    }
+    return { workspaces: [...out.values()].map(({ dir, ...w }) => w), errors, dirs: new Map([...out].map(([n, w]) => [n, w.dir])) };
+  }
+
   // ---------- new plans (the New plan page) ----------
   const tilde = (p) => (p === '~' ? os.homedir() : String(p).startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : p);
   /**
@@ -756,6 +792,10 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         const r = await newPlan(b);
         poll().catch(() => {});
         return json(res, r.ok ? 200 : 400, r);
+      }
+      case 'GET /api/workspaces': {
+        const { workspaces: list, errors } = workspaces();
+        return json(res, 200, { workspaces: list, errors });
       }
       case 'GET /api/search': {
         // closed plans in brief, cached with their log (they rarely change)
@@ -931,8 +971,14 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     } catch {
       return res.writeHead(400).end();
     }
-    const file = path.join(PUBLIC, rel);
-    if (!file.startsWith(PUBLIC + path.sep)) return res.writeHead(404).end();
+    // a workspace's files: /ws/<name>/<file>, from its own folder only
+    let file = path.join(PUBLIC, rel);
+    const wsm = /^ws\/([a-z0-9-]+)\/(.+)$/.exec(rel);
+    if (wsm) {
+      const dir = workspaces().dirs.get(wsm[1]);
+      file = dir ? path.join(dir, wsm[2]) : '';
+      if (!dir || !file.startsWith(dir + path.sep) || !TYPES[path.extname(file)]) return res.writeHead(404).end();
+    } else if (!file.startsWith(PUBLIC + path.sep)) return res.writeHead(404).end();
     fs.readFile(file, (err, data) => {
       if (err) return res.writeHead(404).end();
       // the page: with your default theme (a browser's own choice still wins: theme-boot.js)

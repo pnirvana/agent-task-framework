@@ -3077,6 +3077,22 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     assert.equal(mine?.st?.title, 'Refunds', 'registered: the cockpit shows it');
     assert.deepEqual(mine.st.harness, { kind: 'copilot', coordinator: { model: 'auto' }, agent: {} });
 
+    // workspaces: yours in ~/.config/atf/workspaces/<name>, listed and served from their folder only
+    const wsDir = path.join(dir, 'xdg-config', 'atf', 'workspaces');
+    fs.mkdirSync(path.join(wsDir, 'demo'), { recursive: true });
+    fs.writeFileSync(path.join(wsDir, 'demo', 'workspace.json'), JSON.stringify({ title: 'Demo', icon: 'D', version: '0.1', api: 1 }));
+    fs.writeFileSync(path.join(wsDir, 'demo', 'client.mjs'), 'export default (el) => { el.textContent = "demo"; };\n');
+    fs.mkdirSync(path.join(wsDir, 'old'));
+    fs.writeFileSync(path.join(wsDir, 'old', 'workspace.json'), JSON.stringify({ api: 0 }));
+    const wsl = await get('/api/workspaces');
+    assert.deepEqual(wsl.workspaces.map((w) => [w.name, w.title, w.source, w.client]), [['demo', 'Demo', '~/.config/atf/workspaces', '/ws/demo/client.mjs']]);
+    assert.match(wsl.errors.find((e) => e.name === 'old')?.error ?? '', /api 0/, 'a workspace for another API is refused, and said so');
+    const served = await fetch(`${base}/ws/demo/client.mjs`, { headers: H });
+    assert.equal(served.status, 200);
+    assert.match(served.headers.get('content-type'), /javascript/);
+    assert.equal((await fetch(`${base}/ws/demo/workspace.json/../../../../config.toml`, { headers: H })).status, 404, 'nothing outside its folder');
+    assert.equal((await fetch(`${base}/ws/nope/client.mjs`, { headers: H })).status, 404);
+
     // the search: closed plans' tasks and documents (open ones come with the overview)
     assert.deepEqual((await get('/api/search')).plans, [], 'no closed plans yet');
     run(['plan', 'update', '--doc', 'README.md']);

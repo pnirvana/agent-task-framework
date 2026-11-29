@@ -13,6 +13,7 @@
 <body>
 <header id="top">
   <span class="brand">Agent Task Framework</span>
+  <nav id="ws-tabs" aria-label="workspaces"></nav>
   <button id="palette-open" class="search" title="search plans, tasks, documents, agents and commands"><span>Search plans, tasks, files, agents…</span><kbd>⌘K</kbd></button>
   <span class="grow"></span>
   <span id="summary" class="summary"></span>
@@ -22,6 +23,7 @@
   <span id="conn" class="conn" title="connection to the server">●</span>
 </header>
 
+<div id="main">
 <div id="cockpit">
   <nav id="rail" aria-label="panels: show and hide"></nav>
   <section id="plans" class="panel">
@@ -44,8 +46,14 @@
   <section id="flight" class="panel">
     <header><span>In flight</span><span class="grow"></span><span id="flight-sum" class="sum"></span></header>
     <div class="body"></div>
-    <aside id="drawer" aria-label="details"></aside>
   </section>
+</div>
+<!-- the other workspaces (plugins); the cockpit above is the first -->
+<div id="ws-host"></div>
+<!-- Needs you, outside the cockpit: the same panel, slid in from the left -->
+<aside id="needs-slide" aria-label="needs you"></aside>
+<!-- the details: shared by every workspace -->
+<aside id="drawer" aria-label="details"></aside>
 </div>
 
 <div class="gutter h" id="term-gutter" data-row="terminals"></div>

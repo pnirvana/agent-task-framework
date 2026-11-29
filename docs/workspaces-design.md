@@ -43,7 +43,7 @@ Every workspace sits in the same frame; only the area between is the workspace's
 
 ## 2. Switching
 
-- Tabs in the top bar; `ctrl+1` … `ctrl+9` (the workspace's place in the tabs); the search
+- Tabs in the top bar; `ctrl+alt+1` … `9` (the workspace's place in the tabs; `ctrl+1` … `9` are the browser's); the search
   (`>workspace files`).
 - Each workspace remembers its own state (layout, scroll, what it shows); the details,
   Needs you and the terminal panel are the frame's and stay as they are when switching.
@@ -140,7 +140,7 @@ Workspaces link their things to plans with what plans already record:
 
 ## 6. Keys
 
-- `ctrl+1` … `9`: workspaces. `n`: Needs you (slide-in outside the cockpit); `n` as
+- `ctrl+alt+1` … `9`: workspaces. `n`: Needs you (slide-in outside the cockpit); `n` as
   "message" in a task's details moves to the details' buttons (and `r` answers, as now).
 - A workspace's own keys work in it only, and must not take the frame's (`⌘K`, `F`, `f`,
   `C`, `g`, `,`, `?`, `>`, `ctrl+\``, `alt+…`); the switcher refuses a workspace that does.
