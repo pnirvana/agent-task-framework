@@ -203,6 +203,13 @@ body.hide-needs #needs, body.hide-todos #todos, body.hide-needs [data-row=needs]
 #drawer.on { transform: none; visibility: visible; transition: transform .16s ease; }
 #drawer .dgrip { position: absolute; left: -3px; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 2; }
 #drawer .dgrip:hover { background: var(--accent); }
+/* wide (⤢, f): over all the panels right of the rail; the terminal stays (talk to the
+   coordinator while reading). The cockpit, not In flight, holds it then. */
+#cockpit { position: relative; }
+body.dwide #flight { position: static; }
+body.dwide #drawer { left: 40px; width: auto; }
+body.dwide #drawer .dgrip { display: none; }
+.dhead .icon[aria-pressed=true] { color: var(--accent); }
 /* the plan it belongs to: its colour on the panel's left edge, and a chip first in the path */
 #drawer { border-left: 4px solid var(--pl, var(--surface1)); }
 .pchip { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; align-items: center; padding: 1px 9px; border-radius: 5px; font-weight: 650; color: var(--fg); background: color-mix(in srgb, var(--pl, var(--surface2)) 26%, var(--surface0)); box-shadow: inset 3px 0 0 var(--pl, var(--surface2)); }

@@ -1445,6 +1445,7 @@ const HELP = [
     ['alt+shift+1 … 4', 'show / hide Plans, Needs you, Your tasks, the terminal (or the rail on the left)'],
     ['ctrl+]', 'leave a terminal (the page has the keys again)'],
     ['esc', 'close the details · cancel what you write'],
+    ['f', 'the details over all the panels (the terminal stays), or back (⤢ in their header)'],
     ['?', 'this help'],
   ]],
   ['The details of a task', [
@@ -1505,6 +1506,7 @@ document.addEventListener('keydown', (e) => {
   }
   const v = drawer.current();
   if (!v) return;
+  if (e.key === 'f') return e.preventDefault(), drawer.toggleWide();
   const p = planByKey(v.pk);
   if (!p?.st) return;
   if (v.kind === 'live') {

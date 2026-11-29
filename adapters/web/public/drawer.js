@@ -92,6 +92,7 @@ export function createDrawer({ host, render, head, onChange = () => {} }) {
         ]),
       ),
       ...(hd.tools ?? []),
+      h('button', { class: 'icon', title: document.body.classList.contains('dwide') ? 'back to its width (f)' : 'over all the panels: more room to read; the terminal stays (f)', 'aria-pressed': String(document.body.classList.contains('dwide')), onclick: toggleWide }, '⤢'),
       h('button', { class: 'icon', title: 'close (esc)', onclick: close }, '×'),
       hd.tabs?.length || hd.status
         ? h(
@@ -130,6 +131,14 @@ export function createDrawer({ host, render, head, onChange = () => {} }) {
     }
   }
 
+  // wide: over all the panels (Plans, Needs you, In flight), not only In flight; the terminal stays; remembered
+  document.body.classList.toggle('dwide', !!store.get('dwide', false));
+  function toggleWide() {
+    const on = document.body.classList.toggle('dwide');
+    store.set('dwide', on);
+    if (cur()) draw();
+  }
+
   // resizing: the grip on its left edge
   const grip = host.querySelector('.dgrip');
   grip.addEventListener('pointerdown', (e) => {
@@ -154,6 +163,7 @@ export function createDrawer({ host, render, head, onChange = () => {} }) {
     restore,
     current: cur,
     isOpen: () => !!cur(),
+    toggleWide,
     shows: (key) => cur()?.key === key,
     get: (key) => views.get(key),
   };
