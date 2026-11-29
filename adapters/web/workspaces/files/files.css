@@ -45,3 +45,10 @@
 .fx-tab.on { box-shadow: none; }
 .fx-main:focus-within .fx-tab.on { box-shadow: inset 0 -2px 0 var(--accent); }
 .fx-main:not(:focus-within) .fx-tab.on { box-shadow: inset 0 -2px 0 var(--surface2); }
+/* the line cursor (the source view): the line, numbers included */
+.fx-cursor { position: absolute; left: 0; right: 0; pointer-events: none; background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 2px 0 0 var(--accent); z-index: 0; }
+.fx-body .code pre { position: relative; z-index: 1; background: transparent; }
+.fx-main:not(:focus-within) .fx-cursor { background: color-mix(in srgb, var(--overlay1) 10%, transparent); box-shadow: inset 2px 0 0 var(--surface2); }
+.fx-pos { font-family: var(--mono); }
+.fx.noside { grid-template-columns: minmax(0, 1fr); }
+.fx.noside .fx-side { display: none; }

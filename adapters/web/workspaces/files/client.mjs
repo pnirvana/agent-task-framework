@@ -102,6 +102,7 @@ export default function mount(host, atf) {
     tab: null, // the path shown
     files: new Map(), // path -> {text, binary, size, truncated} | 'loading' | {error}
     mode: new Map(), // path -> 'rendered' | 'source' (Markdown)
+    cursor: new Map(), // path -> the line the cursor is on (1-based; the coordinator will be told it)
     marks: new Map(), // path -> [{key, task, title}] (what changed it)
     docs: new Map(), // path -> [{key, title}] (a plan's documents)
   };
@@ -140,6 +141,7 @@ export default function mount(host, atf) {
       }
     })();
     S.open = new Set(['', ...(kept.open || [])]);
+    S.cursor = new Map(Object.entries(kept.cursor || {}));
     S.tabs = (kept.tabs || []).map((path) => ({ path }));
     S.tab = kept.tab && S.tabs.some((t) => t.path === kept.tab) ? kept.tab : S.tabs.at(-1)?.path ?? null;
     for (const d of S.open) loadDir(d);
@@ -149,7 +151,7 @@ export default function mount(host, atf) {
   }
   /** Remember what is open in this project (this browser). */
   function keep() {
-    if (S.root) localStorage.setItem(`atf.files.${S.root}`, JSON.stringify({ tabs: S.tabs.map((t) => t.path), tab: S.tab, open: [...S.open].filter(Boolean) }));
+    if (S.root) localStorage.setItem(`atf.files.${S.root}`, JSON.stringify({ tabs: S.tabs.map((t) => t.path), tab: S.tab, open: [...S.open].filter(Boolean), cursor: Object.fromEntries([...S.cursor].filter(([p]) => S.tabs.some((t) => t.path === p))) }));
   }
 
   // ---- folders
@@ -424,6 +426,60 @@ export default function mount(host, atf) {
     e.stopPropagation();
   });
 
+  /**
+   * The line cursor in the source view: a highlighted line over the code (the line numbers
+   * too), moved with ↑ ↓ / j k, Page Up / Down, Home / End, or a click. Where it is shows in the
+   * header and is kept per file (S.cursor).
+   */
+  function cursorOn(view, code, path, count, posEl) {
+    if (!code || !count) {
+      if (posEl) posEl.textContent = S.mode.get(path) === 'rendered' ? 'the line cursor: in Source' : '';
+      return;
+    }
+    const src = code.querySelector('pre.src');
+    const bar = el('div', { class: 'fx-cursor' });
+    code.style.position = 'relative';
+    code.prepend(bar);
+    const lh = () => parseFloat(getComputedStyle(src).lineHeight) || 18;
+    const top0 = () => src.offsetTop + (parseFloat(getComputedStyle(src).paddingTop) || 0);
+    const place = (line, scroll = true) => {
+      line = Math.max(1, Math.min(count, line));
+      S.cursor.set(path, line);
+      bar.style.top = `${top0() + (line - 1) * lh()}px`;
+      bar.style.height = `${lh()}px`;
+      if (posEl) posEl.textContent = `Ln ${line} / ${count}`;
+      if (scroll) {
+        const y = top0() + (line - 1) * lh();
+        if (y < view.scrollTop + lh()) view.scrollTop = Math.max(0, y - lh() * 2);
+        else if (y + lh() * 2 > view.scrollTop + view.clientHeight) view.scrollTop = y - view.clientHeight + lh() * 3;
+      }
+      keep();
+    };
+    requestAnimationFrame(() => place(S.cursor.get(path) || 1, !!S.cursor.get(path)));
+    code.addEventListener('click', (e) => {
+      const y = e.clientY - code.getBoundingClientRect().top - top0();
+      place(Math.floor(y / lh()) + 1, false);
+    });
+    let lastG = 0; // gg: two g within half a second (vim); g alone here waits for the second
+    view.addEventListener('keydown', (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const cur = S.cursor.get(path) || 1;
+      const page = Math.max(1, Math.floor(view.clientHeight / lh()) - 2);
+      if (e.key === 'g') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (Date.now() - lastG < 500) (lastG = 0), place(1);
+        else lastG = Date.now();
+        return;
+      }
+      const to = { ArrowDown: cur + 1, j: cur + 1, ArrowUp: cur - 1, k: cur - 1, PageDown: cur + page, PageUp: cur - page, Home: 1, End: count, G: count }[e.key];
+      if (to == null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      place(to);
+    });
+  }
+
   function drawMain() {
     const tabs = el(
       'div',
@@ -439,6 +495,7 @@ export default function mount(host, atf) {
       'div',
       { class: 'fx-head' },
       el('b', { class: 'mono' }, path),
+      el('span', { class: 'fx-meta fx-pos' }),
       f?.size != null ? el('span', { class: 'fx-meta' }, `${(f.size / 1024).toFixed(f.size < 10240 ? 1 : 0)} KB${f.truncated ? ' · first 2 MB' : ''}`) : '',
       el('span', { class: 'grow' }),
       marks.map((m) => [el('a', { class: 'tag task', title: `${m.task} of ${m.title}: open the task`, onclick: () => atf.openTask(m.key, m.task) }, m.task), el('a', { class: 'fx-link', title: `what ${m.task} changed in this file`, onclick: () => atf.openDiff(m.key, m.task, path) }, 'diff')]),
@@ -461,11 +518,14 @@ export default function mount(host, atf) {
         },
       });
     else body = atf.render.code(f.text, path);
+    const lineCount = f && typeof f.text === 'string' ? (f.text.endsWith('\n') ? f.text.slice(0, -1) : f.text).split('\n').length : 0;
+    const codeEl = body?.classList?.contains('code') ? body : null; // the source view (a cursor there)
     // focusable: a click into it gives it the focus (marked), the keys scroll it
     const keepFocus = main.contains(document.activeElement);
     const view = el('div', { class: 'fx-body', tabindex: '0' }, body);
     main.replaceChildren(tabs, head, view);
     if (keepFocus) view.focus({ preventScroll: true });
+    cursorOn(view, codeEl, path, lineCount, head.querySelector('.fx-pos'));
   }
 
   // ---- the plans changed: the focus may pick another project; what tasks changed, again (at most every 5 s)
@@ -478,9 +538,25 @@ export default function mount(host, atf) {
       marksT = setTimeout(loadMarks, 5000);
     }
   });
+  // the explorer, a panel on the rail: hidden, the file takes the whole width (kept, this browser)
+  const fx = host.querySelector('.fx');
+  const setSide = (on) => {
+    fx.classList.toggle('noside', !on);
+    localStorage.setItem('atf.files.side', on ? '' : 'hidden');
+    if (!on && side.contains(document.activeElement)) main.querySelector('.fx-body')?.focus();
+  };
+  setSide(localStorage.getItem('atf.files.side') !== 'hidden');
+  atf.panel({
+    id: 'explorer',
+    label: 'the explorer (the file tree)',
+    svg: '<path d="M2.5 5.5a1.5 1.5 0 0 1 1.5-1.5h3.5l1.5 2h7a1.5 1.5 0 0 1 1.5 1.5v7.5a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5z"/>',
+    shown: () => !fx.classList.contains('noside'),
+    toggle: () => setSide(fx.classList.contains('noside')),
+  });
   // keys anywhere in this workspace: / find a file, e the explorer (at the selected row)
-  atf.key('/', 'Files: find a file by name', () => (filterEl.focus(), filterEl.select()));
-  atf.key('e', 'Files: the explorer (the file tree)', () => (tree.focus(), S.sel ? select(S.sel) : select(firstRow()?.path)));
+  const showSide = () => fx.classList.contains('noside') && setSide(true);
+  atf.key('/', 'Files: find a file by name', () => (showSide(), filterEl.focus(), filterEl.select()));
+  atf.key('e', 'Files: the explorer (the file tree)', () => (showSide(), tree.focus(), S.sel ? select(S.sel) : select(firstRow()?.path)));
   atf.command({ label: 'Files: copy the path of the file shown', words: 'copy path file', run: () => S.tab && navigator.clipboard?.writeText(S.tab) });
   instance = { openAt };
   const last = localStorage.getItem('atf.files.root');

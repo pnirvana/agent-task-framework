@@ -80,7 +80,7 @@ kbd { font: 11px var(--mono); color: var(--subtext0); background: var(--surface0
 /* ---------- the cockpit ---------- */
 /* the columns: the rail, Plans, Needs you / Your tasks, In flight; a hidden panel's column
    (or row) shrinks to nothing and keeps its place in the grid */
-#cockpit { --c-plans: var(--w-plans); --g-plans: 5px; --c-left: var(--w-needs); --g-left: 5px; display: grid; min-height: 0; overflow: hidden; grid-template-rows: minmax(0, 1fr); /* its panels stay in it, however low */ grid-template-columns: 40px var(--c-plans) var(--g-plans) var(--c-left) var(--g-left) minmax(0, 1fr); }
+#cockpit { --c-plans: var(--w-plans); --g-plans: 5px; --c-left: var(--w-needs); --g-left: 5px; display: grid; min-height: 0; overflow: hidden; grid-template-rows: minmax(0, 1fr); /* its panels stay in it, however low */ grid-template-columns: var(--c-plans) var(--g-plans) var(--c-left) var(--g-left) minmax(0, 1fr); }
 body.hide-plans #cockpit { --c-plans: 0px; --g-plans: 0px; }
 body.hide-needs.hide-todos #cockpit { --c-left: 0px; --g-left: 0px; }
 body.hide-plans #plans, body.hide-plans [data-col=plans], body.hide-needs.hide-todos #leftcol, body.hide-needs.hide-todos [data-col=needs] { visibility: hidden; }
@@ -644,6 +644,13 @@ dialog.dlg .field:focus { outline: none; border-color: var(--accent); }
 /* ---------- workspaces (docs/workspaces-design.md): a shared frame, the cockpit the first ---------- */
 #main { position: relative; display: grid; grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); min-height: 0; overflow: hidden; }
 #main > #cockpit, #main > #ws-host { grid-area: 1 / 1; min-height: 0; }
+/* the page: the top bar across; below it the rail (the full height) beside the workspace and the terminal */
+body { grid-template-columns: 40px minmax(0, 1fr); }
+body > #top { grid-column: 1 / -1; grid-row: 1; }
+body > #rail { grid-column: 1; grid-row: 2 / -1; }
+body > #main { grid-column: 2; grid-row: 2; }
+body > #term-gutter { grid-column: 2; grid-row: 3; }
+body > #terminals { grid-column: 2; grid-row: 4; }
 #ws-host { display: none; position: relative; background: var(--base); }
 #ws-host > .ws { position: absolute; inset: 0; display: none; overflow: auto; }
 #ws-host > .ws.on { display: block; }

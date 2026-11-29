@@ -38,6 +38,9 @@ Every workspace sits in the same frame; only the area between is the workspace's
   diff, settings, new plan), shared; a workspace can add kinds of its own (§3).
 - **Terminal panel:** shared and always the same across workspaces, so a coordinator can
   be answered from anywhere.
+- **The rail** (the icons on the far left): the shown workspace's own panels (the cockpit's
+  Plans, Needs you, Your tasks; Files' explorer), then Needs you (the slide-in) and the
+  terminal, always. `alt+shift+1…4` toggle the workspace's panels.
 - **Focus** (one plan) applies to every workspace: each shows what belongs to the focused
   plan, and the search says so (as today).
 
@@ -78,8 +81,10 @@ Settings › Workspaces lists what is loaded (where from, its version), with a s
 - **Act:** `atf.openTask(plan, id)`, `atf.openPlan(plan)`, `atf.openDetails(kind, args)`
   (its own detail kinds), `atf.showTerminal(handle)`, `atf.act(plan, task, action, message)`
   (the human's actions: approve, request changes, answer, note: the same as the cockpit's).
-- **Add to the frame:** `atf.command({label, key?, run, words?})` (search commands, keys
-  where they work), `atf.badge(n)` (its tab's badge), `atf.detailKind(name, render)`,
+- **Add to the frame:** `atf.command({label, key?, run, words?})` (search commands),
+  `atf.key(key, label, run)` (a single key, in this workspace only, never the frame's),
+  `atf.panel({id, label, svg | icon, shown, toggle, badge?})` (a panel of its own on the
+  rail; the workspace hides and shows it), `atf.badge(n)` (its tab's badge), `atf.detailKind(name, render)`,
   `atf.setting({…})` (settings of its own, in the settings editor, stored in
   `[web.workspaces.<name>]` of your config).
 - **Server:** `atf.fetch(path, opts)` calls its own server routes.

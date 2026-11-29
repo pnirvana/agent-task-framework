@@ -94,6 +94,7 @@ export function createWorkspaces(ctx) {
       slide.classList.remove('on');
       if (needs.parentNode !== home) home.prepend(needs);
     }
+    ctx.onNeeds?.();
   }
 
   return {

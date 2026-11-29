@@ -435,10 +435,12 @@ const refreshTab = (v) => drawer.refresh((x) => x.key === v.key);
 // (docs/workspaces-design.md) the cockpit is the first; a workspace plugin gets `atf`:
 const wsCommands = []; // search commands workspaces added: {ws, label, run, key?, words?}
 const wsKeys = []; // keys workspaces bound: {ws, key, label, run} (in that workspace only)
+const wsPanels = []; // panels workspaces declared, for the rail: {ws, id, label, svg|icon, shown(), toggle(), badge?()}
 // the frame's own keys: a workspace cannot take them
 const FRAME_KEYS = new Set(['n', 'F', 'f', 'C', 'g', ',', '?', '>', 's', 'S', 'N', 'c', 'a', 'x', 'r', 'L', 'd', 'o', '[', ']', 'Escape']);
 const ws = createWorkspaces({
   onSwitch: () => (render(), terms.refit()),
+  onNeeds: () => renderRail(),
   api: (name) => ({
     version: 1,
     // read: the open plans (folded state), one plan, the focus, the projects
@@ -481,6 +483,8 @@ const ws = createWorkspaces({
     },
     // another workspace
     switchTo: (w) => ws.switchTo(w),
+    // a panel of its own on the rail (hidden and shown by the workspace: toggle()), alt+shift+1…
+    panel: (p) => typeof p?.id === 'string' && typeof p.toggle === 'function' && typeof p.shown === 'function' && (wsPanels.push({ ...p, ws: name }), renderRail()),
     // a key of its own (a single character, no modifiers): only while it is shown, never the frame's
     key: (key, label, run) => {
       if (typeof key !== 'string' || key.length !== 1 || FRAME_KEYS.has(key) || typeof run !== 'function') return console.warn(`atf: workspace ${name}: the key ${JSON.stringify(key)} is not one it can take`);
@@ -1226,6 +1230,22 @@ function renderRail() {
   const waiting = plans.some((p) => p.attention.mine.some((it) => it.kind === 'coordinator' || it.kind === 'prompt'));
   const badge = { needs: needs ? h('span', { class: 'badge hot' }, String(needs)) : '', todos: todos ? h('span', { class: 'badge todo' }, String(todos)) : '', terms: waiting ? h('span', { class: 'badge dot', title: 'a coordinator or agent waits for you' }) : '' };
   const tip = { needs: needs ? ` · ${needs} need${needs === 1 ? 's' : ''} you` : '', todos: todos ? ` · ${todos}` : '', terms: waiting ? ' · one waits for you' : '' };
+  if (ws.current() !== 'cockpit') {
+    // another workspace: its own panels, then Needs you (the slide-in), the terminal
+    const mine = wsPanels.filter((p) => p.ws === ws.current());
+    const icon = (p) => (p.svg ? railIcon(p) : h('span', { class: 'ricon' }, p.icon || '▣'));
+    $('#rail').replaceChildren(
+      h('button', { 'aria-pressed': String(ws.needsOpen()), title: `Needs you${tip.needs} (n)`, onclick: () => (ws.toggleNeeds(), renderRail()) }, railIcon(PANELS[1]), badge.needs),
+      ...mine.map((p, i) => {
+        const on = !!p.shown();
+        const b = p.badge?.();
+        return h('button', { 'aria-pressed': String(on), title: `${on ? 'hide' : 'show'} ${p.label}${i < 4 ? ` (alt+shift+${i + 1})` : ''}`, onclick: () => (p.toggle(), renderRail()) }, icon(p), b ? h('span', { class: 'badge' }, String(b)) : '');
+      }),
+      h('span', { class: 'sep' }),
+      h('button', { 'aria-pressed': String(shown('terms')), title: `${shown('terms') ? 'hide' : 'show'} the terminal${tip.terms} (ctrl+\`)`, onclick: () => togglePanel('terms') }, railIcon(PANELS[3]), badge.terms),
+    );
+    return;
+  }
   $('#rail').replaceChildren(
     ...PANELS.flatMap((x, i) => [
       ...(x.id === 'terms' ? [h('span', { class: 'sep' })] : []),
@@ -1919,7 +1939,13 @@ document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') return e.preventDefault(), palette();
   if (e.ctrlKey && e.shiftKey && e.code === 'Backquote') return e.preventDefault(), newShell(drawer.current() ? planByKey(drawer.current().pk) : null);
   if (e.ctrlKey && (e.key === '`' || e.code === 'Backquote')) return e.preventDefault(), toggleTerminals();
-  if (e.altKey && e.shiftKey && /^Digit[1-4]$/.test(e.code)) return e.preventDefault(), togglePanel(PANELS[Number(e.code.slice(5)) - 1].id);
+  if (e.altKey && e.shiftKey && /^Digit[1-4]$/.test(e.code)) {
+    e.preventDefault();
+    const n = Number(e.code.slice(5)) - 1;
+    if (ws.current() === 'cockpit') return togglePanel(PANELS[n].id);
+    const p = wsPanels.filter((x) => x.ws === ws.current())[n];
+    return p && (p.toggle(), renderRail());
+  }
   if (e.altKey && !e.ctrlKey && /^Digit[1-9]$/.test(e.code)) {
     const g = termGroups().filter((x) => x.p)[Number(e.code.slice(5)) - 1];
     if (g) (e.preventDefault(), showTerminal(g.items[0].id, true));
