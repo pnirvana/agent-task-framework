@@ -189,8 +189,10 @@ until atf-web does (phase 3).
 ### 4.4 Web server (`atf-web`)
 
 - Listens on `127.0.0.1` only. A random token (kept in `~/.config/atf/web-token`, 0600)
-  in the first URL sets an HttpOnly, SameSite=Strict cookie; the WebSocket also checks
-  the Origin. All of it on one port.
+  in the first URL sets an HttpOnly, SameSite=Strict cookie, kept a year (the token URL
+  once per browser); the WebSocket also checks the Origin. Requests must be addressed to
+  localhost / 127.0.0.1 / ::1 (421 otherwise): a web page cannot reach it under a name of its
+  own resolving to 127.0.0.1 (DNS rebinding). All of it on one port.
 - **Read API:** projects (`knownRoots`), plans and their folded state (`loadPlan`,
   `derive`), attention per plan (§4.3), briefs (`brief`), changes (`planChanges`),
   live runs, plan documents. JSON over HTTP.

@@ -2942,6 +2942,10 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     const login = await fetch(`${base}/?token=tok`, { redirect: 'manual' });
     assert.equal(login.status, 302);
     assert.match(login.headers.get('set-cookie'), /atf_token=tok; HttpOnly; SameSite=Strict/);
+    assert.match(login.headers.get('set-cookie'), /Max-Age=31536000/, 'kept: the token URL once per browser');
+    const http = await import('node:http');
+    const rebound = await new Promise((resolve) => http.get({ host: '127.0.0.1', port: w.port, path: '/api/overview', headers: { ...H, host: `evil.example:${w.port}` } }, (r) => (r.resume(), resolve(r.statusCode))));
+    assert.equal(rebound, 421, 'another name for this machine (DNS rebinding) is refused');
     assert.equal((await fetch(`${base}/`, { headers: H })).status, 200, 'the page');
 
     const ov = await get('/api/overview');

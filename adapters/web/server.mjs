@@ -560,6 +560,15 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
   const stopSupervisor = supervise ? startSupervisor(backend, { onActions: (a) => a.forEach((x) => log(`supervisor: ${x}`)), onError: (e) => log(`supervisor: ${e.message}`) }) : () => {};
 
   // ---------- HTTP ----------
+  // only requests addressed to this machine (localhost, 127.0.0.1, ::1) when atf-web listens on
+  // loopback: a web page in your browser cannot reach it through a name of its own that
+  // resolves to 127.0.0.1 (DNS rebinding); an SSH tunnel's localhost:<port> is fine
+  const loopback = ['127.0.0.1', 'localhost', '::1'].includes(host);
+  const hostOk = (req) => {
+    if (!loopback) return true;
+    const h = String(req.headers.host || '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '').toLowerCase();
+    return ['localhost', '127.0.0.1', '::1'].includes(h) || h.endsWith('.localhost');
+  };
   const cookieOk = (req) => (req.headers.cookie || '').split(/;\s*/).includes(`atf_token=${token}`);
   const sameOrigin = (req) => {
     const o = req.headers.origin;
@@ -895,8 +904,13 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
 
   const server = http.createServer(async (req, res) => {
     const url = new URL('http://x' + (req.url.startsWith('/') ? req.url : '/' + req.url)); // never throws on '//…'
+    if (!hostOk(req)) {
+      res.writeHead(421, { 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end('atf-web answers to localhost only (open it as http://localhost:<port>).\n');
+    }
     if (url.searchParams.get('token') === token) {
-      res.writeHead(302, { 'Set-Cookie': `atf_token=${token}; HttpOnly; SameSite=Strict; Path=/`, Location: '/' });
+      // a year: the token URL once per browser, then http://localhost:<port> is enough
+      res.writeHead(302, { 'Set-Cookie': `atf_token=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`, Location: '/' });
       return res.end();
     }
     if (!cookieOk(req)) {
@@ -952,7 +966,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
   };
   startRelay();
   server.on('upgrade', (req, sock) => {
-    if (!cookieOk(req) || !sameOrigin(req) || req.url !== '/ws') return sock.destroy();
+    if (!hostOk(req) || !cookieOk(req) || !sameOrigin(req) || req.url !== '/ws') return sock.destroy();
     if (relayReady && relayProc?.connected) {
       sock.pause();
       relayStats.handed++;
