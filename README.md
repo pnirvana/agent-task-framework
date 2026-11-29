@@ -43,8 +43,12 @@ plans, break them into tasks, and report progress, in a format any frontend can 
 
 ## Install
 
+**Step by step, for the web cockpit (also on a remote dev machine over SSH): [INSTALL.md](INSTALL.md).**
+It is written so that you can point a coding agent at it to walk you through.
+
 No build step and no npm dependencies; Node.js ≥ 18 and `git` are enough for the core.
-herdr and pi are only needed for the herdr plugin and agents.
+herdr and pi are only needed for the herdr plugin and agents. The steps below set up
+herdr.
 
 ```sh
 # 1. clone
@@ -277,9 +281,11 @@ board. In herdr, use the agent kind `copilot` (`atf-herdr coordinate
 
 ## In the browser
 
-`atf-web` serves ATF as a web page (Overview, Tasks, Plan, Log, the actions, and every
-agent's terminal), without herdr; agents run in ATF's session daemon. Over SSH, tunnel
-one port. See [adapters/web/README.md](adapters/web/README.md).
+`atf-web` serves ATF as a cockpit in the browser: what needs you, what is in flight, every
+plan's tasks, the details of any task or run, and every agent's terminal; new plans,
+settings and themes. Agents run in ATF's session daemon (no herdr needed; plans running in herdr
+show too). On a remote dev machine, tunnel one port over SSH. Install: [INSTALL.md](INSTALL.md);
+use: [adapters/web/README.md](adapters/web/README.md).
 
 ## Building a frontend
 

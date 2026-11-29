@@ -6,12 +6,16 @@ without herdr or a terminal. Design: [docs/webui-design.md](../../docs/webui-des
 
 ## Start
 
+Installing, step by step (also for an agent helping you): [INSTALL.md](../../INSTALL.md).
+
 ```sh
 atf-web                     # prints http://localhost:7420/?token=…
 ```
 
-Open the printed URL once: the token sets a cookie, after which `http://localhost:7420`
-is enough. `atf-web url` prints it again. The server listens on 127.0.0.1 only.
+Open the printed URL once per browser: the token sets a cookie for a year, after which
+`http://localhost:7420` is enough. `atf-web url` prints it again. The server listens on
+127.0.0.1 only and answers requests addressed to `localhost` only (a web page cannot reach
+it under a name of its own).
 
 On a remote machine (a devpod), tunnel the one port and open the URL locally:
 
@@ -22,12 +26,16 @@ ssh -L 7420:localhost:7420 <devpod>
 `atf-web` starts ATF's session daemon (`atf-sessiond`) if it is not running, and runs the
 supervisor: finished agents are closed, an idle coordinator is nudged when something
 needs it. Agents run in the daemon, so they keep running when you close the page or
-restart `atf-web`. Pick the agent kind in `~/.config/atf/config.toml`:
+restart `atf-web`. Pick the agent kind in the settings (`,`) or in `~/.config/atf/config.toml`:
 
 ```toml
 [sessions]
 agent_kind = "copilot"   # pi | copilot | opencode | claude | codex
 ```
+
+Plans that run in **herdr** show here too: their coordinators and agents count as running,
+and their panes are mirrored in the terminal panel (typed into as well; herdr keeps the
+pane's size).
 
 ## Demos
 
@@ -118,13 +126,31 @@ Plans that need you come first, then those at work, then the quiet ones.
 Panel sizes are dragged on the lines between them and remembered, as are the details
 shown and the terminal.
 
+- **Focus on one plan** (`F`, then `F`; or ◎ on a plan's header): every panel and the
+  terminal list show that plan only; the top bar still counts what needs you in the others
+  and takes you there. `F` then `t` / `w` opens the plan, focused, in a new browser tab or
+  window (a second screen). In focus, `g` and `C` bring up its coordinator.
+- **New plan** (`+` on Plans, or the search): where it goes (a preconfigured place, a project,
+  any folder, picked with a folder browser) and how it starts (a coordinator to talk it
+  through, or the plan created now), with the coordinator's harness, model and thinking level.
+- **Settings** (`,` or ⚙): this browser's (terminal font, herdr panes' scale, layout), yours
+  (`~/.config/atf/config.toml`: theme, places, diff viewer, notifications, harness and models),
+  herdr's, and a project's (its harness). A change applies at once; the file keeps its comments.
+- **Themes:** Catppuccin (four flavours), IntelliJ IDEA's (Dark, Light, Darcula, classic Light),
+  Dracula, One Dark, Nord, Gruvbox, Solarized; Settings › Yours › Theme, or `>theme` in the search.
+- **The details, wider** (`f` or ⤢): over all the panels; the terminal stays.
+
 ## Keys
 
 | key | |
 |---|---|
-| `⌘K` / `ctrl+K` | search: plans, tasks, documents, agents, commands |
+| `⌘K` / `ctrl+K` | search everything; `>` commands, `#` plans and tasks, `/` documents, `:` terminals, `?` keys (Tab: the next) |
+| `>` | search the commands (each with its key where it works) |
 | `alt+1` … `alt+9` | the coordinators' terminals, in the order of the plans |
-| `C` | the coordinator of the plan you are at (the details', else the terminal's) |
+| `C` | the coordinator of the plan you are at (the details', else the one in focus, else the terminal's); `g` too with no details open |
+| `F` | the focus menu: `F` focus here / all plans again, `t` a new tab, `w` a new window |
+| `f` | the details over all the panels, or back |
+| `,` | settings |
 | `ctrl+\`` | hide / show the terminal |
 | `ctrl+shift+\`` | a new shell (in the shown plan's project, else your home folder) |
 | `alt+shift+1` … `4` | show / hide Plans, Needs you, Your tasks, the terminal |
@@ -143,5 +169,5 @@ what needs you while the page is in the background; the tab title counts it.
 
 ## Not yet
 
-Starting a new plan from the browser, project setup, settings and themes
-(docs/webui-design.md §12, phase 5); the file browser, reviews on diffs, several users.
+A file browser for the projects, reviews on diffs, several users (a login in front of a
+shared server).
