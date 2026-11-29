@@ -626,13 +626,20 @@ export default function mount(host, atf) {
     const text = typeof f?.text === 'string' ? f.text : '';
     const lines = (text.endsWith('\n') ? text.slice(0, -1) : text).split('\n');
     const source = S.mode.get(path) !== 'rendered' || !/\.(md|markdown)$/i.test(path);
-    const line = source && text ? S.cursor.get(path) || 1 : null;
+    const dv = S.diff.get(path);
+    const drow = dv?.rows?.[dv.cur ?? 0];
+    const line = dv ? (drow ? drow.nw ?? drow.old ?? null : null) : source && text ? S.cursor.get(path) || 1 : null;
     const box = el('textarea', { class: 'fx-field', rows: '3', placeholder: 'your question…' });
     const send = () => {
       const q = box.value.trim();
       if (!q) return;
       let msg = `About the file ${path} (in ${S.root})`;
-      if (line) {
+      if (dv && drow) {
+        // in a task's diff: the diff lines around the cursor (new | old line numbers)
+        const i = dv.cur ?? 0;
+        const snip = dv.rows.slice(Math.max(0, i - 3), i + 4).map((r) => `${r === drow ? '>' : ' '} ${String(r.old ?? '').padStart(4)} ${String(r.nw ?? '').padStart(4)}  ${r.text}`).join('\n');
+        msg += `, in ${dv.task ? `what ${dv.task} changed` : "the plan's changes"} (a diff; old and new line numbers), at line ${line} (the cursor, marked >):\n\n${snip}\n\n`;
+      } else if (line) {
         const a = Math.max(1, line - 3);
         const b = Math.min(lines.length, line + 3);
         const w = String(b).length;
@@ -670,7 +677,9 @@ export default function mount(host, atf) {
     const b = busy(path);
     if (b.length) atf.toast(`careful: ${b.map((m) => m.task).join(', ')} in progress changed this file`, true);
     const md = /\.(md|markdown)$/i.test(path) && S.mode.get(path) === 'rendered';
-    const id = await atf.edit(S.root, path, md ? 1 : S.cursor.get(path) || 1);
+    const dv = S.diff.get(path);
+    const drow = dv?.rows?.[dv.cur ?? 0];
+    const id = await atf.edit(S.root, path, dv ? drow?.nw ?? drow?.old ?? 1 : md ? 1 : S.cursor.get(path) || 1);
     if (id) S.editing.add(path);
   }
   setInterval(async () => {
@@ -692,6 +701,83 @@ export default function mount(host, atf) {
       (t) => ((dv.text = t), S.diff.get(path) === dv && S.tab === path && drawMain()),
       (e) => ((dv.error = e.message), (dv.text = ''), S.diff.get(path) === dv && S.tab === path && drawMain()),
     );
+  }
+
+  /** A unified diff of one file as rows: {cls, old, nw (line numbers), text}. */
+  function diffRows(text) {
+    const rows = [];
+    let o = 0;
+    let n = 0;
+    for (const line of text.split('\n')) {
+      if (/^(diff --git |index |--- |\+\+\+ |new file|deleted file|similarity|rename |old mode|new mode)/.test(line)) continue;
+      const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+      if (m) {
+        o = Number(m[1]);
+        n = Number(m[2]);
+        rows.push({ cls: 'dhunk', old: null, nw: null, text: line });
+      } else if (line.startsWith('+')) rows.push({ cls: 'dadd', old: null, nw: n++, text: line });
+      else if (line.startsWith('-')) rows.push({ cls: 'ddel', old: o++, nw: null, text: line });
+      else if (line.startsWith('\\')) rows.push({ cls: 'dmeta', old: null, nw: null, text: line });
+      else if (line || rows.length) rows.push({ cls: '', old: o++, nw: n++, text: line });
+    }
+    while (rows.length && !rows.at(-1).text && rows.at(-1).cls === '') rows.pop();
+    return rows;
+  }
+  /** The diff: old and new line numbers, the line; the cursor's row marked. */
+  function diffEl(dv) {
+    dv.rows ??= diffRows(dv.text);
+    dv.cur = Math.min(dv.cur ?? 0, Math.max(0, dv.rows.length - 1));
+    return el(
+      'div',
+      { class: 'fx-diff' },
+      el(
+        'div',
+        { class: 'fx-dlines' },
+        dv.rows.map((r, i) => el('div', { class: `fx-drow ${r.cls}${i === dv.cur ? ' cur' : ''}`, 'data-i': String(i) }, el('span', { class: 'no' }, r.old ?? ''), el('span', { class: 'no' }, r.nw ?? ''), el('span', { class: 'tx' }, r.text || ' '))),
+      ),
+    );
+  }
+  /** The cursor in the diff: the keys of the file view (j k, arrows, Page, Home/End, gg G), a click; Esc back to the file. */
+  function diffCursor(view, dv, path, posEl) {
+    const pos = () => {
+      const r = dv.rows?.[dv.cur];
+      if (posEl) posEl.textContent = r ? `${r.nw != null ? `Ln ${r.nw}` : r.old != null ? `old Ln ${r.old}` : '—'} · row ${dv.cur + 1} / ${dv.rows.length}` : '';
+    };
+    const place = (i, scroll = true) => {
+      if (!dv.rows?.length) return;
+      dv.cur = Math.max(0, Math.min(dv.rows.length - 1, i));
+      for (const x of view.querySelectorAll('.fx-drow.cur')) x.classList.remove('cur');
+      const row = view.querySelector(`.fx-drow[data-i="${dv.cur}"]`);
+      row?.classList.add('cur');
+      if (scroll) row?.scrollIntoView({ block: 'nearest' });
+      pos();
+    };
+    pos();
+    view.addEventListener('click', (e) => {
+      const row = e.target.closest('.fx-drow');
+      if (row) place(Number(row.dataset.i), false);
+    });
+    let gTimer = null;
+    view.addEventListener('keydown', (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === 'Escape') return e.preventDefault(), e.stopPropagation(), S.diff.delete(path), drawMain();
+      if (e.key === 'a') return e.preventDefault(), e.stopPropagation(), ask(path);
+      if (e.key === 'E') return e.preventDefault(), e.stopPropagation(), editFile(path);
+      const rowH = view.querySelector('.fx-drow')?.offsetHeight || 18;
+      const page = Math.max(1, Math.floor(view.clientHeight / rowH) - 2);
+      if (e.key === 'g') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (gTimer) (clearTimeout(gTimer), (gTimer = null), place(0));
+        else gTimer = setTimeout(() => ((gTimer = null), atf.goCoordinator()), 400);
+        return;
+      }
+      const to = { ArrowDown: dv.cur + 1, j: dv.cur + 1, ArrowUp: dv.cur - 1, k: dv.cur - 1, PageDown: dv.cur + page, PageUp: dv.cur - page, Home: 0, End: Infinity, G: Infinity }[e.key];
+      if (to == null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      place(to === Infinity ? dv.rows.length - 1 : to);
+    });
   }
 
   function drawMain() {
@@ -739,7 +825,7 @@ export default function mount(host, atf) {
     // a task's diff of this file, in place of the file (the diff link by its task)
     const dv = S.diff.get(path);
     const who = dv && (dv.task ? `${dv.task} (${dv.title})` : `the plan ${dv.title}`);
-    if (dv) body = dv.text == null ? el('p', { class: 'fx-meta' }, `the changes of ${who}: loading…`) : dv.error ? el('p', { class: 'fx-meta err' }, dv.error) : el('div', {}, el('p', { class: 'fx-meta' }, `What ${who} changed in this file`), dv.text.trim() ? atf.render.diff(dv.text) : el('p', { class: 'fx-meta' }, 'No changes.'));
+    if (dv) body = dv.text == null ? el('p', { class: 'fx-meta' }, `the changes of ${who}: loading…`) : dv.error ? el('p', { class: 'fx-meta err' }, dv.error) : el('div', {}, el('p', { class: 'fx-meta' }, `What ${who} changed in this file`), dv.text.trim() ? diffEl(dv) : el('p', { class: 'fx-meta' }, 'No changes.'));
     const lineCount = f && typeof f.text === 'string' ? (f.text.endsWith('\n') ? f.text.slice(0, -1) : f.text).split('\n').length : 0;
     const codeEl = body?.classList?.contains('code') ? body : null; // the source view (a cursor there)
     // focusable: a click into it gives it the focus (marked), the keys scroll it
@@ -747,7 +833,7 @@ export default function mount(host, atf) {
     const view = el('div', { class: 'fx-body', tabindex: '0' }, body);
     main.replaceChildren(tabs, head, view);
     if (keepFocus) view.focus({ preventScroll: true });
-    if (dv) view.addEventListener('keydown', (e) => e.key === 'Escape' && (e.preventDefault(), e.stopPropagation(), S.diff.delete(path), drawMain()));
+    if (dv) diffCursor(view, dv, path, head.querySelector('.fx-pos'));
     else cursorOn(view, codeEl, path, lineCount, head.querySelector('.fx-pos'));
   }
 
