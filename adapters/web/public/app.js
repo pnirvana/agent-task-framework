@@ -110,7 +110,7 @@ const swatch = (t) => h('span', { class: 'swatch', style: `background:${t.bg};co
  * This browser's look (Settings › This browser): the terminals' font size and weight, the
  * herdr panes' scale, as CSS variables (theme-boot.js sets them before the page paints).
  */
-const LOOK = { fontSize: 13, fontWeight: 200, mirrorScale: 1, gpu: true };
+const LOOK = { fontSize: 13, fontWeight: 200, mirrorScale: 1, gpu: true, pointerX: 0 };
 const look = () => ({ ...LOOK, ...store.get('look', {}) });
 function setLook(l) {
   store.set('look', l);
@@ -136,7 +136,13 @@ function checkSelection() {
   aim.addEventListener('mousedown', (e) => {
     const r = aim.querySelector('.mark').getBoundingClientRect();
     const dx = e.clientX - (r.left + r.width / 2);
-    aimOut.textContent = `Aiming: the click landed ${Math.abs(dx).toFixed(1)} px ${dx < 0 ? 'left of' : 'right of'} the line (pixel ratio ${f(devicePixelRatio)})`;
+    const fix = Math.round(-dx * 10) / 10;
+    aimOut.replaceChildren(
+      `Aiming: the click landed ${Math.abs(dx).toFixed(1)} px ${dx < 0 ? 'left of' : 'right of'} the line (pixel ratio ${f(devicePixelRatio)}). `,
+      Math.abs(dx) >= 2
+        ? h('button', { class: 'btn', title: 'Settings › This browser › Pointer offset', onclick: () => (setLook({ ...look(), pointerX: fix }), toast(`the terminals now correct the pointer by ${fix} px (this browser)`)) }, `Correct by ${fix > 0 ? '+' : ''}${fix} px in the terminals`)
+        : 'On target: the pointer is not off.',
+    );
   });
   const m = terms.measure((r) =>
     lines.append(
@@ -728,6 +734,7 @@ const dedupe = (list) => {
 // ---------------------------------------------------------------- terminals
 const terms = createTerms({
   gpu: () => look().gpu !== false,
+  pointerX: () => Number(look().pointerX) || 0,
   onLeave: () => document.activeElement?.blur(),
   onFocus: (id) => {
     if (!id) return;

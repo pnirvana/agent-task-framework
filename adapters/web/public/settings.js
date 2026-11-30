@@ -74,6 +74,12 @@ function browserForm(v) {
         look.gpu === false ? 'this browser’s' : 'default',
         'Who draws the terminals. The browser: slower with a lot of output; try it if a selection starts a letter off. For terminals opened after the change (reload the page for all).',
       ),
+      row(
+        'Pointer offset (px)',
+        number(look.pointerX ?? 0, -40, 40, 0.1, (x) => set('pointerX', x)),
+        look.pointerX ? 'this browser’s' : 'default',
+        'Where a remote desktop shifts clicks off the arrow: added to the mouse position in the terminals (selection). Measure it with ⌘K › Terminal: check the selection. 0: none.',
+      ),
       row('herdr panes, scale', number(look.mirrorScale, 0.5, 1.5, 0.05, (x) => set('mirrorScale', x)), look.mirrorScale === 1 ? 'default' : 'this browser’s', 'Mirrored herdr panes: their font, times the terminals’ (they scroll when bigger).'),
     ]),
     section('Layout', [row('Panels', h('button', { class: 'btn', onclick: () => confirm('Reset the panels’ sizes, what is shown and hidden, and the details’ width?') && ctx.resetLayout() }, 'Reset the layout'), '', 'Sizes of the panels and the terminal, hidden panels, the details’ width: back to how they start.')]),

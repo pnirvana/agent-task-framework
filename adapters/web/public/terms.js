@@ -56,7 +56,7 @@ const THEME_KEYS = ['background', 'foreground', 'cursor', 'selection', 'black', 
 const theme = () => Object.fromEntries(THEME_KEYS.map((k) => [k === 'selection' ? 'selectionBackground' : k, v(k)]));
 
 /** `onLeave()`: ctrl+] left a terminal. `onState(up)`: the connection. `onFocus(id|null)`. */
-export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = () => {}, gpu = () => true } = {}) {
+export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = () => {}, gpu = () => true, pointerX = () => 0 } = {}) {
   let ws = null;
   const open = new Map(); // session id -> {term, fit, el, attached, size}
   const send = (m) => ws?.readyState === 1 && ws.send(JSON.stringify(m));
@@ -173,6 +173,18 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
     if (t.opened) return;
     t.term.open(t.el);
     t.opened = true;
+    // a pointer shifted by the desktop (a remote session: clicks land a few pixels off the
+    // arrow): this browser's offset is added where xterm reads the mouse (selection, mouse
+    // reports to programs). Settings › This browser › Pointer offset; the selection check measures it.
+    const ms = t.term._core?._mouseService;
+    if (ms && !ms.__atfShifted) {
+      const shift = (e) => (pointerX() ? { clientX: e.clientX + pointerX(), clientY: e.clientY } : e);
+      const gc = ms.getCoords.bind(ms);
+      const gr = ms.getMouseReportCoords.bind(ms);
+      ms.getCoords = (e, ...rest) => gc(shift(e), ...rest);
+      ms.getMouseReportCoords = (e, ...rest) => gr(shift(e), ...rest);
+      ms.__atfShifted = true;
+    }
     // drawn by the GPU (WebGL: box-drawing characters without gaps), unless this browser's
     // settings say the browser draws them (Settings › This browser › Terminal drawing)
     if (gpu())
@@ -245,7 +257,7 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
         t.el.addEventListener(
           'mousedown',
           (e) => {
-            const at = (e.clientX - scr.getBoundingClientRect().left - pad) / cell.width;
+            const at = (e.clientX + pointerX() - scr.getBoundingClientRect().left - pad) / cell.width;
             const row = Math.floor((e.clientY - scr.getBoundingClientRect().top) / cell.height);
             const buf = t.term.buffer.active;
             const line = buf.getLine(buf.viewportY + row)?.translateToString(false) ?? '';
