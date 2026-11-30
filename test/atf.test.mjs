@@ -2093,6 +2093,32 @@ test('herdr spawn: why an agent did not start, from its pane', async () => {
   assert.equal(startFailure('pi', '', '/p'), '');
 });
 
+test('herdr: a plan\'s coordinator is only an agent known to work in its project (names repeat across projects)', async () => {
+  const { dir } = sandbox(); // a plan whose coordinator is "lead" (the sandbox's actor), not running
+  const root = path.join(dir, '.atf');
+  const { loadPlan, listPlanIds } = await import('../src/store.mjs');
+  const st = { ...loadPlan(root, listPlanIds(root)[0]), root };
+  assert.equal(st.coordinator, 'lead');
+  const saved = { ...process.env };
+  process.env.HERDR_ENV = '1';
+  delete process.env.HERDR_SOCKET_PATH;
+  try {
+    const { coordinatorOf } = await import('../adapters/herdr/lib/attention.mjs');
+    const idx = (...list) => ({ agents: new Map(list.flatMap((a) => [[`pane:${a.pane_id}`, a], [`names:${a.name}`, [a]]])), sinceOf: () => 0 });
+    const lead = (cwd) => ({ name: 'lead', pane_id: 'w9:p1', agent_status: 'idle', ...(cwd ? { cwd } : {}) });
+    // another project's "lead": next to it, above it, or where herdr does not say: not this plan's
+    assert.equal(coordinatorOf(idx(lead(path.join(path.dirname(dir), 'other-project'))), st).live, null, 'a sibling project');
+    assert.equal(coordinatorOf(idx(lead(path.dirname(dir))), st).live, null, 'a folder above the project');
+    assert.equal(coordinatorOf(idx(lead(null)), st).live, null, 'a folder herdr does not report');
+    // its own: in the project, or a folder of it
+    assert.equal(coordinatorOf(idx(lead(dir)), st).live?.handle, 'w9:p1');
+    assert.equal(coordinatorOf(idx(lead(path.join(dir, 'src'))), st).live?.handle, 'w9:p1');
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
+});
+
 test('§15 changes: snapshots per task, work package and plan; overlaps; the repo stays untouched', () => {
   const { dir, env, run } = sandbox();
   const app = path.join(dir, 'app');

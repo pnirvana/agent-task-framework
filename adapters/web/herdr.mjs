@@ -11,7 +11,7 @@ import net from 'node:net';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { inProject } from '../herdr/lib/herdr.mjs';
+import { worksIn } from '../herdr/lib/herdr.mjs';
 
 /** herdr's socket: $ATF_HERDR_SOCKET ('' turns herdr off), else herdr's own, if it runs. */
 export function herdrSocket(env = process.env) {
@@ -83,7 +83,7 @@ export function herdrWatch(socket, { intervalMs = 2000, onChange = () => {} } = 
   /** The herdr agent of an ATF actor in plan `st`: by the pane it wrote from, else by name in the project. */
   function find(st, actorId) {
     const actor = st.actors?.[actorId];
-    const here = (a) => !!a && inProject(a, st.root);
+    const here = (a) => !!a && worksIn(a, st.root); // inside the project for sure (names repeat, panes are reused)
     const byPane = actor?.ctx?.herdr_pane && agents.find((a) => a.pane_id === actor.ctx.herdr_pane);
     return [byPane, ...agents.filter((a) => a.name === actorId)].find(here) || null;
   }

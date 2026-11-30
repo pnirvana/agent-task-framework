@@ -164,6 +164,19 @@ export function inProject(agent, root) {
   return !cwd || cwd === projDir || cwd.startsWith(projDir + path.sep) || projDir.startsWith(cwd + path.sep);
 }
 
+/**
+ * Does a herdr agent work in this project, for sure: its directory is known and inside the
+ * project (not above it, not unknown). What finds a plan's agents (its coordinator) uses
+ * this: a name alone is not enough, names repeat across projects ("lead", "coordinator").
+ * inProject() above is the lenient one, for refusing to touch another project's agent.
+ */
+export function worksIn(agent, root) {
+  if (!root) return true;
+  const projDir = path.dirname(root);
+  const cwd = agent?.foreground_cwd || agent?.cwd;
+  return !!cwd && (cwd === projDir || cwd.startsWith(projDir + path.sep));
+}
+
 /** Live named herdr agents by name; with `root`, only those working in that project. */
 export function liveAgents(root = null) {
   const m = new Map();

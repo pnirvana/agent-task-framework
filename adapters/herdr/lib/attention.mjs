@@ -2,7 +2,7 @@
 // the notifications (notify.mjs) call these with herdr's agent index:
 // `raw` = {agents: agentIndex() map, sinceOf(pane) -> ms since that pane's agent has its status}.
 import * as core from '../../../src/attention.mjs';
-import { sameServer, inProject, inHerdr } from './herdr.mjs';
+import { sameServer, worksIn, inHerdr } from './herdr.mjs';
 
 export { STALE_MS, WAITING_MS } from '../../../src/attention.mjs';
 
@@ -14,9 +14,9 @@ export function herdrLiveness(raw) {
     local: sameServer,
     agent(st, actorId) {
       const actor = st.actors[actorId];
-      // names repeat across projects (every project may have a "coordinator"): an agent
-      // working in another project's directory is not this plan's
-      const here = (x) => !!x && inProject(x, st.root);
+      // names repeat across projects (every project may have a "coordinator"), panes are
+      // reused: only an agent known to work inside this plan's project is this plan's
+      const here = (x) => !!x && worksIn(x, st.root);
       const byPane = actor?.ctx?.herdr_pane && raw.agents.get(`pane:${actor.ctx.herdr_pane}`);
       const a = [byPane, ...(raw.agents.get(`names:${actorId}`) || [])].find(here);
       if (!a) return null;
