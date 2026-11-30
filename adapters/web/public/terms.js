@@ -5,6 +5,28 @@
 import { Terminal } from './vendor/xterm/xterm.mjs';
 import { FitAddon } from './vendor/xterm/addon-fit.mjs';
 import { WebglAddon } from './vendor/xterm/addon-webgl.mjs';
+import { menu, toast } from './util.js';
+
+const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+/** Copy (⌘C on a Mac, ctrl+shift+C elsewhere: ctrl+C stays the interrupt) and paste (⌘V, ctrl+shift+V). */
+const isCopy = (e) => e.key?.toLowerCase() === 'c' && (MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && e.shiftKey);
+const isPaste = (e) => e.key?.toLowerCase() === 'v' && (MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && e.shiftKey);
+function copyFrom(term) {
+  const text = term.getSelection();
+  if (!text) return false;
+  navigator.clipboard?.writeText(text).then(
+    () => toast(`copied ${text.length < 60 ? `“${text.trim()}”` : `${text.split('\n').length} line${text.includes('\n') ? 's' : ''}`}`),
+    () => toast('could not copy: the browser did not allow it', true),
+  );
+  return true;
+}
+function pasteInto(term) {
+  if (!navigator.clipboard?.readText) return toast('pasting: this browser does not let the page read the clipboard (use its own Paste)', true);
+  navigator.clipboard.readText().then(
+    (t) => t && term.paste(t), // bracketed paste when the program asked for it
+    () => toast('could not paste: the browser did not allow reading the clipboard', true),
+  );
+}
 
 const css = getComputedStyle(document.documentElement);
 const v = (n) => css.getPropertyValue(`--term-${n}`).trim();
@@ -85,7 +107,9 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
     if (open.has(id)) return open.get(id);
     const el = document.createElement('div');
     el.className = 'term';
-    const term = new Terminal({ ...fontOpts(), theme: theme(), cursorBlink: true, scrollback: 10000, allowProposedApi: true });
+    // macOptionClickForcesSelection: option+drag selects even while the program takes the mouse
+    // (agents do); elsewhere alt+drag does (altClickMovesCursor off)
+    const term = new Terminal({ ...fontOpts(), theme: theme(), cursorBlink: true, scrollback: 10000, allowProposedApi: true, macOptionClickForcesSelection: true, altClickMovesCursor: false });
     const fitAddon = new FitAddon();
     term.loadAddon(fitAddon);
     const t = { term, fit: fitAddon, el, attached: false, size: '', opened: false };
@@ -97,8 +121,23 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
         onLeave(id);
         return false;
       }
+      // copy and paste, ours: the selection to the clipboard, the clipboard in (no double paste)
+      if (isCopy(e)) {
+        if (e.type === 'keydown' && term.hasSelection()) (e.preventDefault(), copyFrom(term));
+        return false; // never to the program (ctrl+C alone stays its interrupt)
+      }
+      // paste: the browser's own paste event (no clipboard permission needed) reaches xterm's
+      // input, which pastes it (bracketed when the program asked); the key itself is not sent
+      if (isPaste(e)) return false;
       return true;
     });
+    // a right click: copy (with a selection) and paste
+    el.addEventListener('contextmenu', (e) =>
+      menu(e, [
+        { label: 'Copy', key: MAC ? '⌘C' : 'ctrl+shift+C', run: () => copyFrom(term) || toast('nothing selected (drag, or option+drag over a program that takes the mouse)', true) },
+        { label: 'Paste', key: MAC ? '⌘V' : 'ctrl+shift+V', run: () => (pasteInto(term), term.focus()) },
+      ]),
+    );
     term.onData((data) => send({ op: 'input', id, data }));
     term.onBinary((data) => send({ op: 'input', id, data }));
     term.textarea?.addEventListener?.('focus', () => onFocus(id));
