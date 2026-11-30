@@ -132,17 +132,22 @@ function checkSelection() {
   box.append(h('button', { class: 'icon close', title: 'close', onclick: () => box.remove() }, '×'), h('b', {}, 'Terminal selection check'), lines);
   // aiming outside the terminal: is the pointer itself off? (a remote desktop may shift it)
   const aim = h('div', { class: 'aim', title: 'click exactly on the line' }, h('span', { class: 'mark' }));
-  const aimOut = h('div', { class: 'meta' }, 'Aiming: click exactly on the thin line above.');
+  const aimOut = h('div', { class: 'meta' }, 'Aiming: click exactly on the thin line above, three times.');
+  const shots = []; // how far each click landed from the line (px): three, averaged
   aim.addEventListener('mousedown', (e) => {
     const r = aim.querySelector('.mark').getBoundingClientRect();
-    const dx = e.clientX - (r.left + r.width / 2);
+    shots.push(e.clientX - (r.left + r.width / 2));
+    const side = (d) => `${Math.abs(d).toFixed(1)} px ${d < 0 ? 'left' : 'right'}`;
+    if (shots.length < 3) return (aimOut.textContent = `Aiming: click ${shots.length} landed ${side(shots.at(-1))} of the line; ${3 - shots.length} more.`);
+    const dx = shots.slice(-3).reduce((a, b) => a + b, 0) / 3;
     const fix = Math.round(-dx * 10) / 10;
     aimOut.replaceChildren(
-      `Aiming: the click landed ${Math.abs(dx).toFixed(1)} px ${dx < 0 ? 'left of' : 'right of'} the line (pixel ratio ${f(devicePixelRatio)}). `,
+      `Aiming: ${shots.slice(-3).map(side).join(', ')} → on average ${side(dx)} of the line (pixel ratio ${f(devicePixelRatio)}). `,
       Math.abs(dx) >= 2
-        ? h('button', { class: 'btn', title: 'Settings › This browser › Pointer offset', onclick: () => (setLook({ ...look(), pointerX: fix }), toast(`the terminals now correct the pointer by ${fix} px (this browser)`)) }, `Correct by ${fix > 0 ? '+' : ''}${fix} px in the terminals`)
+        ? h('button', { class: 'btn', title: 'Settings › This browser › Pointer offset (terminals opened after it)', onclick: () => (setLook({ ...look(), pointerX: fix }), toast(`the terminals now correct the pointer by ${fix} px (this browser; reload for terminals already open)`)) }, `Correct by ${fix > 0 ? '+' : ''}${fix} px in the terminals`)
         : 'On target: the pointer is not off.',
     );
+    shots.length = 0; // three more for a new measure
   });
   const m = terms.measure((r) =>
     lines.append(
