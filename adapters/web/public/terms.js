@@ -135,7 +135,7 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
     const el = document.createElement('div');
     el.className = 'term';
     // macOptionClickForcesSelection: option+drag selects even while the program takes the mouse
-    // (agents do); elsewhere alt+drag does (altClickMovesCursor off)
+    // (agents do); elsewhere xterm's own shift+drag does
     const term = new Terminal({ ...fontOpts(), theme: theme(), cursorBlink: true, scrollback: 10000, allowProposedApi: true, macOptionClickForcesSelection: true, altClickMovesCursor: false });
     const fitAddon = new FitAddon();
     term.loadAddon(fitAddon);
@@ -160,10 +160,21 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
       if (isPaste(e)) return false;
       return true;
     });
+    // OSC 52: a program copies (pi selects with the mouse and copies itself): to the clipboard,
+    // as a native terminal does; reading the clipboard this way ('?') is not answered
+    term.parser.registerOscHandler(52, (data) => {
+      const b64 = data.slice(data.indexOf(';') + 1);
+      if (!b64 || b64 === '?') return true;
+      try {
+        const text = new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+        if (text) writeClipboard(text).then(() => toast(`copied ${text.length < 60 ? `“${text.trim()}”` : `${text.split('\n').length} lines`}`), () => toast('the program copied, but the browser did not allow the clipboard', true));
+      } catch {}
+      return true;
+    });
     // a right click: copy (with a selection) and paste
     el.addEventListener('contextmenu', (e) =>
       menu(e, [
-        { label: 'Copy', key: MAC ? '⌘C' : 'ctrl+C', run: () => copyFrom(term) || toast('nothing selected (drag, or option+drag over a program that takes the mouse)', true) },
+        { label: 'Copy', key: MAC ? '⌘C' : 'ctrl+C', run: () => copyFrom(term) || toast(`nothing selected: drag, or ${MAC ? 'option' : 'shift'}+drag over a program that takes the mouse (pi copies what you drag itself)`, true) },
         { label: 'Paste', key: MAC ? '⌘V' : 'ctrl+V', run: () => (pasteInto(term), term.focus()) },
       ]),
     );
