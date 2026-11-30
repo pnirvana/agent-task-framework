@@ -130,9 +130,18 @@ function checkSelection() {
   const box = h('div', { id: 'selcheck', class: 'selcheck' });
   const lines = h('div', {});
   box.append(h('button', { class: 'icon close', title: 'close', onclick: () => box.remove() }, '×'), h('b', {}, 'Terminal selection check'), lines);
+  // aiming outside the terminal: is the pointer itself off? (a remote desktop may shift it)
+  const aim = h('div', { class: 'aim', title: 'click exactly on the line' }, h('span', { class: 'mark' }));
+  const aimOut = h('div', { class: 'meta' }, 'Aiming: click exactly on the thin line above.');
+  aim.addEventListener('mousedown', (e) => {
+    const r = aim.querySelector('.mark').getBoundingClientRect();
+    const dx = e.clientX - (r.left + r.width / 2);
+    aimOut.textContent = `Aiming: the click landed ${Math.abs(dx).toFixed(1)} px ${dx < 0 ? 'left of' : 'right of'} the line (pixel ratio ${f(devicePixelRatio)})`;
+  });
   const m = terms.measure((r) =>
     lines.append(
       h('div', {}, `pressed in cell ${f(r.pressedCell)} → selection starts at cell ${r.startCell ?? '–'}`),
+      h('div', { class: 'mono' }, 'there: ', r.around.map((x) => h('span', { class: x.cell === Math.floor(r.pressedCell) ? 'hit' : '' }, `${x.cell} '${x.ch}'  `))),
       h('div', { class: 'meta' }, r.startCell == null ? 'no selection' : r.startCell === Math.floor(r.pressedCell) ? 'the cell pressed: right' : r.startCell === Math.floor(r.pressedCell) + 1 ? 'the next cell (pressed in its right half: as intended)' : `off by ${r.startCell - Math.floor(r.pressedCell)} cell(s)`),
     ),
   );
@@ -141,6 +150,8 @@ function checkSelection() {
     h('div', {}, `drawn by: ${m.renderer} · pixel ratio ${f(m.dpr)} · font ${m.fontSize}px`),
     h('div', {}, `letter width ${f(m.charW)} px · cell width ${f(m.cellW)} px · padding ${f(m.pad, 0)} px · ${m.cols} columns`),
     h('div', { class: 'meta' }, 'Now drag over a word in this terminal, starting on its first letter.'),
+    aim,
+    aimOut,
   );
   document.body.append(box);
 }

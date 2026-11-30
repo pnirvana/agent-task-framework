@@ -246,7 +246,12 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
           'mousedown',
           (e) => {
             const at = (e.clientX - scr.getBoundingClientRect().left - pad) / cell.width;
-            const up = () => (removeEventListener('mouseup', up), setTimeout(() => onDrag({ pressedCell: at, startCell: t.term.getSelectionPosition()?.start?.x ?? null }), 50));
+            const row = Math.floor((e.clientY - scr.getBoundingClientRect().top) / cell.height);
+            const buf = t.term.buffer.active;
+            const line = buf.getLine(buf.viewportY + row)?.translateToString(false) ?? '';
+            const c = Math.floor(at);
+            const around = [-2, -1, 0, 1, 2].map((d) => ({ cell: c + d, ch: line[c + d] ?? '' })).filter((x) => x.cell >= 0);
+            const up = () => (removeEventListener('mouseup', up), setTimeout(() => onDrag({ pressedCell: at, startCell: t.term.getSelectionPosition()?.start?.x ?? null, around }), 50));
             addEventListener('mouseup', up);
           },
           { once: true, capture: true },

@@ -721,3 +721,6 @@ select option, select optgroup { background: var(--mantle); color: var(--fg); }
 /* the terminal selection check (⌘K › Terminal: check the selection) */
 .selcheck { position: fixed; right: 24px; bottom: calc(min(var(--h-terms), 100vh - 163px) + 16px); z-index: 25; max-width: 520px; background: var(--mantle); border: 1px solid var(--accent); border-radius: var(--radius); padding: 10px 14px; box-shadow: 0 8px 28px #0008; font-size: 12.5px; display: flex; flex-direction: column; gap: 4px; }
 .selcheck .close { position: absolute; top: 4px; right: 6px; }
+.selcheck .aim { position: relative; height: 26px; margin-top: 6px; background: var(--base); border-radius: 4px; cursor: crosshair; }
+.selcheck .aim .mark { position: absolute; left: 50%; top: 3px; bottom: 3px; width: 1px; background: var(--accent); }
+.selcheck .hit { color: var(--crust); background: var(--accent); }
