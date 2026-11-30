@@ -68,6 +68,12 @@ function browserForm(v) {
         look.fontWeight === 200 ? 'default' : 'this browser’s',
         'Light themes may read better with Light or Regular.',
       ),
+      row(
+        'Terminal drawing',
+        h('select', { class: 'field', onchange: (e) => set('gpu', e.target.value === 'gpu') }, h('option', { value: 'gpu', selected: look.gpu !== false ? true : null }, 'GPU (WebGL)'), h('option', { value: 'dom', selected: look.gpu === false ? true : null }, 'the browser (DOM)')),
+        look.gpu === false ? 'this browser’s' : 'default',
+        'Who draws the terminals. The browser: slower with a lot of output; try it if a selection starts a letter off. For terminals opened after the change (reload the page for all).',
+      ),
       row('herdr panes, scale', number(look.mirrorScale, 0.5, 1.5, 0.05, (x) => set('mirrorScale', x)), look.mirrorScale === 1 ? 'default' : 'this browser’s', 'Mirrored herdr panes: their font, times the terminals’ (they scroll when bigger).'),
     ]),
     section('Layout', [row('Panels', h('button', { class: 'btn', onclick: () => confirm('Reset the panels’ sizes, what is shown and hidden, and the details’ width?') && ctx.resetLayout() }, 'Reset the layout'), '', 'Sizes of the panels and the terminal, hidden panels, the details’ width: back to how they start.')]),

@@ -56,7 +56,7 @@ const THEME_KEYS = ['background', 'foreground', 'cursor', 'selection', 'black', 
 const theme = () => Object.fromEntries(THEME_KEYS.map((k) => [k === 'selection' ? 'selectionBackground' : k, v(k)]));
 
 /** `onLeave()`: ctrl+] left a terminal. `onState(up)`: the connection. `onFocus(id|null)`. */
-export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = () => {} } = {}) {
+export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = () => {}, gpu = () => true } = {}) {
   let ws = null;
   const open = new Map(); // session id -> {term, fit, el, attached, size}
   const send = (m) => ws?.readyState === 1 && ws.send(JSON.stringify(m));
@@ -173,10 +173,14 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
     if (t.opened) return;
     t.term.open(t.el);
     t.opened = true;
+    // drawn by the GPU (WebGL: box-drawing characters without gaps), unless this browser's
+    // settings say the browser draws them (Settings › This browser › Terminal drawing)
+    if (gpu())
     try {
       const gl = new WebglAddon(); // draws box-drawing characters itself: lines without gaps
       gl.onContextLoss(() => gl.dispose());
       t.term.loadAddon(gl);
+      t.gl = true;
     } catch (e) {
       console.warn('atf: WebGL renderer unavailable, using the DOM renderer', e);
     }
@@ -226,6 +230,29 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
       for (const el of host.querySelectorAll(':scope > .term')) el.classList.remove('on');
     },
     focus: (id) => open.get(id)?.term.focus(),
+    /**
+     * The shown terminal's measures (the selection check): {renderer, dpr, fontSize, charW,
+     * cellW, cols}; onDrag({pressedCell, startCell}) after the next mouse press in it.
+     */
+    measure(onDrag) {
+      const t = [...open.values()].find((x) => x.el.classList.contains('on') && x.el.isConnected);
+      if (!t) return null;
+      const core = t.term._core;
+      const cell = core._renderService?.dimensions?.css?.cell || {};
+      const scr = t.el.querySelector('.xterm-screen');
+      const pad = scr ? parseFloat(getComputedStyle(scr).paddingLeft) || 0 : 0;
+      if (onDrag && scr)
+        t.el.addEventListener(
+          'mousedown',
+          (e) => {
+            const at = (e.clientX - scr.getBoundingClientRect().left - pad) / cell.width;
+            const up = () => (removeEventListener('mouseup', up), setTimeout(() => onDrag({ pressedCell: at, startCell: t.term.getSelectionPosition()?.start?.x ?? null }), 50));
+            addEventListener('mouseup', up);
+          },
+          { once: true, capture: true },
+        );
+      return { renderer: t.gl ? 'GPU (WebGL)' : 'browser (DOM)', dpr: devicePixelRatio, fontSize: t.term.options.fontSize, charW: core._charSizeService?.width, cellW: cell.width, pad, cols: t.term.cols };
+    },
     /** Type `data` into session `id` (as if typed in its terminal). */
     input: (id, data) => (ensure(id), send({ op: 'input', id, data })),
     /** Where session `id` shows now (its element's parent), or null. */

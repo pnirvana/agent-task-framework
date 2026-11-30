@@ -110,7 +110,7 @@ const swatch = (t) => h('span', { class: 'swatch', style: `background:${t.bg};co
  * This browser's look (Settings › This browser): the terminals' font size and weight, the
  * herdr panes' scale, as CSS variables (theme-boot.js sets them before the page paints).
  */
-const LOOK = { fontSize: 13, fontWeight: 200, mirrorScale: 1 };
+const LOOK = { fontSize: 13, fontWeight: 200, mirrorScale: 1, gpu: true };
 const look = () => ({ ...LOOK, ...store.get('look', {}) });
 function setLook(l) {
   store.set('look', l);
@@ -119,6 +119,30 @@ function setLook(l) {
   r.setProperty('--term-font-weight', String(l.fontWeight));
   r.setProperty('--term-mirror-scale', String(l.mirrorScale));
   terms.refont();
+}
+/**
+ * The selection check (a drag that starts a cell off): a box over the terminal with its
+ * measures, then, after a drag in it, the cell pressed and the cell the selection starts at.
+ */
+function checkSelection() {
+  document.getElementById('selcheck')?.remove();
+  const f = (x, d = 2) => (typeof x === 'number' ? x.toFixed(d) : String(x ?? '–'));
+  const box = h('div', { id: 'selcheck', class: 'selcheck' });
+  const lines = h('div', {});
+  box.append(h('button', { class: 'icon close', title: 'close', onclick: () => box.remove() }, '×'), h('b', {}, 'Terminal selection check'), lines);
+  const m = terms.measure((r) =>
+    lines.append(
+      h('div', {}, `pressed in cell ${f(r.pressedCell)} → selection starts at cell ${r.startCell ?? '–'}`),
+      h('div', { class: 'meta' }, r.startCell == null ? 'no selection' : r.startCell === Math.floor(r.pressedCell) ? 'the cell pressed: right' : r.startCell === Math.floor(r.pressedCell) + 1 ? 'the next cell (pressed in its right half: as intended)' : `off by ${r.startCell - Math.floor(r.pressedCell)} cell(s)`),
+    ),
+  );
+  if (!m) return toast('show a terminal first (the panel at the bottom)', true);
+  lines.append(
+    h('div', {}, `drawn by: ${m.renderer} · pixel ratio ${f(m.dpr)} · font ${m.fontSize}px`),
+    h('div', {}, `letter width ${f(m.charW)} px · cell width ${f(m.cellW)} px · padding ${f(m.pad, 0)} px · ${m.cols} columns`),
+    h('div', { class: 'meta' }, 'Now drag over a word in this terminal, starting on its first letter.'),
+  );
+  document.body.append(box);
 }
 /** New plan (in the details): where it goes, how it starts. */
 const openNewPlan = () => drawer.open({ key: 'newplan', kind: 'newplan' });
@@ -692,6 +716,7 @@ const dedupe = (list) => {
 
 // ---------------------------------------------------------------- terminals
 const terms = createTerms({
+  gpu: () => look().gpu !== false,
   onLeave: () => document.activeElement?.blur(),
   onFocus: (id) => {
     if (!id) return;
@@ -1595,6 +1620,7 @@ function paletteItems(wide = false) {
     cmd(`Coordinator of ${planTitle(p)}`, c.tip, () => openCoordinator(p), here?.key === p.key ? 'C' : null, here?.key === p.key ? 1 : 2, h('span', { class: `dot ${c.cls}` }), 'open go to jump switch show terminal chat talk');
   }
   if (S.focus) cmd('Show all plans', 'end the focus', () => setFocus(null), 'F F', 1, '◎');
+  cmd('Terminal: check the selection', 'measures of the terminal shown, then where a drag starts', checkSelection, null, 3, '⌖', 'select selection drag offset mouse diagnose debug');
   for (const p of openPlans()) {
     const at = p.key === here?.key;
     cmd(`Open ${planTitle(p)} in a new tab`, `focused · ${p.project.name}`, () => planInTab(p), at ? 'F t' : null, at ? 1 : 2, '↗', 'break out separate browser tab focus');
