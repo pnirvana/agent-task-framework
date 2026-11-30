@@ -8,13 +8,35 @@ import { WebglAddon } from './vendor/xterm/addon-webgl.mjs';
 import { menu, toast } from './util.js';
 
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
-/** Copy (⌘C on a Mac, ctrl+shift+C elsewhere: ctrl+C stays the interrupt) and paste (⌘V, ctrl+shift+V). */
-const isCopy = (e) => e.key?.toLowerCase() === 'c' && (MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && e.shiftKey);
-const isPaste = (e) => e.key?.toLowerCase() === 'v' && (MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && e.shiftKey);
+/**
+ * Copy: ⌘C on a Mac; elsewhere ctrl+shift+C, or ctrl+C while text is selected (as Windows
+ * Terminal: without a selection ctrl+C stays the interrupt). Paste: ⌘V; ctrl+V or ctrl+shift+V.
+ */
+const isCopy = (e, sel) => e.key?.toLowerCase() === 'c' && !e.altKey && (MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && (e.shiftKey || sel));
+const isPaste = (e) => e.key?.toLowerCase() === 'v' && !e.altKey && (MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey);
+/** Text to the clipboard: the clipboard API, else (http on another host: no API) the old copy command. */
+function writeClipboard(text) {
+  if (navigator.clipboard?.writeText && window.isSecureContext) return navigator.clipboard.writeText(text);
+  return new Promise((resolve, reject) => {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+    const back = document.activeElement;
+    document.body.append(ta);
+    ta.select();
+    let ok = false;
+    try {
+      ok = document.execCommand('copy');
+    } catch {}
+    ta.remove();
+    back?.focus?.();
+    ok ? resolve() : reject(new Error('copy refused'));
+  });
+}
 function copyFrom(term) {
   const text = term.getSelection();
   if (!text) return false;
-  navigator.clipboard?.writeText(text).then(
+  writeClipboard(text).then(
     () => toast(`copied ${text.length < 60 ? `“${text.trim()}”` : `${text.split('\n').length} line${text.includes('\n') ? 's' : ''}`}`),
     () => toast('could not copy: the browser did not allow it', true),
   );
@@ -122,7 +144,7 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
         return false;
       }
       // copy and paste, ours: the selection to the clipboard, the clipboard in (no double paste)
-      if (isCopy(e)) {
+      if (isCopy(e, term.hasSelection())) {
         if (e.type === 'keydown' && term.hasSelection()) (e.preventDefault(), copyFrom(term));
         return false; // never to the program (ctrl+C alone stays its interrupt)
       }
@@ -134,8 +156,8 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
     // a right click: copy (with a selection) and paste
     el.addEventListener('contextmenu', (e) =>
       menu(e, [
-        { label: 'Copy', key: MAC ? '⌘C' : 'ctrl+shift+C', run: () => copyFrom(term) || toast('nothing selected (drag, or option+drag over a program that takes the mouse)', true) },
-        { label: 'Paste', key: MAC ? '⌘V' : 'ctrl+shift+V', run: () => (pasteInto(term), term.focus()) },
+        { label: 'Copy', key: MAC ? '⌘C' : 'ctrl+C', run: () => copyFrom(term) || toast('nothing selected (drag, or option+drag over a program that takes the mouse)', true) },
+        { label: 'Paste', key: MAC ? '⌘V' : 'ctrl+V', run: () => (pasteInto(term), term.focus()) },
       ]),
     );
     term.onData((data) => send({ op: 'input', id, data }));
