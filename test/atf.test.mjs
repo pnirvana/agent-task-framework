@@ -1014,6 +1014,18 @@ test('herdr notifications: once per item that needs the human; terminal toast, b
     fs.writeFileSync(tty, '');
     assert.equal(tick().count, 0);
     assert.equal(fs.readFileSync(tty, 'utf8'), '\x1b]9;4;0;0\x1b\\', 'nothing waits any more: the mark is cleared');
+    // an item one caller misses (the board sees its plans, a sweep only the known projects):
+    // notified once, not again each time it is seen anew; again only after two minutes gone
+    run(['plan', 'status', 'active', '-m', 'again']);
+    run(['add', 'Check the dashboard', '--assign', 'human']);
+    const t0 = Date.now();
+    const at = (ms, rts) => notifyTick({ agents: idx(lead), roots: rts, ttys: [tty], cfg, now: t0 + ms });
+    assert.equal(at(0, [root]).sent, 1);
+    assert.equal(at(1000, []).sent, 0, 'a tick without the plan');
+    assert.equal(at(2000, [root]).sent, 0, 'seen again at once: not notified again');
+    at(3000, []);
+    assert.equal(at(3000 + 121_000, []).sent, 0);
+    assert.equal(at(3000 + 122_000, [root]).sent, 1, 'gone two minutes and back: notified again');
   } finally {
     process.env = saved;
   }

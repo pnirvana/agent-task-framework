@@ -112,6 +112,8 @@ function withLock(fn) {
  * tick again in `settleMs`), watch (a live coordinator may start waiting: keep ticking)}.
  * Options for tests: agents (herdr agent index), roots, ttys, now, cfg.
  */
+const FORGET_MS = 120_000;
+
 export function notifyTick(opts = {}) {
   return withLock(() => tick(opts)) ?? { count: 0, sent: 0, pending: true, watch: false, busy: true };
 }
@@ -125,6 +127,7 @@ function tick({ agents = null, roots = null, extraRoots = [], ttys = null, now =
   state.notified ??= {};
   state.since ??= {};
   state.marked ??= {};
+  state.gone ??= {}; // key -> when a notified item was first missed
   agents ??= agentIndexSync();
   // how long each herdr agent has had its status (herdr does not say)
   const panes = new Set();
@@ -161,8 +164,19 @@ function tick({ agents = null, roots = null, extraRoots = [], ttys = null, now =
     }
   }
 
-  // forget what went away (it notifies again if it comes back)
-  for (const k of Object.keys(state.seen)) if (!items.has(k)) delete state.seen[k], delete state.notified[k];
+  // forget what went away (it notifies again if it comes back), but only once it has been
+  // gone a while: the callers see different plans (the board its own, the sweep the known
+  // projects) and an agent's state can drop out for a tick: an item missed once must not
+  // notify again and again
+  for (const k of Object.keys(state.seen)) {
+    if (items.has(k)) {
+      delete state.gone[k];
+      continue;
+    }
+    state.gone[k] ??= now;
+    if (now - state.gone[k] > FORGET_MS) delete state.seen[k], delete state.notified[k], delete state.gone[k];
+  }
+  for (const k of Object.keys(state.gone)) if (!state.seen[k]) delete state.gone[k];
   const fresh = [];
   let pending = false;
   for (const [k, it] of items) {
