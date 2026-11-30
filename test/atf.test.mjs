@@ -625,6 +625,15 @@ test('steps: the parts of a task, checked off one by one; percent follows', () =
   assert.match(runFail(['step', 'T1', '9'], w).error, /T1 has 4 steps/);
   assert.match(runFail(['steps', 'T2', 'a'], w).error, /assigned to x/);
   assert.match(runFail(['step', 'T2', '1'], { ATF_ACTOR: 'x', ATF_ROLE: 'subagent' }).error, /no steps/);
+  // --add: work found on the way, after the steps there (their state kept)
+  run(['steps', 'T1', '--add', 'fix the flaky test', 'deploy refund'], w);
+  assert.deepEqual(run(['show', 'T1']).steps.map((x) => [x.title, x.status]), [['deploy gateway', 'done'], ['deploy refund', 'done'], ['deploy ledger', 'todo'], ['smoke test', 'todo'], ['fix the flaky test', 'todo']]);
+  // the last open step done while the task still runs: a reminder (finish, or add a step)
+  run(['step', 'T1', '3'], w);
+  run(['step', 'T1', '4'], w);
+  assert.equal(run(['step', 'T1', '3'], w).all_done, undefined, 'a step still open: no reminder');
+  const last = run(['step', 'T1', '5'], w);
+  assert.equal(last.all_done, true, 'the last open step done, the task still in progress: the reminder');
 });
 
 test('a parent with criteria of its own goes to review when its slices are done', () => {

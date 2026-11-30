@@ -68,7 +68,11 @@ For each task:
    When the work has distinct parts (deploy four services, migrate three schemas),
    declare them when you start: `atf steps T3 "deploy gateway" "deploy refund" …`, and
    check each off as it is done: `atf step T3 2` (the board shows `2/4 · <the current
-   step>`, and the task's percent follows).
+   step>`, and the task's percent follows). **The steps are all the work still to do:**
+   work you find on the way (a failing test to fix, a follow-up the task needs) gets a
+   step before you start it: `atf steps T3 --add "fix the flaky refund test"`. Never work
+   on with every step done (the board then shows the task as finished while you still
+   work): when the last step is done, either finish the task (step 6) or add the next one.
 4. Record outputs as you produce them:
    `atf artifact T3 src/auth/callback.ts` · `atf artifact T3 abc1234 --kind commit` ·
    `atf artifact T3 feature/login --kind branch` (reviewers open these directly)

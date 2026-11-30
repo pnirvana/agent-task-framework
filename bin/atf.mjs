@@ -112,8 +112,9 @@ Tasks (worker)
                                         before its dependencies are done (do what you can,
                                         then block --on them)
   atf progress <task> <msg> [--pct N]   heartbeat / milestone
-  atf steps <task> "<step>" "<step>" …  the parts of the task's work (e.g. one per service
-                                        to deploy); its percent follows them
+  atf steps <task> [--add] "<step>" …   the parts of the task's work (e.g. one per service
+                                        to deploy); its percent follows them; --add: more
+                                        steps after the ones there (work found on the way)
   atf step <task> <n|title> [done|start|skip] [-m note]   check a step off
   atf note <task> <msg> [--kind ${NOTE_KINDS.join('|')}]
   atf artifact <task> <ref> [--kind ${ARTIFACT_KINDS.join('|')}] [--desc D]
@@ -228,7 +229,7 @@ Global flags
 `;
 
 // ---------- args ----------
-const BOOL = new Set(['json', 'force', 'follow', 'ready', 'mine', 'help', 'all', 'watch', 'package', 'closed', 'fresh', 'early', 'review', 'new', 'live', 'active', 'no-refresh', 'open', 'patch']);
+const BOOL = new Set(['add', 'json', 'force', 'follow', 'ready', 'mine', 'help', 'all', 'watch', 'package', 'closed', 'fresh', 'early', 'review', 'new', 'live', 'active', 'no-refresh', 'open', 'patch']);
 const MULTI = new Set(['accept', 'dep', 'label', 'doc']);
 const SHORT = { m: 'message', n: 'limit', h: 'help', j: 'json' };
 
@@ -1236,15 +1237,18 @@ const commands = {
 
   steps(pos) {
     // the parts of a task's work, declared when it starts (a new list replaces the old one;
-    // steps with the same title keep their state)
+    // steps with the same title keep their state); --add: more steps after the ones there
+    // (work found while working: a step before it is done)
     const { root, planId, actor } = ctx();
     const titles = pos.slice(1).map((x) => String(x).trim()).filter(Boolean);
-    if (!pos[0] || !titles.length) die('usage: atf steps <task> "<step>" "<step>" …');
+    if (!pos[0] || !titles.length) die('usage: atf steps <task> [--add] "<step>" "<step>" …');
     const { state } = transact(root, planId, actor, (st) => {
       const t = requireTask(st, pos[0]);
       if (t.children.length) die(`${t.id} has subtasks: steps are the parts of one task's work`);
       stepGuard(t, actor);
-      return [{ type: 'task.steps', task: t.id, data: { steps: titles } }];
+      const have = t.steps.map((x) => x.title);
+      const list = FLAGS.add ? [...have, ...titles.filter((x) => !have.includes(x))] : titles;
+      return [{ type: 'task.steps', task: t.id, data: { steps: list } }];
     });
     const t = requireTask(state, pos[0]);
     out({ ok: true, steps: t.steps }, stepsText(t));
@@ -1265,7 +1269,14 @@ const commands = {
       return [{ type: 'task.step', task: t.id, data: { n, status, ...(FLAGS.message ? { message: FLAGS.message } : {}) } }];
     });
     const t = requireTask(state, pos[0]);
-    out({ ok: true, steps: t.steps }, stepsText(t));
+    // the last open step checked off while the task still runs: the work is either done, or
+    // goes on in a step not declared yet (the board would show it all done)
+    const open = t.steps.some((x) => x.status === 'todo' || x.status === 'in_progress');
+    const hint =
+      !open && t.status === 'in_progress'
+        ? `\nAll steps of ${t.id} are done. Finished: atf done ${t.id} (or atf review ${t.id}). More to do: add it first, atf steps ${t.id} --add "<what you do now>".`
+        : '';
+    out({ ok: true, steps: t.steps, ...(hint ? { all_done: true } : {}) }, stepsText(t) + hint);
   },
 
   progress(pos) {
