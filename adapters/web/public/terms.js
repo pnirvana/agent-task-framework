@@ -12,8 +12,13 @@ const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
  * Copy: ⌘C on a Mac; elsewhere ctrl+shift+C, or ctrl+C while text is selected (as Windows
  * Terminal: without a selection ctrl+C stays the interrupt). Paste: ⌘V; ctrl+V or ctrl+shift+V.
  */
-const isCopy = (e, sel) => e.key?.toLowerCase() === 'c' && !e.altKey && (MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && (e.shiftKey || sel));
-const isPaste = (e) => e.key?.toLowerCase() === 'v' && !e.altKey && (MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey);
+// the key by its character or, where a remote client sends another one (a layout, a control
+// character), by the physical key; Alt along with it only when it is not AltGr (Ctrl+Alt on Windows)
+const keyIs = (e, ch) => e.key?.toLowerCase() === ch || e.code === `Key${ch.toUpperCase()}`;
+const noAltGr = (e) => !e.altKey || !(e.getModifierState?.('AltGraph') ?? false);
+const isCopy = (e, sel) => keyIs(e, 'c') && noAltGr(e) && (MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && (e.shiftKey || sel));
+const isPaste = (e) => keyIs(e, 'v') && noAltGr(e) && (MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey);
+let keyWatch = null; // the selection check: what keys with a modifier arrive in a terminal
 /** Text to the clipboard: the clipboard API, else (http on another host: no API) the old copy command. */
 function writeClipboard(text) {
   if (navigator.clipboard?.writeText && window.isSecureContext) return navigator.clipboard.writeText(text);
@@ -143,6 +148,8 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
         onLeave(id);
         return false;
       }
+      if (keyWatch && e.type === 'keydown' && (e.ctrlKey || e.metaKey || e.altKey) && !['Control', 'Meta', 'Alt', 'Shift', 'AltGraph'].includes(e.key))
+        keyWatch({ key: e.key, code: e.code, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey, altGr: e.getModifierState?.('AltGraph') ?? false, copy: isCopy(e, term.hasSelection()), paste: isPaste(e), selection: term.hasSelection() });
       // copy and paste, ours: the selection to the clipboard, the clipboard in (no double paste)
       if (isCopy(e, term.hasSelection())) {
         if (e.type === 'keydown' && term.hasSelection()) (e.preventDefault(), copyFrom(term));
@@ -242,6 +249,8 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
       for (const el of host.querySelectorAll(':scope > .term')) el.classList.remove('on');
     },
     focus: (id) => open.get(id)?.term.focus(),
+    /** The selection check: fn(key) for each key with a modifier pressed in a terminal (null: stop). */
+    watchKeys: (fn) => (keyWatch = fn),
     /**
      * The shown terminal's measures (the selection check): {renderer, dpr, fontSize, charW,
      * cellW, cols}; onDrag({pressedCell, startCell}) after the next mouse press in it.

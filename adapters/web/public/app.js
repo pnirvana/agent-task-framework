@@ -129,7 +129,7 @@ function checkSelection() {
   const f = (x, d = 2) => (typeof x === 'number' ? x.toFixed(d) : String(x ?? '–'));
   const box = h('div', { id: 'selcheck', class: 'selcheck' });
   const lines = h('div', {});
-  box.append(h('button', { class: 'icon close', title: 'close', onclick: () => box.remove() }, '×'), h('b', {}, 'Terminal selection check'), lines);
+  box.append(h('button', { class: 'icon close', title: 'close', onclick: () => (terms.watchKeys(null), box.remove()) }, '×'), h('b', {}, 'Terminal selection check'), lines);
   // aiming outside the terminal: is the pointer itself off? (a remote desktop may shift it)
   const aim = h('div', { class: 'aim', title: 'click exactly on the line' }, h('span', { class: 'mark' }));
   const aimOut = h('div', { class: 'meta' }, 'Aiming: click exactly on the thin line above, three times.');
@@ -157,12 +157,24 @@ function checkSelection() {
     ),
   );
   if (!m) return toast('show a terminal first (the panel at the bottom)', true);
+  // keys: what arrives when Ctrl+C / Ctrl+V (⌘C / ⌘V) is pressed in a terminal
+  const keysOut = h('div', { class: 'meta' }, 'Keys: select some text in the terminal, press Ctrl+C (⌘C on a Mac), then Ctrl+V (⌘V).');
+  const seen = [];
+  terms.watchKeys((k) => {
+    seen.push(k);
+    const mods = (x) => [x.ctrl && 'Ctrl', x.alt && 'Alt', x.altGr && 'AltGr', x.shift && 'Shift', x.meta && 'Meta'].filter(Boolean).join('+');
+    keysOut.replaceChildren(
+      'Keys: ',
+      ...seen.slice(-4).map((x) => h('div', { class: 'mono' }, `${mods(x)} key '${x.key}' code ${x.code}${x.selection ? ' (text selected)' : ''} → ${x.copy ? 'copy' : x.paste ? 'paste' : 'not copy or paste (to the program)'}`)),
+    );
+  });
   lines.append(
     h('div', {}, `drawn by: ${m.renderer} · pixel ratio ${f(m.dpr)} · font ${m.fontSize}px`),
     h('div', {}, `letter width ${f(m.charW)} px · cell width ${f(m.cellW)} px · padding ${f(m.pad, 0)} px · ${m.cols} columns`),
     h('div', { class: 'meta' }, 'Now drag over a word in this terminal, starting on its first letter.'),
     aim,
     aimOut,
+    keysOut,
   );
   document.body.append(box);
 }
