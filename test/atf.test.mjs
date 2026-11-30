@@ -2093,6 +2093,21 @@ test('herdr spawn: why an agent did not start, from its pane', async () => {
   assert.equal(startFailure('pi', '', '/p'), '');
 });
 
+test('atf-web: what it starts gets no herdr variables (atf-web may run in a herdr pane)', async () => {
+  const saved = { ...process.env };
+  Object.assign(process.env, { HERDR_ENV: '1', HERDR_PANE_ID: 'w1:p7', HERDR_SOCKET_PATH: '/tmp/x.sock' });
+  try {
+    const { childEnv } = await import('../adapters/web/server.mjs');
+    const env = childEnv({ ATF_DIR: '/p/.atf' });
+    assert.ok(!Object.keys(env).some((k) => k.startsWith('HERDR_')), 'no HERDR_* passed on');
+    assert.equal(env.ATF_DIR, '/p/.atf');
+    assert.equal(env.PATH, process.env.PATH, 'the rest as it is');
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
+});
+
 test('herdr: a plan\'s coordinator is only an agent known to work in its project (names repeat across projects)', async () => {
   const { dir, env } = sandbox(); // a plan whose coordinator is "lead" (the sandbox's actor), not running
   const root = path.join(dir, '.atf');

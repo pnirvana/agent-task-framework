@@ -180,6 +180,18 @@ const MAX_FILE = 2 << 20; // the file viewer shows at most this much of a file
  * Start the server. Returns {server, url, port, close()}. Options: port (0: any free),
  * token, supervise (run the supervisor; default true), pollMs (change detection).
  */
+/**
+ * The environment of what atf-web starts (shells, coordinators, atf commands): its own,
+ * without herdr's variables. atf-web may itself run in a herdr pane; what it starts runs in
+ * its session daemon, not in herdr: it must not take that pane for its own (HERDR_PANE_ID),
+ * nor place agents in herdr (HERDR_ENV).
+ */
+export function childEnv(extra = {}) {
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (k.startsWith('HERDR_')) delete env[k];
+  return { ...env, ...extra };
+}
+
 export async function startWebServer({ port = 7420, host = '127.0.0.1', token = webToken(), supervise = true, pollMs = 1000, herdr = herdrSocket(), log = () => {} } = {}) {
   const socket = socketPath();
   ensureDaemon(socket);
@@ -476,7 +488,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     const n = sessions.filter(isShell).length + 1;
     const id = `sh-${crypto.randomBytes(3).toString('hex')}`;
     const name = edit ? `edit ${path.basename(extra.ATF_EDIT_FILE)}` : `shell ${n}`;
-    const env = { ...process.env, ...extra };
+    const env = childEnv(extra);
     for (const k of Object.keys(env)) if (/^ATF_(PLAN|ACTOR|ROLE|DIR)$/.test(k)) delete env[k]; // not an agent of a plan
     await daemon.request({ op: 'create', id, name, argv, cwd, env, cols: cols || 120, rows: rows || 32, meta: { role: 'shell', name, actor: `shell:${id}`, ...(edit ? { edit: true } : {}), pk: r && plan ? `${r}#${plan}` : null, project: r ? path.basename(cwd) : null } });
     await refreshSessions();
@@ -632,7 +644,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     new Promise((resolve) => {
       const opt = (flag, v) => (v ? [flag, String(v)] : []);
       const args = [SESSIONS_CLI, 'coordinate', '--plan', id, ...(fresh ? ['--fresh'] : []), ...opt('--kind', kind), ...opt('--model', model), ...opt('--thinking', thinking)];
-      const env = { ...process.env, ATF_DIR: root, ATF_SESSIOND_SOCKET: socket };
+      const env = childEnv({ ATF_DIR: root, ATF_SESSIOND_SOCKET: socket });
       for (const k of ['ATF_PLAN', 'ATF_ACTOR', 'ATF_ROLE', 'ATF_BACKEND']) delete env[k];
       execFile(process.execPath, args, { cwd: path.dirname(root), env, timeout: 300_000 }, (err, stdout, stderr) => {
         resolve(err ? { ok: false, message: String(stderr || err.message).trim().replace(/^atf-sessions: /, '') } : { ok: true, message: stdout.trim() });
@@ -761,7 +773,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     if (!title) return { ok: false, message: 'a title for the plan' };
     const args = [ATF_CLI, 'plan', 'new', title, '--json', ...(b.goal ? ['--goal', String(b.goal)] : []), ...(Array.isArray(b.docs) ? b.docs.filter((d) => typeof d === 'string' && d.trim()).flatMap((d) => ['--doc', d.trim()]) : [])];
     if (kind) args.push('--harness', kind, ...(clean(b.model) ? ['--coordinator-model', clean(b.model)] : []), ...(clean(b.thinking) ? ['--coordinator-thinking', clean(b.thinking)] : []));
-    const env = { ...process.env, ATF_DIR: root, ATF_ACTOR: resolveActor().id, ATF_ROLE: 'coordinator' };
+    const env = childEnv({ ATF_DIR: root, ATF_ACTOR: resolveActor().id, ATF_ROLE: 'coordinator' });
     for (const k of ['ATF_PLAN', 'ATF_BACKEND']) delete env[k];
     const made = await new Promise((resolve) => execFile(process.execPath, args, { cwd: dir, env, timeout: 30_000 }, (err, out, errOut) => resolve(err ? { error: String(errOut || err.message).trim() } : JSON.parse(out))));
     if (made.error) return { ok: false, message: made.error };
