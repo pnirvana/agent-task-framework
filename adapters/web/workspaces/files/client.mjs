@@ -107,6 +107,15 @@ async function openIn(atf, root, file, opts = null) {
   if (instance && pending) instance.openAt(root, file, opts), (pending = null);
 }
 
+// the layout (the explorer's width, shown or hidden): atf.layout.files.*, what "Reset the
+// layout" resets (the keys before it: atf.files.width / .side, taken over once)
+const LAYOUT = (k) => `atf.layout.files.${k}`;
+function layoutGet(k) {
+  const old = localStorage.getItem(`atf.files.${k}`);
+  if (old != null) localStorage.setItem(LAYOUT(k), old), localStorage.removeItem(`atf.files.${k}`);
+  return localStorage.getItem(LAYOUT(k));
+}
+
 export default function mount(host, atf) {
   if (!document.getElementById('ws-files-css')) document.head.append(el('link', { id: 'ws-files-css', rel: 'stylesheet', href: '/ws/files/files.css' }));
   const S = {
@@ -333,8 +342,8 @@ export default function mount(host, atf) {
   };
   const grip = el('div', { class: 'fx-grip', title: 'drag to resize · double-click: back to the default' });
   side.append(grip);
-  setWidth(Number(localStorage.getItem('atf.files.width')) || null);
-  grip.addEventListener('dblclick', () => (setWidth(null), localStorage.removeItem('atf.files.width')));
+  setWidth(Number(layoutGet('width')) || null);
+  grip.addEventListener('dblclick', () => (setWidth(null), localStorage.removeItem(LAYOUT('width'))));
   grip.addEventListener('pointerdown', (e) => {
     e.preventDefault();
     grip.setPointerCapture(e.pointerId);
@@ -346,7 +355,7 @@ export default function mount(host, atf) {
       grip.removeEventListener('pointerup', up);
       document.body.classList.remove('fx-resizing');
       const w = parseInt(host.querySelector('.fx').style.getPropertyValue('--fx-side'));
-      if (w) localStorage.setItem('atf.files.width', String(w));
+      if (w) localStorage.setItem(LAYOUT('width'), String(w));
     };
     document.body.classList.add('fx-resizing');
     grip.addEventListener('pointermove', move);
@@ -872,10 +881,10 @@ export default function mount(host, atf) {
   const fx = host.querySelector('.fx');
   const setSide = (on) => {
     fx.classList.toggle('noside', !on);
-    localStorage.setItem('atf.files.side', on ? '' : 'hidden');
+    localStorage.setItem(LAYOUT('side'), on ? '' : 'hidden');
     if (!on && side.contains(document.activeElement)) main.querySelector('.fx-body')?.focus();
   };
-  setSide(localStorage.getItem('atf.files.side') !== 'hidden');
+  setSide(layoutGet('side') !== 'hidden');
   atf.panel({
     id: 'explorer',
     label: 'the explorer (the file tree)',

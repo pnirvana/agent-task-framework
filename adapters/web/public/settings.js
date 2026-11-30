@@ -82,7 +82,7 @@ function browserForm(v) {
       ),
       row('herdr panes, scale', number(look.mirrorScale, 0.5, 1.5, 0.05, (x) => set('mirrorScale', x)), look.mirrorScale === 1 ? 'default' : 'this browser’s', 'Mirrored herdr panes: their font, times the terminals’ (they scroll when bigger).'),
     ]),
-    section('Layout', [row('Panels', h('button', { class: 'btn', onclick: () => confirm('Reset the panels’ sizes, what is shown and hidden, and the details’ width?') && ctx.resetLayout() }, 'Reset the layout'), '', 'Sizes of the panels and the terminal, hidden panels, the details’ width: back to how they start.')]),
+    section('Layout', [row('Panels', h('button', { class: 'btn', onclick: () => ctx.resetLayout() }, 'Reset the layout'), '', 'Back to the layout as it comes: the sizes of the panels and the terminal, what is hidden, folded or slid in, in every workspace (also ⌘K › Reset the layout). Kept as you leave it otherwise. Your theme and what is open stay.')]),
   ];
 }
 function number(val, min, max, step, onset) {

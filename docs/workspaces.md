@@ -90,6 +90,11 @@ export default function mount(host, atf) {
 
 - `mount` is called **once**, the first time the workspace is shown. Switching away hides
   it; switching back shows it as it was. Keep your state in the closure.
+- **Keep your layout as the user leaves it** (sizes, what is shown or folded) in
+  `localStorage` under `atf.layout.<name>.<what>` (Files: `atf.layout.files.width`).
+  "Reset the layout" (⌘K, Settings › This browser) removes every `atf.layout.` key and
+  reloads, so your workspace comes back as it starts. Keep what is open (tabs, a selection)
+  under other keys: a reset leaves it.
 - `host` fills the area between the rail, the top bar and the terminal panel. Lay it out
   with `position: absolute; inset: 0` or a grid inside it.
 - `unmount` is called when the workspace is switched off in Settings.

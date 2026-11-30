@@ -47,7 +47,7 @@ const S = {
   tasks: new Map(), // tasks in full, for their pages (see taskFull)
   logs: new Map(),
   plansFolded: new Set(store.get('plansFolded', [])),
-  closedOpen: false,
+  closedOpen: store.get('closedOpen', false), // the "Closed plans" list unfolded (kept)
   pane: store.get('pane', null), // the terminal shown: a session, `ph#<plan>` (no coordinator) or null
   compose: null, // the inline composer in Needs you: {nkey, action, p, task, label, button, optional}
   drafts: new Map(),
@@ -177,6 +177,19 @@ function checkSelection() {
     keysOut,
   );
   document.body.append(box);
+}
+/**
+ * The layout as it comes (a reload): the panels' sizes and what is hidden, the terminal's
+ * height, the details' width, what is folded or slid in, and what workspaces keep of theirs
+ * (atf.layout.<workspace>.*). Not reset: the theme and the terminals' look, what is open
+ * (the details, the tabs of Files), notifications.
+ */
+const LAYOUT_KEYS = ['sizes', 'panels', 'dwide', 'terms', 'termsMax', 'plansFolded', 'closedOpen', 'needsOpen', 'plansPanel'];
+function resetLayout() {
+  if (!confirm('Back to the layout as it comes? The sizes of the panels and the terminal, what is hidden, folded or slid in (every workspace). Your theme and what is open stay.')) return;
+  for (const k of LAYOUT_KEYS) localStorage.removeItem(`atf.${k}`);
+  for (const k of Object.keys(localStorage)) if (k.startsWith('atf.layout.')) localStorage.removeItem(k);
+  location.reload();
 }
 /** New plan (in the details): where it goes, how it starts. */
 const openNewPlan = () => drawer.open({ key: 'newplan', kind: 'newplan' });
@@ -506,7 +519,7 @@ const wsSettingsFns = []; // {ws, fn}: atf.on('settings', fn) // panels workspac
 const FRAME_KEYS = new Set(['n', 'F', 'f', 'C', 'g', ',', '?', '>', 's', 'S', 'N', 'c', 'a', 'x', 'r', 'L', 'd', 'o', '[', ']', 'Escape']);
 const ws = createWorkspaces({
   onSwitch: () => (render(), terms.refit()),
-  onNeeds: () => renderRail(),
+  onNeeds: () => (store.set('needsOpen', ws.needsOpen()), renderRail()),
   // a workspace switched off: its keys, commands, panels and context go
   forget: (n) => {
     for (const arr of [wsKeys, wsCommands, wsPanels, wsSettingsFns]) for (let i = arr.length - 1; i >= 0; i--) if (arr[i].ws === n) arr.splice(i, 1);
@@ -1327,7 +1340,7 @@ function renderPlans() {
   if (!open.length) kids.push(h('div', { class: 'empty' }, 'No open plans. ', h('a', { onclick: () => openNewPlan() }, '+ New plan')));
   const closed = S.focus ? [] : allPlans().filter((p) => !p.open);
   if (closed.length) {
-    kids.push(h('div', { class: 'sub-h', onclick: () => ((S.closedOpen = !S.closedOpen), renderPlans()) }, S.closedOpen ? '▾' : '▸', 'Closed plans', h('span', { class: 'n' }, closed.length)));
+    kids.push(h('div', { class: 'sub-h', onclick: () => ((S.closedOpen = !S.closedOpen), store.set('closedOpen', S.closedOpen), renderPlans()) }, S.closedOpen ? '▾' : '▸', 'Closed plans', h('span', { class: 'n' }, closed.length)));
     if (S.closedOpen) for (const p of closed) kids.push(h('div', { class: 'trow fin', dataset: { open: `plan#${p.key}` }, onclick: () => openPlan(p) }, h('span', {}, '▣'), h('span', { class: 'tt' }, planTitle(p)), h('span', { class: 'side' }, p.project.name)));
   }
   redraw($('#plans .body'), kids);
@@ -1655,6 +1668,7 @@ function paletteItems(wide = false) {
     cmd(`Coordinator of ${planTitle(p)}`, c.tip, () => openCoordinator(p), here?.key === p.key ? 'C' : null, here?.key === p.key ? 1 : 2, h('span', { class: `dot ${c.cls}` }), 'open go to jump switch show terminal chat talk');
   }
   if (S.focus) cmd('Show all plans', 'end the focus', () => setFocus(null), 'F F', 1, '◎');
+  cmd('Reset the layout', 'panel sizes, what is hidden or folded: as it comes (this browser)', resetLayout, null, 3, '↺', 'restore factory default layout panels sizes');
   cmd('Terminal: check the selection', 'measures of the terminal shown, then where a drag starts', checkSelection, null, 3, '⌖', 'select selection drag offset mouse diagnose debug');
   for (const p of openPlans()) {
     const at = p.key === here?.key;
@@ -1996,6 +2010,12 @@ bell();
   if (plansPref === 'hidden' || (plansPref == null && innerWidth < 1700)) document.body.classList.add('hide-plans');
   for (const id of ['needs', 'todos']) if (panels[id] === 'hidden') document.body.classList.add(`hide-${id}`);
   if (store.get('terms', '') === 'hidden') toggleTerminals(false);
+  else if (store.get('termsMax', false)) document.body.classList.add('terms-max');
+  // the terminal taller (⤢, a double click on its edge): kept, whoever toggles it
+  new MutationObserver(() => {
+    const max = document.body.classList.contains('terms-max');
+    if (max !== store.get('termsMax', false)) store.set('termsMax', max);
+  }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
   const save = (k, v) => {
     root.style.setProperty(`--${k}`, v);
     store.set('sizes', { ...store.get('sizes', {}), [k]: v });
@@ -2195,10 +2215,7 @@ initSettings({
       }
   },
   refresh: (v) => drawer.refresh((x) => x.key === v.key),
-  resetLayout: () => {
-    for (const k of ['sizes', 'panels', 'dwide', 'terms', 'plansFolded']) localStorage.removeItem(`atf.${k}`);
-    location.reload();
-  },
+  resetLayout,
 });
 initPages({
   // workspaces that open a file of a project (Files): its view in the details offers them
@@ -2238,6 +2255,7 @@ Promise.all([document.fonts.load("13px 'JetBrains Mono'"), document.fonts.load("
     stream();
     await load();
     await ws.load();
+    if (store.get('needsOpen', false) && ws.current() !== 'cockpit') ws.toggleNeeds(true); // the Needs you slide-in, as left
     // what the details showed: if its plan still exists
     drawer.restore((v) => v.kind === 'settings' || v.kind === 'newplan' || !!allPlans().find((p) => p.key === v.pk));
     render();
