@@ -2094,7 +2094,7 @@ test('herdr spawn: why an agent did not start, from its pane', async () => {
 });
 
 test('herdr: a plan\'s coordinator is only an agent known to work in its project (names repeat across projects)', async () => {
-  const { dir } = sandbox(); // a plan whose coordinator is "lead" (the sandbox's actor), not running
+  const { dir, env } = sandbox(); // a plan whose coordinator is "lead" (the sandbox's actor), not running
   const root = path.join(dir, '.atf');
   const { loadPlan, listPlanIds } = await import('../src/store.mjs');
   const st = { ...loadPlan(root, listPlanIds(root)[0]), root };
@@ -2113,6 +2113,17 @@ test('herdr: a plan\'s coordinator is only an agent known to work in its project
     // its own: in the project, or a folder of it
     assert.equal(coordinatorOf(idx(lead(dir)), st).live?.handle, 'w9:p1');
     assert.equal(coordinatorOf(idx(lead(path.join(dir, 'src'))), st).live?.handle, 'w9:p1');
+    // a project inside this one (its own .atf) with a running "lead": that one is the inner
+    // project's, not this plan's (the innermost known project wins)
+    const inner = path.join(dir, 'inner');
+    fs.mkdirSync(inner);
+    execFileSync('node', [ATF, 'init', '--json'], { cwd: inner, env });
+    process.env.ATF_REGISTRY = env.ATF_REGISTRY;
+    const { forgetProjectDirs } = await import('../adapters/herdr/lib/herdr.mjs');
+    forgetProjectDirs();
+    assert.equal(coordinatorOf(idx(lead(path.join(inner, 'src'))), st).live, null, 'an agent in a nested project');
+    assert.equal(coordinatorOf(idx(lead(path.join(dir, 'src'))), st).live?.handle, 'w9:p1', 'beside the nested one: still this project');
+    forgetProjectDirs();
   } finally {
     for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
     Object.assign(process.env, saved);

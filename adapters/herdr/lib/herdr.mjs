@@ -3,7 +3,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { findRoot, registerRoot } from '../../../src/store.mjs';
+import { findRoot, registerRoot, knownRoots } from '../../../src/store.mjs';
 import { readConfigFile } from '../../../src/toml.mjs';
 import { pluginConfigDir } from '../../../src/config.mjs';
 
@@ -170,11 +170,42 @@ export function inProject(agent, root) {
  * this: a name alone is not enough, names repeat across projects ("lead", "coordinator").
  * inProject() above is the lenient one, for refusing to touch another project's agent.
  */
-export function worksIn(agent, root) {
+/** A folder with symlinks resolved; one that is gone: its nearest existing parent's, then the rest. */
+const realDir = (d) => {
+  let rest = '';
+  for (let cur = d; ; ) {
+    try {
+      return path.join(fs.realpathSync(cur), rest);
+    } catch {
+      const up = path.dirname(cur);
+      if (up === cur) return d;
+      rest = path.join(path.basename(cur), rest);
+      cur = up;
+    }
+  }
+};
+export function worksIn(agent, root, roots = projectDirs()) {
   if (!root) return true;
-  const projDir = path.dirname(root);
-  const cwd = agent?.foreground_cwd || agent?.cwd;
-  return !!cwd && (cwd === projDir || cwd.startsWith(projDir + path.sep));
+  const projDir = realDir(path.dirname(root));
+  const raw = agent?.foreground_cwd || agent?.cwd;
+  const cwd = raw && realDir(raw); // symlinks resolved (/var -> /private/var on macOS)
+  const inside = (d) => !!cwd && (cwd === d || cwd.startsWith(d + path.sep));
+  if (!inside(projDir)) return false;
+  // nested projects: an agent inside a project within this one works there, not here
+  return !roots.some((d) => d !== projDir && d.startsWith(projDir + path.sep) && inside(d));
+}
+/** The known projects' folders (~/.config/atf/roots.json), read again every few seconds. */
+let dirsCache = { at: 0, dirs: [] };
+export const forgetProjectDirs = () => (dirsCache = { at: 0, dirs: [] });
+export function projectDirs() {
+  if (Date.now() - dirsCache.at > 5000) {
+    let dirs = [];
+    try {
+      dirs = knownRoots({ prune: false }).map((r) => realDir(path.dirname(r)));
+    } catch {}
+    dirsCache = { at: Date.now(), dirs };
+  }
+  return dirsCache.dirs;
 }
 
 /** Live named herdr agents by name; with `root`, only those working in that project. */
