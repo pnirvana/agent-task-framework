@@ -1655,7 +1655,7 @@ function paletteItems(wide = false) {
   cmd('New shell', 'in your home folder', () => newShell(), 'ctrl+shift+`');
   const dirs = new Set(); // one per project (its plans share its folder)
   for (const p of openPlans().filter(inFocus)) if (!dirs.has(p.project.dir)) dirs.add(p.project.dir), cmd(`New shell in ${p.project.name}`, shortPath(p.project.dir), () => newShell(p));
-  cmd('Turn on notifications', 'when something needs you', () => $('#bell').click());
+  cmd(notifyOn() ? 'Turn off notifications' : 'Turn on notifications', 'system notifications when something needs you (this browser)', () => $('#bell').click());
   for (const t of THEMES) if (t.id !== themeNow()) cmd(`Theme: ${t.name}`, `${t.group} · ${t.light ? 'light' : 'dark'} · saved in your settings`, () => saveTheme(t.id), null, 3, swatch(t), 'theme colours colors scheme appearance look dark light');
   cmd('New plan', 'in one of your places, a project, any folder', () => openNewPlan(), null, 1, '+', 'create start begin project folder');
   ws.list().forEach((w, i) => w.name !== ws.current() && cmd(`Workspace: ${w.title}`, w.builtin ? 'built in' : w.source || 'a workspace', () => ws.switchTo(w.name), i < 9 ? `ctrl+alt+${i + 1}` : null, 2, w.icon || '▣', 'workspace switch layout'));
@@ -1714,7 +1714,7 @@ const WORDS = (label) =>
     [/^New shell/, 'new create start terminal console shell bash zsh'],
     [/^Close plan/, 'finish complete end done archive'],
     [/^Keys and help/, 'shortcuts keyboard hotkeys'],
-    [/^Turn on notifications/, 'alerts bell notify sound'],
+    [/^Turn (on|off) notifications/, 'alerts bell notify sound mute quiet silence'],
   ]
     .filter(([re]) => re.test(label))
     .map(([, w]) => w)
@@ -1906,7 +1906,9 @@ function palette(start = '') {
 // hold a few seconds first. While this page has the focus: a toast instead.
 const LIVE_N = new Set(['prompt', 'no-coordinator', 'coordinator', 'stale']);
 const SETTLE_MS = 5000;
+const FORGET_MS = 120_000; // an item gone this long is notified again when it comes back (not one that flickers)
 const firstSeen = new Map();
+const goneSince = new Map(); // nkey -> when it was last missing (notified ones)
 let notifyTimer = null;
 function notifyCheck() {
   const fresh = store.get('notified', null) === null;
@@ -1927,7 +1929,13 @@ function notifyCheck() {
       notified.add(it.nkey);
       if (!fresh) due.push({ it, p });
     }
-  for (const k of notified) if (!present.has(k)) notified.delete(k);
+  // forget a notified item only after it has been gone a while: one that flickers (an agent's
+  // state from herdr dropping out for a refresh) is not notified again and again
+  for (const k of notified) {
+    if (present.has(k)) goneSince.delete(k);
+    else if (!goneSince.has(k)) goneSince.set(k, now);
+    else if (now - goneSince.get(k) > FORGET_MS) notified.delete(k), goneSince.delete(k);
+  }
   for (const k of firstSeen.keys()) if (!present.has(k)) firstSeen.delete(k);
   store.set('notified', [...notified]);
   clearTimeout(notifyTimer);
@@ -1936,22 +1944,32 @@ function notifyCheck() {
   const plans = new Set(due.map((d) => planTitle(d.p)));
   const head = due.length === 1 ? `ATF · ${planTitle(due[0].p)}` : `ATF · ${due.length} things need you${plans.size === 1 ? ` · ${[...plans][0]}` : ''}`;
   const body = due.map((d) => (plans.size > 1 ? `${planTitle(d.p)}: ` : '') + d.it.text).join(' · ');
-  if (window.Notification?.permission === 'granted' && (document.hidden || !document.hasFocus())) {
+  if (notifyOn() && (document.hidden || !document.hasFocus())) {
     const n = new Notification(head, { body, tag: due.length === 1 ? due[0].it.nkey : 'atf' });
     n.onclick = () => (window.focus(), openItem(due[0].it, due[0].p), n.close());
   } else toast(body);
 }
+/** System notifications: allowed by the browser and not switched off here (this browser). */
+const notifyOn = () => window.Notification?.permission === 'granted' && store.get('notify', true) !== false;
 function bell() {
   const b = $('#bell');
   const perm = window.Notification?.permission;
-  b.textContent = perm === 'granted' ? '🔔' : '🔕';
-  b.title = !window.Notification ? 'this browser has no notifications' : perm === 'granted' ? 'notifications on (what needs you, while this page is in the background)' : perm === 'denied' ? 'notifications are blocked: allow them in the browser’s site settings' : 'turn on notifications';
+  b.textContent = notifyOn() ? '🔔' : '🔕';
+  b.title = !window.Notification ? 'this browser has no notifications' : perm === 'denied' ? 'notifications are blocked: allow them in the browser’s site settings' : notifyOn() ? 'notifications on (while this page is in the background): click to turn them off' : perm === 'granted' ? 'notifications off: click to turn them on' : 'turn on notifications';
 }
+// the bell: the first click asks the browser and turns them on; once allowed, a click switches
 $('#bell').onclick = async () => {
   if (!window.Notification) return toast('this browser has no notifications', true);
-  if (Notification.permission === 'default') await Notification.requestPermission();
-  if (Notification.permission === 'granted') toast('notifications on: you hear when something needs you');
-  else if (Notification.permission === 'denied') toast('notifications are blocked: allow them in the browser’s site settings', true);
+  let on;
+  if (Notification.permission === 'default') {
+    await Notification.requestPermission();
+    on = true;
+  } else on = !notifyOn();
+  if (Notification.permission === 'denied') toast('notifications are blocked: allow them in the browser’s site settings', true);
+  else if (Notification.permission === 'granted') {
+    store.set('notify', on);
+    toast(on ? 'notifications on: you hear when something needs you (while this page is in the background)' : 'notifications off: what needs you shows in the page only');
+  }
   bell();
 };
 bell();
