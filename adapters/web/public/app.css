@@ -724,4 +724,3 @@ select option, select optgroup { background: var(--mantle); color: var(--fg); }
 .selcheck .aim { position: relative; height: 26px; margin-top: 6px; background: var(--base); border-radius: 4px; cursor: crosshair; }
 .selcheck .aim .mark { position: absolute; left: 50%; top: 3px; bottom: 3px; width: 1px; background: var(--accent); }
 .selcheck .hit { color: var(--crust); background: var(--accent); }
-#notifylog { max-height: 60vh; overflow: auto; }

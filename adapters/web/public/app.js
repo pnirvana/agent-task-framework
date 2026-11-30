@@ -1655,7 +1655,6 @@ function paletteItems(wide = false) {
   cmd('New shell', 'in your home folder', () => newShell(), 'ctrl+shift+`');
   const dirs = new Set(); // one per project (its plans share its folder)
   for (const p of openPlans().filter(inFocus)) if (!dirs.has(p.project.dir)) dirs.add(p.project.dir), cmd(`New shell in ${p.project.name}`, shortPath(p.project.dir), () => newShell(p));
-  cmd('Notifications: what was sent', 'the last ones, when and why (which item, its key)', notifyLogBox, null, 3, '🔔', 'notify log history repeat again sound');
   cmd(notifyOn() ? 'Turn off notifications' : 'Turn on notifications', 'system notifications when something needs you (this browser)', () => $('#bell').click());
   for (const t of THEMES) if (t.id !== themeNow()) cmd(`Theme: ${t.name}`, `${t.group} · ${t.light ? 'light' : 'dark'} · saved in your settings`, () => saveTheme(t.id), null, 3, swatch(t), 'theme colours colors scheme appearance look dark light');
   cmd('New plan', 'in one of your places, a project, any folder', () => openNewPlan(), null, 1, '+', 'create start begin project folder');
@@ -1945,31 +1944,10 @@ function notifyCheck() {
   const plans = new Set(due.map((d) => planTitle(d.p)));
   const head = due.length === 1 ? `ATF · ${planTitle(due[0].p)}` : `ATF · ${due.length} things need you${plans.size === 1 ? ` · ${[...plans][0]}` : ''}`;
   const body = due.map((d) => (plans.size > 1 ? `${planTitle(d.p)}: ` : '') + d.it.text).join(' · ');
-  const sys = notifyOn() && (document.hidden || !document.hasFocus());
-  // a log of what was sent (⌘K › Notifications: what was sent): which item, which key, how
-  const log = store.get('notifyLog', []);
-  for (const d of due) log.push({ at: new Date().toISOString(), how: sys ? 'system' : 'in the page', key: d.it.nkey, kind: d.it.kind, text: d.it.text, plan: planTitle(d.p) });
-  store.set('notifyLog', log.slice(-40));
-  if (sys) {
+  if (notifyOn() && (document.hidden || !document.hasFocus())) {
     const n = new Notification(head, { body, tag: due.length === 1 ? due[0].it.nkey : 'atf' });
     n.onclick = () => (window.focus(), openItem(due[0].it, due[0].p), n.close());
   } else toast(body);
-}
-/** The last notifications sent, in a box: when, how, which item and its key (to see why one repeats). */
-function notifyLogBox() {
-  document.getElementById('notifylog')?.remove();
-  const log = store.get('notifyLog', []).slice(-20).reverse();
-  const box = h(
-    'div',
-    { id: 'notifylog', class: 'selcheck' },
-    h('button', { class: 'icon close', title: 'close', onclick: () => box.remove() }, '×'),
-    h('b', {}, 'Notifications sent (the last 20, newest first)'),
-    log.length
-      ? log.map((x) => h('div', {}, h('span', { class: 'mono' }, `${x.at.slice(11, 19)} · ${x.how} · ${x.kind}`), ` ${x.plan}: ${x.text}`, h('div', { class: 'meta mono' }, `key ${x.key}`)))
-      : h('div', { class: 'meta' }, 'none yet'),
-    h('a', { onclick: () => (store.set('notifyLog', []), box.remove(), toast('the log is empty')) }, 'Clear the log'),
-  );
-  document.body.append(box);
 }
 /** System notifications: allowed by the browser and not switched off here (this browser). */
 const notifyOn = () => window.Notification?.permission === 'granted' && store.get('notify', true) !== false;
