@@ -278,6 +278,27 @@ export default function routes(atf) {
 | `atf.settings(root?)` | its own settings' values, secrets resolved (`env:`, `file:`); with `root`, that project's for `scope: "project"` ones |
 | `atf.log(message)` | a line in atf-web's log |
 | `atf.name` | your workspace's name |
+| `atf.sessions` | programs of your own in a project's folder (below) |
+
+### Sessions of its own
+
+A workspace can run a program in a terminal session of atf-web's session daemon (an agent
+it asks questions, a watcher) and type into it. The session is listed under **Shells** in
+the terminal panel, where the user sees it and can type into it too; the supervisor leaves
+it alone. In the page, `atf.showTerminal(id)` shows it.
+
+| Call | Does |
+|---|---|
+| `atf.sessions.start({root, name, argv, dir?, env?})` | runs `argv` (the program and its arguments, strings) in the project's folder, or `dir` inside it, with `env` added; → `{id, name}` (a promise) |
+| `atf.sessions.input(id, text, {paste = true, submit = true})` | types `text` into it: pasted (bracketed, as a terminal pastes), then ⏎. `paste: false` types it as it is. Only into its own sessions |
+| `atf.sessions.get(id)` | `{id, name, cwd, started, exited, code}` of one of its sessions, or null |
+| `atf.sessions.list()` | its sessions |
+| `atf.sessions.remove(id)` | ends it and drops it from the list |
+
+To start an agent with a first prompt, pass the prompt as an argument (most agent CLIs
+take one); later prompts go in with `input`. Keep the session's id where your workspace
+finds it again (a file of your own), and check it with `get`: a restarted daemon has ended
+it.
 
 **Trust.** Your server code runs inside atf-web with the user's rights on the machine.
 Check every path you get from the page against the project's folder (resolve it, then make

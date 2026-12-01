@@ -3224,6 +3224,36 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     assert.equal((await fetch(`${base}/api/ws/template/top?root=${encodeURIComponent(plan.root)}`, { headers: H })).status, 404, 'its routes go too');
     assert.notEqual((await post('/api/settings', { scope: 'user', changes: [{ path: ['web', 'workspaces_off'], value: ['Bad Name'] }] })).status, 200);
     await post('/api/settings', { scope: 'user', changes: [{ path: ['web', 'workspaces_off'], value: null }] });
+    // a workspace's own sessions (atf.sessions on the server): a program in the project, typed into
+    fs.mkdirSync(path.join(wsDir, 'sess'));
+    fs.writeFileSync(path.join(wsDir, 'sess', 'workspace.json'), JSON.stringify({ api: 1 }));
+    fs.writeFileSync(path.join(wsDir, 'sess', 'client.mjs'), 'export default () => {};\n');
+    fs.writeFileSync(
+      path.join(wsDir, 'sess', 'server.mjs'),
+      `export default (atf) => ({
+  'POST start': (q, b) => atf.sessions.start(b),
+  'POST input': (q, b) => atf.sessions.input(b.id, b.text, b.opts),
+  'GET get': (q) => atf.sessions.get(q.id) ?? { none: true },
+  'GET list': () => ({ list: atf.sessions.list() }),
+  'POST remove': (q, b) => atf.sessions.remove(b.id),
+});\n`,
+    );
+    const inShellId = (await (await post('/api/shell', { root: plan.root, plan: plan.id, cols: 80, rows: 24 })).json()).id;
+    const st = await (await post('/api/ws/sess/start', { root: plan.root, name: 'echoer', argv: ['/bin/sh', '-c', 'cat > typed.txt'] })).json();
+    assert.match(st.id ?? '', /^ws-/, JSON.stringify(st));
+    assert.equal((await get(`/api/ws/sess/get?id=${st.id}`)).name, 'echoer');
+    assert.equal((await post('/api/ws/sess/input', { id: st.id, text: 'hello', opts: { paste: false } })).status, 200);
+    for (let i = 0; i < 50 && !/hello/.test(fs.readFileSync(path.join(dir, 'typed.txt'), { encoding: 'utf8', flag: 'a+' })); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.match(fs.readFileSync(path.join(dir, 'typed.txt'), 'utf8'), /^hello\r?\n/, 'typed and submitted');
+    assert.ok((await get('/api/overview')).shells.some((x) => x.id === st.id && x.name === 'echoer'), 'listed with the shells');
+    assert.deepEqual((await get('/api/ws/sess/list')).list.map((x) => x.id), [st.id]);
+    assert.equal((await post('/api/ws/sess/input', { id: inShellId, text: 'x' })).status, 404, 'only into its own sessions');
+    assert.notEqual((await post('/api/ws/sess/start', { root: plan.root, argv: ['sh'], dir: '../..' })).status, 200, 'not outside the project');
+    assert.notEqual((await post('/api/ws/sess/start', { root: plan.root, argv: 'sh -c x' })).status, 200, 'argv: a list');
+    await post('/api/ws/sess/remove', { id: st.id });
+    assert.equal((await get(`/api/ws/sess/get?id=${st.id}`)).none, true);
+    await post('/api/shell/close', { id: inShellId });
+    fs.rmSync(path.join(wsDir, 'sess'), { recursive: true });
     // a shell in a folder of the project; not outside it
     const inSrc = await (await post('/api/shell', { root: plan.root, plan: plan.id, dir: 'src', cols: 80, rows: 24 })).json();
     assert.equal(inSrc.cwd, fs.realpathSync(path.join(dir, 'src')));

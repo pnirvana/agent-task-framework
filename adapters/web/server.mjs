@@ -708,6 +708,67 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     plans: (root) => listPlanIds(known(root)).map((id) => plan(known(root), id)),
     log: (m) => log(m),
   };
+  /**
+   * A workspace's own sessions (docs/workspaces.md, `atf.sessions` on the server): a
+   * program it runs in a project's folder (an agent it asks, a watcher), in the daemon like
+   * a shell: listed under Shells in the terminal panel, left alone by the supervisor. It
+   * types only into the sessions it started.
+   */
+  const wsSessions = (ws) => {
+    const own = (id) => {
+      const x = sessions.find((y) => y.id === id);
+      return x && x.meta?.ws === ws ? x : null;
+    };
+    const view = (x) => ({ id: x.id, name: x.meta.name, cwd: x.cwd, started: x.started, exited: !!x.exited, code: x.code ?? null });
+    return {
+      /** start({root, name, argv, dir?, env?}) → {id, name}: argv run in the project's folder (or `dir` inside it). */
+      async start({ root, name, argv, dir = '', env = {}, cols = 120, rows = 32 } = {}) {
+        const r = known(root);
+        const base = path.dirname(r);
+        if (!Array.isArray(argv) || !argv.length || argv.some((a) => typeof a !== 'string')) throw Object.assign(new Error('argv: the program and its arguments, as strings'), { status: 400 });
+        const cwd = path.resolve(base, String(dir || ''));
+        if (cwd !== base && !cwd.startsWith(base + path.sep)) throw Object.assign(new Error('outside the project'), { status: 403 });
+        if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw Object.assign(new Error(`no folder ${dir}`), { status: 404 });
+        const label = String(name || argv[0]).slice(0, 60);
+        const id = `ws-${crypto.randomBytes(3).toString('hex')}`;
+        const extra = Object.fromEntries(Object.entries(env || {}).filter(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && typeof v === 'string'));
+        const e = childEnv(extra);
+        for (const k of Object.keys(e)) if (/^ATF_(PLAN|ACTOR|ROLE|DIR)$/.test(k)) delete e[k]; // not an agent of a plan
+        await daemon.request({ op: 'create', id, name: label, argv, cwd, env: e, cols, rows, meta: { role: 'shell', name: label, actor: `ws:${ws}:${id}`, ws, pk: null, project: path.basename(base) } });
+        await refreshSessions();
+        poll().catch(() => {});
+        return { id, name: label };
+      },
+      /** input(id, text, {paste = true, submit = true}): typed into it, pasted (bracketed) and submitted (⏎), as a person would. */
+      async input(id, text, { paste = true, submit = true } = {}) {
+        const x = own(id);
+        if (!x) throw Object.assign(new Error(`no session ${id} of this workspace`), { status: 404 });
+        if (x.exited) throw Object.assign(new Error(`${x.meta.name} has ended`), { status: 409 });
+        await daemon.request({ op: 'input', id, data: paste ? `\x1b[200~${text}\x1b[201~` : String(text) });
+        if (submit) {
+          await new Promise((r) => setTimeout(r, 200)); // a program reads the paste before the ⏎
+          await daemon.request({ op: 'input', id, data: '\r' });
+        }
+        return { ok: true };
+      },
+      /** get(id) → {id, name, cwd, started, exited, code} of one of its sessions, or null. */
+      get: (id) => {
+        const x = own(id);
+        return x ? view(x) : null;
+      },
+      /** list() → its sessions. */
+      list: () => sessions.filter((x) => x.meta?.ws === ws).map(view),
+      /** remove(id): ends it and takes it from the list. */
+      async remove(id) {
+        if (!own(id)) return { ok: false };
+        await daemon.request({ op: 'remove', id });
+        await refreshSessions();
+        poll().catch(() => {});
+        return { ok: true };
+      },
+    };
+  };
+
   async function routesOf(name) {
     if (!workspaces().servers.has(name)) return null; // none, or switched off
     if (wsRoutes.has(name)) return wsRoutes.get(name);
@@ -719,6 +780,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         (await mod.default({
           ...serverApi,
           name,
+          sessions: wsSessions(name),
           // its settings, secrets resolved (env:, file:); a project's for `scope: project` ones
           settings: (root) => {
             const d = workspaces({ all: true }).decls.get(name) || [];
