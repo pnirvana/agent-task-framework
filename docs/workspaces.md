@@ -267,6 +267,13 @@ export default function routes(atf) {
 - A route is `'<METHOD> <path>'`; the handler gets the query (an object of strings) and,
   for POST, the JSON body. What it returns is sent as JSON; what it throws is an error
   response. In the page: `atf.fetch('items?x=1')`, `atf.fetch('item', {…})`.
+- **A file as the answer** (a download): return `{ $file: '/absolute/path', name: 'shown.txt' }`
+  (and `type`, a MIME type, if you know it); atf-web sends the file as an attachment. Link
+  to the route from the page (`<a href="/api/ws/<name>/<route>?…">`): the sign-in cookie
+  goes along.
+- **Files in a request** (an upload): send them base64-encoded in the JSON body; a
+  workspace's request may be up to 70 MB. Check names and folders on the server as you
+  would any path (Files: `POST upload`).
 - The routes sit behind atf-web's sign-in, like the rest of its API.
 - `atf` on the server:
 

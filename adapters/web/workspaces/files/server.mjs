@@ -5,6 +5,17 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 const SKIP = new Set(['.git', '.atf', 'node_modules']);
+const MAX_UPLOAD = 50 << 20;
+/** A path of the project, symlinks resolved; never outside it. */
+function inside(proj, rel) {
+  const base = fs.realpathSync(proj);
+  let p = path.resolve(base, String(rel ?? ''));
+  try {
+    p = fs.realpathSync(p);
+  } catch {}
+  if (p !== base && !p.startsWith(base + path.sep)) throw Object.assign(new Error('outside the project'), { status: 403 });
+  return p;
+}
 const MAX = 3000;
 
 export default function routes(atf) {
@@ -36,6 +47,39 @@ export default function routes(atf) {
       const out = { files: [...files, ...ign], ignored: ign, more: ign.length + files.length >= 100000 };
       lists.set(key, { at: Date.now(), out });
       return out;
+    },
+    /** GET download?root&path: a file of the project, as a download (inside the project only). */
+    'GET download': ({ root, path: rel }) => {
+      const { dir: proj } = atf.project(root);
+      const real = inside(proj, rel);
+      if (!fs.statSync(real, { throwIfNoEntry: false })?.isFile()) throw Object.assign(new Error(`no file ${rel}`), { status: 404 });
+      return { $file: real, name: path.basename(real) };
+    },
+    /**
+     * POST upload {root, dir, name, data (base64), replace?}: a file into a folder of the
+     * project (not .git, .atf); an existing one only with replace (else 409 {exists}).
+     * Written beside it first, then renamed: a broken upload leaves nothing half-written.
+     */
+    'POST upload': (_q, b = {}) => {
+      const { dir: proj } = atf.project(b.root);
+      const name = String(b.name || '');
+      if (!name || name === '.' || name === '..' || /[\\/\0]/.test(name) || name.length > 255) throw Object.assign(new Error(`not a file name: ${name}`), { status: 400 });
+      const folder = inside(proj, b.dir || '');
+      if (!fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory()) throw Object.assign(new Error(`no folder ${b.dir}`), { status: 404 });
+      const rel = path.relative(proj, path.join(folder, name));
+      if (rel.split(path.sep).some((x) => x === '.git' || x === '.atf')) throw Object.assign(new Error('not into .git or .atf'), { status: 403 });
+      const data = Buffer.from(String(b.data || ''), 'base64');
+      if (data.length > MAX_UPLOAD) throw Object.assign(new Error(`larger than ${MAX_UPLOAD >> 20} MB`), { status: 413 });
+      const file = path.join(folder, name);
+      const there = fs.statSync(file, { throwIfNoEntry: false });
+      if (there?.isDirectory()) throw Object.assign(new Error(`${rel} is a folder`), { status: 409 });
+      if (there && !b.replace) return { ok: false, exists: true, path: rel };
+      const tmp = path.join(folder, `.${name}.atf-upload-${process.pid}`);
+      fs.writeFileSync(tmp, data);
+      fs.renameSync(tmp, file);
+      lists.clear(); // the file list for finding files: again
+      atf.log(`files: uploaded ${rel} (${data.length} bytes)`);
+      return { ok: true, path: rel, size: data.length, replaced: !!there };
     },
     /** GET tree?root&dir: {dir, entries: [{name, path, dir, ignored}]}, folders first. */
     'GET tree': ({ root, dir = '' }) => {

@@ -623,12 +623,12 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify(body));
   };
-  const readBody = (req) =>
+  const readBody = (req, max = 1 << 20) =>
     new Promise((resolve, reject) => {
       let b = '';
       req.on('data', (d) => {
         b += d;
-        if (b.length > 1 << 20) reject(Object.assign(new Error('too large'), { status: 413 })), req.destroy();
+        if (b.length > max) reject(Object.assign(new Error('too large'), { status: 413 })), req.destroy();
       });
       req.on('end', () => {
         try {
@@ -897,8 +897,18 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       }
       const fn = routes?.[`${req.method} ${wsr[2]}`];
       if (!fn) return json(res, 404, { error: `no ${req.method} ${wsr[2]} in workspace ${wsr[1]}` });
-      const body = req.method === 'POST' ? await readBody(req) : null;
-      return json(res, 200, await fn(q, body));
+      // a workspace's request may carry files (an upload, base64 in JSON): up to 70 MB
+      const body = req.method === 'POST' ? await readBody(req, 70 << 20) : null;
+      const out = await fn(q, body);
+      // a route may answer with a file: {$file: its path, name} (a download)
+      if (out && typeof out.$file === 'string') {
+        const st = fs.statSync(out.$file, { throwIfNoEntry: false });
+        if (!st?.isFile()) return json(res, 404, { error: 'no such file' });
+        const name = String(out.name || path.basename(out.$file)).replace(/["\\\r\n]/g, '_');
+        res.writeHead(200, { 'Content-Type': out.type || 'application/octet-stream', 'Content-Length': st.size, 'Content-Disposition': `attachment; filename="${name.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name)}`, 'Cache-Control': 'no-store' });
+        return fs.createReadStream(out.$file).pipe(res);
+      }
+      return json(res, 200, out);
     }
     switch (route) {
       case 'GET /api/overview': {

@@ -3181,6 +3181,25 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     assert.equal((await fetch(`${base}/api/ws/files/nope`, { headers: H })).status, 404);
     const all = await get(`/api/ws/files/files?root=${encodeURIComponent(plan.root)}`);
     assert.ok(all.files.includes('src/a.js') && !all.files.some((f) => f.startsWith('.atf/')), 'every file of the project, for finding one by name');
+    // download: the file as it is, as an attachment; only inside the project
+    const dl = await fetch(`${base}/api/ws/files/download?root=${encodeURIComponent(plan.root)}&path=src/a.js`, { headers: H });
+    assert.equal(dl.status, 200);
+    assert.match(dl.headers.get('content-disposition'), /attachment; filename="a.js"/);
+    assert.equal(await dl.text(), 'x\n');
+    assert.equal((await fetch(`${base}/api/ws/files/download?root=${encodeURIComponent(plan.root)}&path=../../etc/passwd`, { headers: H })).status, 403);
+    // upload: into a folder; an existing file only replaced when asked; never outside, never .git / .atf
+    const up = (b) => post('/api/ws/files/upload', { root: plan.root, ...b }).then((r) => r.json().then((j) => ({ status: r.status, ...j })));
+    const data = Buffer.from('hello\n').toString('base64');
+    assert.deepEqual(await up({ dir: 'src', name: 'b.txt', data }), { status: 200, ok: true, path: 'src/b.txt', size: 6, replaced: false });
+    assert.equal(fs.readFileSync(path.join(dir, 'src', 'b.txt'), 'utf8'), 'hello\n');
+    assert.deepEqual(await up({ dir: 'src', name: 'b.txt', data: Buffer.from('new').toString('base64') }), { status: 200, ok: false, exists: true, path: 'src/b.txt' });
+    assert.equal(fs.readFileSync(path.join(dir, 'src', 'b.txt'), 'utf8'), 'hello\n', 'not replaced unasked');
+    assert.equal((await up({ dir: 'src', name: 'b.txt', data: Buffer.from('new').toString('base64'), replace: true })).replaced, true);
+    assert.equal(fs.readFileSync(path.join(dir, 'src', 'b.txt'), 'utf8'), 'new');
+    assert.equal((await up({ dir: 'src', name: '../c.txt', data })).status, 400, 'a name, not a path');
+    assert.equal((await up({ dir: '../..', name: 'c.txt', data })).status, 403, 'not outside the project');
+    assert.equal((await up({ dir: '.atf', name: 'c.txt', data })).status, 403, 'not into .atf');
+    assert.ok(!fs.readdirSync(path.join(dir, 'src')).some((f) => f.includes('atf-upload')), 'nothing half-written left');
     // ignored=1: what git ignores too, listed as such (never .git, .atf)
     fs.writeFileSync(path.join(dir, '.gitignore'), 'build/\n');
     fs.mkdirSync(path.join(dir, 'build'), { recursive: true });

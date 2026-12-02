@@ -334,7 +334,8 @@ export default function mount(host, atf) {
   setIgn(localStorage.getItem('atf.files.ignored') === '1');
   ignBtn.addEventListener('click', () => (setIgn(!S.withIgnored), (S.folded = new Set()), drawTree(), filterEl.focus()));
   const tree = el('div', { class: 'fx-tree', tabindex: '0', title: '↑↓ / j k  move · → l unfold · ← h fold, up · ⏎ o open · / find' });
-  side.append(el('div', { class: 'fx-top' }, pick, el('div', { class: 'fx-findrow' }, filterEl, ignBtn)), tree);
+  const upBtn = el('button', { class: 'fx-upbtn', title: 'upload files from this computer into the selected folder (or drop them on a folder)', onclick: () => pickUpload(targetDir()) }, '⤒ Upload files…');
+  side.append(el('div', { class: 'fx-top' }, pick, el('div', { class: 'fx-findrow' }, filterEl, ignBtn), upBtn), tree);
   // the explorer's width: dragged at its right edge (kept, this browser); a double-click: back to the default
   const setWidth = (w) => {
     if (w) host.querySelector('.fx').style.setProperty('--fx-side', `${w}px`);
@@ -494,6 +495,7 @@ export default function mount(host, atf) {
         nameEl(r.name, r.hl),
         r.hits ? el('span', { class: 'hits', title: `${r.hits} file${r.hits === 1 ? '' : 's'} found in here` }, String(r.hits)) : '',
         changedUnder(r.path) ? el('span', { class: 'dot', title: 'tasks changed files in here' }) : '',
+        el('button', { class: 'sh', title: `upload files into ${r.path}`, onclick: (ev) => (ev.stopPropagation(), pickUpload(r.path)) }, '⤒'),
         el('button', { class: 'sh', title: `a shell in ${r.path}`, onclick: (ev) => (ev.stopPropagation(), atf.newShell(S.root, r.path)) }, '>_'),
       );
     const marks = S.marks.get(r.path) || [];
@@ -504,8 +506,103 @@ export default function mount(host, atf) {
       nameEl(r.name, r.hl),
       doc ? el('span', { class: 'tag doc', title: `a document of ${doc.map((x) => x.title).join(', ')}` }, 'doc') : '',
       marks.slice(0, 3).map((m) => el('span', { class: 'tag task', title: `${m.task} of ${m.title} changed it` }, m.task)),
+      el('button', { class: 'sh', title: `download ${r.path}`, onclick: (ev) => (ev.stopPropagation(), download(r.path)) }, '⤓'),
     );
   }
+  // ---- download, upload (a button, a folder's ⤒, files dropped from this computer)
+  const enc = encodeURIComponent;
+  function download(path) {
+    const a = el('a', { href: `/api/ws/files/download?root=${enc(S.root)}&path=${enc(path)}`, download: path.split('/').pop() });
+    document.body.append(a);
+    a.click();
+    a.remove();
+  }
+  /** Where an upload goes without a target: the selected folder, else the selected file's, else the top. */
+  function targetDir() {
+    const r = S.view.find((x) => x.path === S.sel);
+    return r ? (r.dir ? r.path : parentOf(r.path)) : '';
+  }
+  function pickUpload(dir) {
+    if (!S.root) return atf.toast('no project', true);
+    const input = el('input', { type: 'file', multiple: '' });
+    input.addEventListener('change', () => upload([...input.files], dir));
+    input.click();
+  }
+  const b64 = (buf) => {
+    const bytes = new Uint8Array(buf);
+    let s = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(s);
+  };
+  /** Files into a folder of the project; an existing one replaced only when confirmed. */
+  async function upload(files, dir) {
+    if (!files.length || !S.root) return;
+    const root = S.root;
+    let done = 0;
+    let last = null;
+    for (const f of files) {
+      if (f.size > 50 << 20) {
+        atf.toast(`${f.name}: larger than 50 MB, not uploaded`, true);
+        continue;
+      }
+      try {
+        const data = b64(await f.arrayBuffer());
+        const send = (replace) => atf.fetch('upload', { root, dir, name: f.name, data, replace });
+        let r = await send(false);
+        if (r.exists) {
+          if (!confirm(`${r.path} exists. Replace it with the uploaded ${f.name}?`)) continue;
+          r = await send(true);
+        }
+        if (r.ok) (done++, (last = r.path));
+      } catch (e) {
+        atf.toast(`${f.name}: ${e.message}`, true);
+      }
+    }
+    if (!done) return;
+    atf.toast(`uploaded ${done === 1 ? last : `${done} files`} into ${dir || 'the project'}`);
+    if (S.root !== root) return;
+    // the folder again, open, the (last) file selected
+    for (let i = 0, parts = dir ? dir.split('/') : []; i <= parts.length; i++) S.open.add(parts.slice(0, i).join('/'));
+    S.dirs.delete(dir);
+    S.sel = last;
+    S.reveal = true;
+    await loadDir(dir);
+    if (S.files.has(last)) S.files.delete(last), S.tab === last && openFile(last);
+  }
+  // dropped from this computer: onto a folder (into it), a file (its folder), the tree's empty
+  // part (the top), the open file (its folder); the target marked while dragging
+  const isFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+  const dropDir = (e) => {
+    const row = e.target.closest?.('.fx-row');
+    if (row) return row.classList.contains('dir') ? row.dataset.path : parentOf(row.dataset.path);
+    if (main.contains(e.target) && S.tab) return parentOf(S.tab);
+    return '';
+  };
+  const mark = (dir) => {
+    for (const x of host.querySelectorAll('.drop')) x.classList.remove('drop');
+    if (dir == null) return;
+    const row = dir ? tree.querySelector(`.fx-row.dir[data-path="${CSS.escape(dir)}"]`) : null;
+    (row || tree).classList.add('drop');
+  };
+  host.addEventListener('dragover', (e) => {
+    if (!isFiles(e) || !S.root) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    mark(dropDir(e));
+  });
+  host.addEventListener('dragleave', (e) => !host.contains(e.relatedTarget) && mark(null));
+  host.addEventListener('drop', (e) => {
+    if (!isFiles(e) || !S.root) return;
+    e.preventDefault();
+    const dir = dropDir(e);
+    mark(null);
+    // folders dropped: not uploaded (the browser tells them apart by their entries)
+    const items = [...(e.dataTransfer.items || [])].filter((it) => it.kind === 'file');
+    const files = items.length ? items.filter((it) => !it.webkitGetAsEntry?.()?.isDirectory).map((it) => it.getAsFile()).filter(Boolean) : [...e.dataTransfer.files];
+    if (items.length && files.length < items.length) atf.toast('folders are not uploaded: only files', true);
+    upload(files, dir);
+  });
+
   /** Fold / unfold a folder: in the tree, or in the search's results (kept until the search changes). */
   function fold(r) {
     if (!r.filtered) return toggle(r.path);
@@ -834,6 +931,7 @@ export default function mount(host, atf) {
       busy(path).length ? el('span', { class: 'tag busy', title: `${busy(path).map((m) => `${m.task} (${m.title})`).join(', ')}: in progress, it changed this file; an agent may be editing it` }, `${busy(path).map((m) => m.task).join(', ')} working`) : '',
       el('button', { class: 'btn', title: 'edit it in your editor ($EDITOR), at the cursor line, in the terminal panel (E)', onclick: () => editFile(path) }, 'Edit'),
       el('button', { class: 'btn', title: 'ask the coordinator about this file, at the cursor line (a)', onclick: () => ask(path) }, 'Ask the coordinator'),
+      el('button', { class: 'btn', title: 'download it (to this computer)', onclick: () => download(path) }, '⤓ Download'),
       el('button', { class: 'btn', title: 'copy its full path', onclick: () => copyPath(path) }, 'Copy path'),
       el('button', { class: 'btn', title: 'a shell in its folder (the terminal panel)', onclick: () => atf.newShell(S.root, path.split('/').slice(0, -1).join('/')) }, '>_ Shell here'),
       el('button', { class: 'btn', title: 'read it again', onclick: () => (S.files.delete(path), openFile(path)) }, '↻'),
