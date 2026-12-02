@@ -82,8 +82,87 @@ function browserForm(v) {
       ),
       row('herdr panes, scale', number(look.mirrorScale, 0.5, 1.5, 0.05, (x) => set('mirrorScale', x)), look.mirrorScale === 1 ? 'default' : 'this browser’s', 'Mirrored herdr panes: their font, times the terminals’ (they scroll when bigger).'),
     ]),
+    windowSection(),
     section('Layout', [row('Panels', h('button', { class: 'btn', onclick: () => ctx.resetLayout() }, 'Reset the layout'), '', 'Back to the layout as it comes: the sizes of the panels and the terminal, what is hidden, folded or slid in, in every workspace (also ⌘K › Reset the layout). Kept as you leave it otherwise. Your theme and what is open stay.')]),
   ];
+}
+/**
+ * atf in a window of its own (no tabs, no address bar): installed as an app where the browser
+ * allows it; else (a company policy: WebAppInstallByUserEnabled) Chrome in app mode, from a
+ * shortcut the user makes (the steps shown).
+ */
+/** The page's icon (icon.svg) as a Windows icon file (PNG images in an .ico), downloaded. */
+async function downloadIco() {
+  try {
+    const img = new Image();
+    img.src = 'icon.svg';
+    await img.decode();
+    const sizes = [16, 24, 32, 48, 64, 256];
+    const pngs = await Promise.all(
+      sizes.map(async (n) => {
+        const c = Object.assign(document.createElement('canvas'), { width: n, height: n });
+        c.getContext('2d').drawImage(img, 0, 0, n, n);
+        return new Uint8Array(await (await new Promise((r) => c.toBlob(r, 'image/png'))).arrayBuffer());
+      }),
+    );
+    // ICONDIR (6 bytes), an ICONDIRENTRY (16) per image, then the PNGs
+    const head = new DataView(new ArrayBuffer(6 + 16 * sizes.length));
+    head.setUint16(2, 1, true); // type: icon
+    head.setUint16(4, sizes.length, true);
+    let off = head.byteLength;
+    sizes.forEach((n, i) => {
+      const e = 6 + 16 * i;
+      head.setUint8(e, n >= 256 ? 0 : n);
+      head.setUint8(e + 1, n >= 256 ? 0 : n);
+      head.setUint16(e + 4, 1, true); // planes
+      head.setUint16(e + 6, 32, true); // bits per pixel
+      head.setUint32(e + 8, pngs[i].length, true);
+      head.setUint32(e + 12, off, true);
+      off += pngs[i].length;
+    });
+    const a = h('a', { href: URL.createObjectURL(new Blob([head, ...pngs], { type: 'image/x-icon' })), download: 'ATF.ico' });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  } catch (e) {
+    toast(`could not make the icon: ${e.message}`, true);
+  }
+}
+function windowSection() {
+  const url = `${location.origin}/`;
+  const standalone = matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: window-controls-overlay)').matches;
+  const target = `"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" --app=${url}`;
+  const rows = [];
+  if (standalone) return section('A window of its own', [row('Now', h('span', {}, 'atf runs in a window of its own.'), '', '')]);
+  if (ctx.installPrompt?.()) rows.push(row('Install', h('button', { class: 'btn', onclick: () => ctx.install() }, 'Install atf as an app'), '', 'A window of its own, its own icon; the title bar in the theme’s colour.'));
+  else
+    rows.push(
+      row(
+        'Install',
+        h('span', { class: 'meta' }, 'Not offered here: atf is already installed in this browser, or the browser does not allow it.'),
+        '',
+        'Chrome offers it (its menu › Cast, save and share › Install page as app) on localhost or https, unless a company policy turns it off (chrome://policy: WebAppInstallByUserEnabled false). Then a shortcut, below.',
+      ),
+    );
+  rows.push(
+    row(
+      'A shortcut (Windows)',
+      h(
+        'ol',
+        { class: 'steps' },
+        h('li', {}, 'Right-click the desktop › New › Shortcut.'),
+        h('li', {}, 'As the location, type (Chrome’s path may differ: check it in the properties of your Chrome shortcut):', h('code', { class: 'mono', style: 'user-select:all' }, target)),
+        h('li', {}, 'Next, name it ATF, Finish.'),
+        h('li', {}, 'Its icon: ', h('button', { class: 'btn', onclick: downloadIco }, 'Download the ATF icon (.ico)'), ', then right-click the shortcut › Properties › Change Icon… › Browse… › the downloaded ATF.ico.'),
+        h('li', {}, 'To pin it: right-click the shortcut › Show more options › Pin to taskbar. (Started, it groups under Chrome’s icon: only an installed app has its own.)'),
+      ),
+      '',
+      'It opens atf in Chrome without tabs and address bar (app mode), even where installing is turned off.',
+    ),
+    row('Other systems', h('code', { class: 'mono', style: 'user-select:all' }, `chrome --app=${url}`), '', 'A shortcut or launcher that runs Chrome with this argument opens atf the same way.'),
+  );
+  return section('A window of its own', rows);
 }
 function number(val, min, max, step, onset) {
   return h('input', { class: 'field num', type: 'number', min, max, step, value: val, onchange: (e) => { const x = Number(e.target.value); if (Number.isFinite(x) && x >= min && x <= max) onset(x); } });

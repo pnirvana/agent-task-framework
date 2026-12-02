@@ -1683,6 +1683,7 @@ function paletteItems(wide = false) {
     cmd(`Coordinator of ${planTitle(p)}`, c.tip, () => openCoordinator(p), here?.key === p.key ? 'C' : null, here?.key === p.key ? 1 : 2, h('span', { class: `dot ${c.cls}` }), 'open go to jump switch show terminal chat talk');
   }
   if (S.focus) cmd('Show all plans', 'end the focus', () => setFocus(null), 'F F', 1, '◎');
+  cmd('atf in a window of its own', 'install as an app, or a shortcut that opens it without tabs', () => openSettings('browser'), null, 3, '▣', 'install app window shortcut pwa desktop taskbar standalone');
   cmd('Reset the layout', 'panel sizes, what is hidden or folded: as it comes (this browser)', resetLayout, null, 3, '↺', 'restore factory default layout panels sizes');
   cmd('Terminal: check the selection', 'measures of the terminal shown, then where a drag starts', checkSelection, null, 3, '⌖', 'select selection drag offset mouse diagnose debug');
   for (const p of openPlans()) {
@@ -2213,7 +2214,18 @@ initNewPlan({
   load: () => freshLoad(),
   close: () => drawer.close(),
 });
+// installing as an app, where the browser offers it (its event, kept for the button in Settings)
+let installEvent = null;
+addEventListener('beforeinstallprompt', (e) => (e.preventDefault(), (installEvent = e)));
+addEventListener('appinstalled', () => ((installEvent = null), toast('installed: atf has a window of its own now')));
 initSettings({
+  installPrompt: () => !!installEvent,
+  install: async () => {
+    if (!installEvent) return toast('this browser does not offer installing it here', true);
+    installEvent.prompt();
+    await installEvent.userChoice.catch(() => null);
+    installEvent = null;
+  },
   projects: () => projects().map((pr) => ({ root: pr.root, name: pr.name, dir: shortPath(pr.dir) })),
   themes: THEMES,
   applyTheme,

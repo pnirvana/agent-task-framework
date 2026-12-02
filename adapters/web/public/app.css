@@ -724,3 +724,5 @@ select option, select optgroup { background: var(--mantle); color: var(--fg); }
 .selcheck .aim { position: relative; height: 26px; margin-top: 6px; background: var(--base); border-radius: 4px; cursor: crosshair; }
 .selcheck .aim .mark { position: absolute; left: 50%; top: 3px; bottom: 3px; width: 1px; background: var(--accent); }
 .selcheck .hit { color: var(--crust); background: var(--accent); }
+.settings ol.steps { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+.settings ol.steps code { display: block; margin-top: 4px; font-size: 11.5px; white-space: pre-wrap; word-break: break-all; background: var(--base); border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; }
