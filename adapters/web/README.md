@@ -150,6 +150,10 @@ the terminal panel stay the same in each.
   the file with a line cursor (`j k`, `gg G`); what tasks changed it marked; `a` asks the
   plan's coordinator about the file at the cursor line, `E` edits it in your `$EDITOR` in
   the terminal panel, `g` its plan's coordinator.
+  Two modes: **Projects** (the plans' projects) and **Folders** (any folder: a path to click
+  up or type with ✎; it starts in your start folder, then where you left it; Settings ›
+  Workspace: Files): the same tree, viewer, download, upload, delete, editor and shells,
+  without the plans' marks and the coordinator.
 - **Yours:** a folder in `~/.config/atf/workspaces/`; how to write one (an agent can, from
   the guide alone): [docs/workspaces.md](../../docs/workspaces.md). Settings › Yours ›
   Workspaces lists them, with a switch each; a workspace's own settings (a URL, a token, …)

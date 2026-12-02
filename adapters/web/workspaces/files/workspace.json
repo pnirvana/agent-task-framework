@@ -6,5 +6,21 @@
   "search": true,
   "opens": [
     "file"
+  ],
+  "settings": [
+    {
+      "key": "browse_anywhere",
+      "type": "bool",
+      "default": true,
+      "label": "Folders outside projects",
+      "help": "Files can browse any folder too (Other places), not only projects: what you could open in a shell anyway. Switch it off where atf-web is shared."
+    },
+    {
+      "key": "start_folder",
+      "type": "text",
+      "default": "~",
+      "label": "Folders: start in",
+      "help": "Where the Folders mode starts the first time (then it comes back to where you left it): a path, ~ for your home folder."
+    }
   ]
 }

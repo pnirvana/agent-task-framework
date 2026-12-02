@@ -3215,6 +3215,25 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     assert.ok(fs.existsSync(path.join(elsewhere, 'keep.txt')));
     fs.unlinkSync(path.join(dir, 'linked'));
     fs.rmSync(elsewhere, { recursive: true });
+    // a folder outside projects (browse_anywhere, on by default): the same routes by absolute path
+    const loose = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-loose-'));
+    fs.mkdirSync(path.join(loose, 'sub'));
+    fs.writeFileSync(path.join(loose, 'sub', 'notes.md'), '# notes\n');
+    const F = `folder=${encodeURIComponent(loose)}`;
+    assert.deepEqual((await get(`/api/ws/files/tree?${F}&dir=`)).entries.map((e) => [e.name, e.dir]), [['sub', true]]);
+    assert.equal((await get(`/api/ws/files/file?${F}&path=sub/notes.md`)).text, '# notes\n');
+    assert.ok((await get(`/api/ws/files/files?${F}`)).files.includes('sub/notes.md'), 'found by name (fd, git or a walk)');
+    assert.equal((await post('/api/ws/files/upload', { folder: loose, dir: 'sub', name: 'up.txt', data: Buffer.from('u').toString('base64') })).status, 200);
+    assert.equal(fs.readFileSync(path.join(loose, 'sub', 'up.txt'), 'utf8'), 'u');
+    assert.equal((await post('/api/ws/files/delete', { folder: loose, path: 'sub/up.txt' })).status, 200);
+    assert.equal((await fetch(`${base}/api/ws/files/tree?folder=relative/path&dir=`, { headers: H })).status, 400, 'an absolute path only');
+    assert.equal((await fetch(`${base}/api/ws/files/file?${F}&path=../../etc/passwd`, { headers: H })).status, 403, 'inside the folder only');
+    // switched off: no folder outside projects
+    await post('/api/settings', { scope: 'user', changes: [{ path: ['web', 'workspaces', 'files', 'browse_anywhere'], value: false }] });
+    assert.equal((await fetch(`${base}/api/ws/files/tree?${F}&dir=`, { headers: H })).status, 403);
+    assert.equal((await get('/api/ws/files/places')).browse, false);
+    await post('/api/settings', { scope: 'user', changes: [{ path: ['web', 'workspaces', 'files', 'browse_anywhere'], value: null }] });
+    fs.rmSync(loose, { recursive: true });
     // ignored=1: what git ignores too, listed as such (never .git, .atf)
     fs.writeFileSync(path.join(dir, '.gitignore'), 'build/\n');
     fs.mkdirSync(path.join(dir, 'build'), { recursive: true });

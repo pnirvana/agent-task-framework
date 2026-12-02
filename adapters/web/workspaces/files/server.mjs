@@ -1,6 +1,8 @@
-// Files workspace, server part: a folder of a known project, its entries (git-ignored ones
-// marked). Only inside the project; never .git, .atf, node_modules.
+// Files workspace, server part: the files of a place, a known project (root) or, where the
+// setting allows it (browse_anywhere), any folder (folder: an absolute path). Only inside
+// the place; never into .git or .atf.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
@@ -18,16 +20,73 @@ function inside(proj, rel) {
 }
 const MAX = 3000;
 
+/** fd, if installed (fdfind on Debian / Ubuntu): its name, or null. */
+let fdName;
+function fdTool() {
+  if (fdName !== undefined) return fdName;
+  fdName = null;
+  for (const n of ['fd', 'fdfind'])
+    try {
+      execFileSync(n, ['--version'], { stdio: 'ignore' });
+      return (fdName = n);
+    } catch {}
+  return fdName;
+}
+const MAX_FILE = 2 << 20;
+
 export default function routes(atf) {
-  const lists = new Map(); // project folder -> {at, files}
+  const lists = new Map(); // place folder -> {at, files}
+  /**
+   * The place of a request: {dir (its folder, resolved), folder (not a project)}. A project:
+   * root (known to atf-web); else folder, an absolute path, where browse_anywhere is on.
+   */
+  const place = (p = {}) => {
+    if (p.root) return { dir: atf.project(p.root).dir, folder: false };
+    if (!p.folder) throw Object.assign(new Error('which project or folder?'), { status: 400 });
+    if (atf.settings().browse_anywhere === false) throw Object.assign(new Error('folders outside projects are switched off (Settings › Workspace: Files)'), { status: 403 });
+    const f = String(p.folder).replace(/^~(?=\/|$)/, os.homedir());
+    if (!path.isAbsolute(f)) throw Object.assign(new Error('a folder: an absolute path'), { status: 400 });
+    let dir;
+    try {
+      dir = fs.realpathSync(f);
+    } catch {
+      throw Object.assign(new Error(`no folder ${p.folder}`), { status: 404 });
+    }
+    if (!fs.statSync(dir).isDirectory()) throw Object.assign(new Error(`${p.folder} is not a folder`), { status: 400 });
+    return { dir, folder: true };
+  };
   return {
+    /** GET places: what can be browsed besides the projects (home; switched off: browse false). */
+    'GET places': () => {
+      const set = atf.settings();
+      const start = String(set.start_folder || '~').trim().replace(/^~(?=\/|$)/, os.homedir());
+      return { browse: set.browse_anywhere !== false, home: os.homedir(), start: path.isAbsolute(start) && isDir(start) ? start : os.homedir(), fd: !!fdTool() };
+    },
+    /** GET file?folder&path: a file's content for the viewer (a folder outside projects; projects: atf.file). */
+    'GET file': (q) => {
+      const { dir } = place(q);
+      const file = inside(dir, q.path);
+      const st = fs.statSync(file, { throwIfNoEntry: false });
+      if (!st?.isFile()) throw Object.assign(new Error(`no file ${q.path}`), { status: 404 });
+      const out = { path: path.relative(dir, file), size: st.size, mtime: st.mtimeMs, truncated: st.size > MAX_FILE };
+      const fd = fs.openSync(file, 'r');
+      try {
+        const buf = Buffer.alloc(Math.min(st.size, MAX_FILE));
+        fs.readSync(fd, buf, 0, buf.length, 0);
+        if (buf.subarray(0, 8192).includes(0)) return { ...out, binary: true, text: null };
+        return { ...out, text: buf.toString('utf8') };
+      } finally {
+        fs.closeSync(fd);
+      }
+    },
     /**
      * GET files?root[&ignored=1]: every file of the project (git's: tracked and untracked, not
      * ignored; elsewhere a walk), for finding one by name. ignored=1: what git ignores too
      * (node_modules included; never .git, .atf), listed in `ignored`. Kept 5 s.
      */
-    'GET files': ({ root, ignored: withIgnored }) => {
-      const { dir: proj } = atf.project(root);
+    'GET files': (q) => {
+      const withIgnored = q.ignored;
+      const { dir: proj, folder } = place(q);
       const all = withIgnored === '1';
       const key = `${proj}\0${all}`;
       const hit = lists.get(key);
@@ -36,12 +95,26 @@ export default function routes(atf) {
       const skip = (f) => f.split('/').some((x) => (all ? x === '.git' || x === '.atf' : SKIP.has(x)));
       let files;
       let ign = [];
-      try {
-        files = git(['--cached', '--others', '--exclude-standard']);
-        if (all) ign = git(['--others', '--ignored', '--exclude-standard']).filter((f) => !skip(f));
-      } catch {
-        files = walk(proj, proj, [], all);
-      }
+      // a folder outside projects: fd where installed (fast, minds .gitignore; ignored=1: all),
+      // else as a project: git's list, else a walk
+      const fd = folder && fdTool();
+      if (fd) {
+        try {
+          files = execFileSync(fd, ['--type', 'f', '--hidden', '--exclude', '.git', '--max-results', '100000', ...(all ? ['--no-ignore'] : []), '--print0', '.'], { cwd: proj, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 256 << 20, timeout: 20_000 })
+            .toString()
+            .split('\0')
+            .filter(Boolean)
+            .map((f) => f.replace(/^\.\//, ''));
+        } catch (e) {
+          files = (e.stdout?.toString() || '').split('\0').filter(Boolean).map((f) => f.replace(/^\.\//, ''));
+        }
+      } else
+        try {
+          files = git(['--cached', '--others', '--exclude-standard']);
+          if (all) ign = git(['--others', '--ignored', '--exclude-standard']).filter((f) => !skip(f));
+        } catch {
+          files = walk(proj, proj, [], all);
+        }
       files = [...new Set(files)].filter((f) => !skip(f)).slice(0, 50000);
       ign = ign.slice(0, Math.max(0, 100000 - files.length));
       const out = { files: [...files, ...ign], ignored: ign, more: ign.length + files.length >= 100000 };
@@ -49,8 +122,9 @@ export default function routes(atf) {
       return out;
     },
     /** GET download?root&path: a file of the project, as a download (inside the project only). */
-    'GET download': ({ root, path: rel }) => {
-      const { dir: proj } = atf.project(root);
+    'GET download': (q) => {
+      const rel = q.path;
+      const { dir: proj } = place(q);
       const real = inside(proj, rel);
       if (!fs.statSync(real, { throwIfNoEntry: false })?.isFile()) throw Object.assign(new Error(`no file ${rel}`), { status: 404 });
       return { $file: real, name: path.basename(real) };
@@ -61,7 +135,7 @@ export default function routes(atf) {
      * Written beside it first, then renamed: a broken upload leaves nothing half-written.
      */
     'POST upload': (_q, b = {}) => {
-      const { dir: proj } = atf.project(b.root);
+      const { dir: proj } = place(b);
       const name = String(b.name || '');
       if (!name || name === '.' || name === '..' || /[\\/\0]/.test(name) || name.length > 255) throw Object.assign(new Error(`not a file name: ${name}`), { status: 400 });
       const folder = inside(proj, b.dir || '');
@@ -86,7 +160,7 @@ export default function routes(atf) {
      * {ok, path, tracked}: tracked by git (git restore brings it back).
      */
     'POST delete': (_q, b = {}) => {
-      const { dir: proj } = atf.project(b.root);
+      const { dir: proj } = place(b);
       const rel = String(b.path || '');
       if (!rel) throw Object.assign(new Error('which file?'), { status: 400 });
       const file = path.resolve(fs.realpathSync(proj), rel); // the link itself, not what it points to
@@ -116,8 +190,9 @@ export default function routes(atf) {
       return { ok: true, path: inProj, tracked };
     },
     /** GET tree?root&dir: {dir, entries: [{name, path, dir, ignored}]}, folders first. */
-    'GET tree': ({ root, dir = '' }) => {
-      const { dir: proj } = atf.project(root);
+    'GET tree': (q) => {
+      const dir = q.dir || '';
+      const { dir: proj } = place(q);
       const abs = path.resolve(proj, dir);
       if (abs !== proj && !abs.startsWith(proj + path.sep)) throw Object.assign(new Error('outside the project'), { status: 403 });
       const ents = fs.readdirSync(abs, { withFileTypes: true }).filter((d) => !SKIP.has(d.name)).slice(0, MAX);

@@ -471,15 +471,21 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       if (!fs.statSync(d, { throwIfNoEntry: false })?.isDirectory()) throw Object.assign(new Error(`no folder ${dir}`), { status: 404 });
       cwd = d;
     }
+    // no project: an absolute folder (Files browsing a folder outside projects)
+    if (!r && typeof dir === 'string' && path.isAbsolute(dir)) {
+      if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw Object.assign(new Error(`no folder ${dir}`), { status: 404 });
+      cwd = dir;
+    }
     // edit: {file, line}: the shell runs your editor ($VISUAL, $EDITOR, else vi) on that file of
     // the project, at that line; it ends with the editor
     let argv = [process.env.SHELL || '/bin/sh', '-l'];
     const extra = {};
     if (edit) {
-      if (!r) throw Object.assign(new Error('a file to edit needs its project'), { status: 400 });
-      const base = path.dirname(r);
+      // a file of the project; without one, an absolute path (a folder outside projects)
+      if (!r && !path.isAbsolute(String(edit.file || ''))) throw Object.assign(new Error('a file to edit: of a project, or an absolute path'), { status: 400 });
+      const base = r ? path.dirname(r) : '/';
       const f = path.resolve(base, String(edit.file || ''));
-      if (!f.startsWith(base + path.sep)) throw Object.assign(new Error('outside the project'), { status: 403 });
+      if (r && !f.startsWith(base + path.sep)) throw Object.assign(new Error('outside the project'), { status: 403 });
       if (!fs.statSync(f, { throwIfNoEntry: false })?.isFile()) throw Object.assign(new Error(`no file ${edit.file}`), { status: 404 });
       cwd = path.dirname(f);
       Object.assign(extra, { ATF_EDIT_FILE: f, ATF_EDIT_LINE: String(Math.max(1, Number(edit.line) || 1)) });

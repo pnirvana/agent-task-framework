@@ -20,6 +20,14 @@ function el(tag, props = {}, ...kids) {
 
 // ---- every file of a project (for finding one by name), shared by the workspace and its search
 const lists = new Map(); // root -> {at, files} | Promise
+// A place: a project (its root, the .atf folder) or a folder outside projects ("dir:" + its
+// absolute path). Each keeps its own tabs, cursors, open folders (keyed by this string).
+const isFolder = (r) => typeof r === 'string' && r.startsWith('dir:');
+const folderOf = (r) => r.slice(4);
+const placeQ = (r) => (isFolder(r) ? `folder=${encodeURIComponent(folderOf(r))}` : `root=${encodeURIComponent(r)}`);
+const placeB = (r) => (isFolder(r) ? { folder: folderOf(r) } : { root: r });
+const joinAbs = (dir, rel) => (rel ? `${dir.replace(/\/$/, '')}/${rel}` : dir);
+
 async function filesOf(atf, root, withIgnored = false) {
   return (await listOf(atf, root, withIgnored)).files;
 }
@@ -30,7 +38,7 @@ async function listOf(atf, root, withIgnored = false) {
   if (hit && !(hit instanceof Promise) && Date.now() - hit.at < 10_000) return hit.list;
   if (hit instanceof Promise) return hit;
   const p = atf
-    .fetch(`files?root=${encodeURIComponent(root)}${withIgnored ? '&ignored=1' : ''}`)
+    .fetch(`files?${placeQ(root)}${withIgnored ? '&ignored=1' : ''}`)
     .then((r) => {
       const list = { files: r.files, ignored: new Set(r.ignored || []), more: !!r.more };
       lists.set(key, { at: Date.now(), list });
@@ -66,6 +74,23 @@ function match(path, q) {
   pos.forEach((j, k) => (s += (k && j === pos[k - 1] + 1 ? 3 : 1) + (j >= name ? 2 : 0) + (j === 0 || '/._-'.includes(l[j - 1]) ? 2 : 0)));
   return { score: s - l.length / 200, pos };
 }
+/**
+ * Files and folders to find among: the files, and every folder holding one (empty folders
+ * are not in the list). A query ending in "/": folders only. [{path, dir}]
+ */
+function candidates(files, foldersOnly) {
+  const dirs = new Set();
+  for (const f of files) for (let i = f.indexOf('/'); i > 0; i = f.indexOf('/', i + 1)) dirs.add(f.slice(0, i));
+  return [...(foldersOnly ? [] : files.map((path) => ({ path, dir: false }))), ...[...dirs].map((path) => ({ path, dir: true }))];
+}
+/** The best `n` matches of `q` among `items` ({path, dir}): [{path, dir, pos}]. */
+const findItems = (items, q, n) =>
+  items
+    .map((x) => ({ ...x, m: match(x.path, q) }))
+    .filter((x) => x.m)
+    .sort((a, b) => b.m.score - a.m.score)
+    .slice(0, n)
+    .map((x) => ({ path: x.path, dir: x.dir, pos: x.m.pos }));
 /** The best `n` matches of `q` among `files`: [{path, pos}]. */
 const find = (files, q, n) =>
   files
@@ -154,13 +179,15 @@ export default function mount(host, atf) {
   };
   function pickDefault() {
     const ps = projects();
+    if (isFolder(S.root)) return; // a folder chosen: stays
     if (!S.picked || !ps.some((p) => p.root === S.root)) setRoot(ps[0]?.root ?? null, false);
   }
   function setRoot(root, byHand = true) {
     if (root === S.root) return;
+    if (isFolder(root)) localStorage.setItem('atf.files.folder', folderOf(root)); // Folders comes back here
     S.root = root;
     S.picked = byHand;
-    if (byHand && root) localStorage.setItem('atf.files.root', root);
+    if (byHand && root && !isFolder(root)) localStorage.setItem('atf.files.root', root);
     S.dirs.clear();
     S.files.clear();
     // what was open in this project last time (this browser)
@@ -186,11 +213,15 @@ export default function mount(host, atf) {
   }
 
   // ---- folders
+  // reading, a shell, the editor: through atf for a project, by absolute path for a folder
+  const readFile = (path) => (isFolder(S.root) ? atf.fetch(`file?${placeQ(S.root)}&path=${encodeURIComponent(path)}`) : atf.file(S.root, path));
+  const shellIn = (dir) => (isFolder(S.root) ? atf.newShell(null, joinAbs(folderOf(S.root), dir)) : atf.newShell(S.root, dir));
+  const editAt = (path, line) => (isFolder(S.root) ? atf.edit(null, joinAbs(folderOf(S.root), path), line) : atf.edit(S.root, path, line));
   async function loadDir(dir) {
     if (!S.root) return;
     S.dirs.set(dir, 'loading');
     try {
-      S.dirs.set(dir, await atf.fetch(`tree?root=${encodeURIComponent(S.root)}&dir=${encodeURIComponent(dir)}`));
+      S.dirs.set(dir, await atf.fetch(`tree?${placeQ(S.root)}&dir=${encodeURIComponent(dir)}`));
     } catch (e) {
       S.dirs.set(dir, { error: e.message });
     }
@@ -252,7 +283,7 @@ export default function mount(host, atf) {
       S.files.set(path, 'loading');
       drawMain();
       try {
-        const f = await atf.file(S.root, path);
+        const f = await readFile(path);
         S.files.set(path, f);
         if (/\.(md|markdown)$/i.test(path) && !S.mode.has(path)) S.mode.set(path, 'rendered');
       } catch (e) {
@@ -289,30 +320,73 @@ export default function mount(host, atf) {
     const t = planTitles(pr.root);
     return `${pr.dir}\nproject ${pr.name}${t.length ? `\nplans: ${t.join(', ')}` : ''}`;
   };
+  // other places (folders outside projects, where the setting allows): home, the recent ones
+  // the two modes: Projects (the plans' projects) and Folders (any folder: where the setting
+  // allows it; it starts in the start folder, then where it was left)
+  const places = { browse: false, home: null, start: null };
+  atf.fetch('places').then(
+    (r) => {
+      Object.assign(places, r);
+      if (!places.browse && isFolder(S.root)) setMode('projects');
+      drawSide();
+    },
+    () => {},
+  );
+  /** What the dropdown offers (Projects): the projects. */
+  function options() {
+    return projects().map((pr) => ({ key: pr.root, l1: planTitles(pr.root).join(', ') || pr.name, l2: pr.dir, tip: tipOf(pr) }));
+  }
+  /** Projects or Folders: each comes back to where it was left. */
+  function setMode(mode) {
+    if (mode === 'folders') {
+      if (isFolder(S.root)) return drawSide();
+      const last = localStorage.getItem('atf.files.folder');
+      setRoot(`dir:${last || places.start || places.home || '/'}`);
+    } else {
+      if (!isFolder(S.root)) return drawSide();
+      const last = localStorage.getItem('atf.files.root');
+      setRoot(last && !isFolder(last) && projects().some((p) => p.root === last) ? last : projects()[0]?.root ?? null);
+    }
+  }
+  const optLines = (o) => [el('span', { class: 'l1' }, o.l1), el('span', { class: 'l2' }, `\u200e${o.l2}\u200e`)];
   let pickAt = -1;
   const openPick = (on = pickList.hidden) => {
     pickList.hidden = !on;
     pickBtn.setAttribute('aria-expanded', String(on));
     if (on) {
-      const ps = projects();
-      pickAt = Math.max(0, ps.findIndex((p) => p.root === S.root));
+      pickAt = Math.max(0, options().findIndex((o) => o.key === S.root));
       drawPickList();
       setTimeout(() => addEventListener('pointerdown', away, { once: true }), 0);
     }
   };
+  /** Browse a folder (typed, or picked): it must be there. */
+  async function goFolder(dir) {
+    dir = String(dir || '').trim();
+    if (!dir) return;
+    try {
+      const r = await atf.fetch(`tree?folder=${encodeURIComponent(dir)}&dir=`);
+      if (r.error) throw new Error(r.error);
+    } catch (e) {
+      return atf.toast(`${dir}: ${e.message}`, true);
+    }
+    openPick(false);
+    setRoot(`dir:${dir.replace(/^~(?=\/|$)/, places.home || '~').replace(/(.)\/$/, '$1')}`);
+  }
+  const modes = el('div', { class: 'fx-modes', role: 'tablist' });
+  function drawModes() {
+    modes.hidden = !places.browse;
+    const btn = (m, label, tip) => el('button', { role: 'tab', 'aria-selected': String((m === 'folders') === isFolder(S.root)), title: tip, onclick: () => setMode(m) }, label);
+    modes.replaceChildren(btn('projects', 'Projects', 'the plans’ projects: what tasks changed, diffs, the coordinator'), btn('folders', 'Folders', 'any folder: starts in your start folder (Settings › Workspace: Files), then where you left it'));
+  }
   const away = (e) => (pick.contains(e.target) ? addEventListener('pointerdown', away, { once: true }) : openPick(false));
   function drawPickList() {
-    const ps = projects();
-    pickList.replaceChildren(
-      ...ps.map((pr, i) =>
-        el('div', { class: `fx-opt${pr.root === S.root ? ' cur' : ''}${i === pickAt ? ' at' : ''}`, role: 'option', title: tipOf(pr), onclick: () => (openPick(false), setRoot(pr.root), pickBtn.focus()) }, twoLines(pr)),
-      ),
-    );
+    const os = options();
+    pickList.replaceChildren(...os.map((o, i) => el('div', { class: `fx-opt${o.key === S.root ? ' cur' : ''}${i === pickAt ? ' at' : ''}`, role: 'option', title: o.tip, onclick: () => (openPick(false), setRoot(o.key), pickBtn.focus()) }, optLines(o))));
     pickList.querySelector('.at')?.scrollIntoView({ block: 'nearest' });
   }
   pickBtn.addEventListener('click', () => openPick());
   pickBtn.addEventListener('keydown', (e) => {
-    const ps = projects();
+    const ps = options().map((o) => ({ root: o.key }));
     if (pickList.hidden) {
       if (['ArrowDown', 'Enter', ' '].includes(e.key)) e.preventDefault(), e.stopPropagation(), openPick(true);
       return;
@@ -323,7 +397,7 @@ export default function mount(host, atf) {
     else if (e.key === 'Enter' || e.key === ' ') e.preventDefault(), openPick(false), ps[pickAt] && setRoot(ps[pickAt].root);
     else if (e.key === 'Escape' || e.key === 'Tab') openPick(false);
   });
-  const filterEl = el('input', { class: 'fx-field', placeholder: 'find a file by name…  (/ · ↓ to the results)', spellcheck: 'false' });
+  const filterEl = el('input', { class: 'fx-field', placeholder: 'find a file or folder…  (name/: folders only)', spellcheck: 'false' });
   // the search in what git ignores too (node_modules, build output): a switch, kept in this browser
   const ignBtn = el('button', { class: 'fx-ignbtn', title: 'also search what git ignores (node_modules, build output, …)' }, 'ignored');
   const setIgn = (on) => {
@@ -335,7 +409,35 @@ export default function mount(host, atf) {
   ignBtn.addEventListener('click', () => (setIgn(!S.withIgnored), (S.folded = new Set()), drawTree(), filterEl.focus()));
   const tree = el('div', { class: 'fx-tree', tabindex: '0', title: '↑↓ / j k  move · → l unfold · ← h fold, up · ⏎ o open · / find' });
   const upBtn = el('button', { class: 'fx-upbtn', title: 'upload files from this computer into the selected folder (or drop them on a folder)', onclick: () => pickUpload(targetDir()) }, '⤒ Upload files…');
-  side.append(el('div', { class: 'fx-top' }, pick, el('div', { class: 'fx-findrow' }, filterEl, ignBtn), upBtn), tree);
+  const crumb = el('div', { class: 'fx-crumb', hidden: '' });
+  side.append(el('div', { class: 'fx-top' }, modes, pick, crumb, el('div', { class: 'fx-findrow' }, filterEl, ignBtn), upBtn), tree);
+  /** A folder place: its path, each part a way up; inside a project, a way to it as a project. */
+  function drawCrumb() {
+    if (!isFolder(S.root)) return (crumb.hidden = true);
+    crumb.hidden = false;
+    const dir = folderOf(S.root);
+    const parts = dir.split('/').filter(Boolean);
+    const proj = projects().find((p) => dir === p.dir || dir.startsWith(`${p.dir}/`));
+    // ✎: the path as text, to type another (⏎ goes, esc back)
+    const typeIt = () => {
+      const f = el('input', { class: 'fx-field fx-typed', value: dir, spellcheck: 'false' });
+      f.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') goFolder(f.value);
+        else if (e.key === 'Escape') drawCrumb();
+      });
+      f.addEventListener('blur', () => setTimeout(() => crumb.contains(f) && drawCrumb(), 150));
+      crumb.replaceChildren(f);
+      f.focus();
+      f.select();
+    };
+    crumb.replaceChildren(
+      el('a', { title: '/', onclick: () => setRoot('dir:/') }, '/'),
+      ...parts.flatMap((x, i) => [i ? el('span', { class: 'sep' }, '›') : '', i === parts.length - 1 ? el('b', {}, x) : el('a', { title: `/${parts.slice(0, i + 1).join('/')}`, onclick: () => setRoot(`dir:/${parts.slice(0, i + 1).join('/')}`) }, x)]),
+      el('button', { class: 'fx-edit', title: 'type a folder (⏎ goes, esc back)', onclick: typeIt }, '✎'),
+      proj ? el('a', { class: 'asproj', title: `${proj.dir}: with its tasks' marks, diffs, the coordinator`, onclick: () => (setMode('projects'), setRoot(proj.root)) }, 'open as project') : '',
+    );
+  }
   // the explorer's width: dragged at its right edge (kept, this browser); a double-click: back to the default
   const setWidth = (w) => {
     if (w) host.querySelector('.fx').style.setProperty('--fx-side', `${w}px`);
@@ -371,9 +473,12 @@ export default function mount(host, atf) {
   });
   function drawSide() {
     const ps = projects();
-    const cur = ps.find((p) => p.root === S.root);
-    pickBtn.replaceChildren(...(cur ? twoLines(cur) : [el('span', { class: 'l1' }, ps.length ? 'pick a project' : 'no projects')]), el('span', { class: 'chev' }, '▾'));
-    pickBtn.title = cur ? tipOf(cur) : '';
+    const cur = options().find((o) => o.key === S.root);
+    pickBtn.replaceChildren(...(cur ? optLines(cur) : [el('span', { class: 'l1' }, ps.length ? 'pick a project' : 'no projects')]), el('span', { class: 'chev' }, '▾'));
+    pickBtn.title = cur ? cur.tip : '';
+    pick.hidden = isFolder(S.root); // Folders: the path instead
+    drawModes();
+    drawCrumb();
     if (!pickList.hidden) drawPickList();
     drawTree();
   }
@@ -396,8 +501,16 @@ export default function mount(host, atf) {
     tree.focus();
   }
   function openFirst() {
-    const r = S.view.find((x) => x.path && !x.dir);
-    if (r) select(r.path), openFile(r.path);
+    const r = S.view.find((x) => x.path && x.hit);
+    if (!r) return;
+    if (r.dir) return revealDir(r.path);
+    select(r.path), openFile(r.path);
+  }
+  /** A folder found: the search ends, the folder shows in the tree, unfolded and selected. */
+  function revealDir(path) {
+    S.sel = path;
+    if (!S.open.has(path)) (S.open.add(path), S.dirs.has(path) || loadDir(path));
+    clearFilter();
   }
 
   /**
@@ -413,14 +526,20 @@ export default function mount(host, atf) {
       const withIgn = S.withIgnored;
       listOf(atf, root, withIgn).then(({ files, ignored }) => {
         if (S.filter.trim() !== q || S.root !== root || S.withIgnored !== withIgn) return;
-        const nodes = new Map(); // path -> {path, name, dir, hl: matched letters of its name, ignored}
-        for (const { path, pos } of find(files, q, 300)) {
+        // files and folders whose name matches (a folder is a hit of its own: ⏎ shows it in the
+        // tree); "name/": folders only
+        const foldersOnly = q.endsWith('/') && q.replace(/\/+$/, '').length > 0;
+        const qm = foldersOnly ? q.replace(/\/+$/, '') : q;
+        const nodes = new Map(); // path -> {path, name, dir, hit, hl: matched letters of its name, ignored}
+        for (const { path, dir: isDirHit, pos } of findItems(candidates(files, foldersOnly), qm, 300)) {
           const parts = path.split('/');
-          const ign = ignored.has(path);
+          const ign = !isDirHit && ignored.has(path);
           let off = 0;
           parts.forEach((name, i) => {
             const p = parts.slice(0, i + 1).join('/');
-            if (!nodes.has(p)) nodes.set(p, { path: p, name, dir: i < parts.length - 1, hl: new Set(), ignored: true });
+            const last = i === parts.length - 1;
+            if (!nodes.has(p)) nodes.set(p, { path: p, name, dir: !last || isDirHit, hl: new Set(), ignored: true });
+            if (last) nodes.get(p).hit = true;
             if (!ign) nodes.get(p).ignored = false; // a folder: dimmed when all found in it is ignored
             for (const j of pos) if (j >= off && j < off + name.length) nodes.get(p).hl.add(j - off);
             off += name.length + 1;
@@ -432,15 +551,15 @@ export default function mount(host, atf) {
           for (const n of kids) {
             // a folder folded by hand (kept until the search changes): its hits counted on it
             const folded = n.dir && S.folded.has(n.path);
-            const hits = folded ? [...nodes.values()].filter((x) => !x.dir && x.path.startsWith(`${n.path}/`)).length : 0;
+            const hits = folded ? [...nodes.values()].filter((x) => x.hit && x.path.startsWith(`${n.path}/`)).length : 0;
             out.push({ ...n, depth, open: n.dir && !folded, filtered: true, hits });
             if (n.dir && !folded) walk(n.path, depth + 1);
           }
         };
         walk('', 0);
         S.view = out;
-        if (!out.some((r) => r.path === S.sel)) S.sel = out.find((r) => !r.dir)?.path ?? null;
-        render(out.length ? '' : 'No file of this project matches.');
+        if (!out.some((r) => r.path === S.sel)) S.sel = out.find((r) => r.hit)?.path ?? null;
+        render(out.length ? '' : foldersOnly ? 'No folder matches.' : 'Nothing matches.');
       });
       return;
     }
@@ -490,13 +609,13 @@ export default function mount(host, atf) {
     if (r.dir)
       return el(
         'div',
-        { class: `fx-row dir${r.ignored ? ' ign' : ''}${sel}`, style: pad(8), title: r.path, 'data-path': r.path, onclick: () => (select(r.path), fold(r)) },
+        { class: `fx-row dir${r.ignored ? ' ign' : ''}${sel}`, style: pad(8), title: r.path, 'data-path': r.path, onclick: () => (select(r.path), r.filtered && r.hit ? revealDir(r.path) : fold(r)) },
         el('span', { class: 'tw' }, r.open ? '▾' : '▸'),
         nameEl(r.name, r.hl),
         r.hits ? el('span', { class: 'hits', title: `${r.hits} file${r.hits === 1 ? '' : 's'} found in here` }, String(r.hits)) : '',
         changedUnder(r.path) ? el('span', { class: 'dot', title: 'tasks changed files in here' }) : '',
         el('button', { class: 'sh', title: `upload files into ${r.path}`, onclick: (ev) => (ev.stopPropagation(), pickUpload(r.path)) }, '⤒'),
-        el('button', { class: 'sh', title: `a shell in ${r.path}`, onclick: (ev) => (ev.stopPropagation(), atf.newShell(S.root, r.path)) }, '>_'),
+        el('button', { class: 'sh', title: `a shell in ${r.path}`, onclick: (ev) => (ev.stopPropagation(), shellIn(r.path)) }, '>_'),
       );
     const marks = S.marks.get(r.path) || [];
     const doc = S.docs.get(r.path);
@@ -513,7 +632,7 @@ export default function mount(host, atf) {
   // ---- download, upload (a button, a folder's ⤒, files dropped from this computer)
   const enc = encodeURIComponent;
   function download(path) {
-    const a = el('a', { href: `/api/ws/files/download?root=${enc(S.root)}&path=${enc(path)}`, download: path.split('/').pop() });
+    const a = el('a', { href: `/api/ws/files/download?${placeQ(S.root)}&path=${enc(path)}`, download: path.split('/').pop() });
     document.body.append(a);
     a.click();
     a.remove();
@@ -524,7 +643,7 @@ export default function mount(host, atf) {
    */
   function dragOut(e, path) {
     const name = path.split('/').pop();
-    const url = `${location.origin}/api/ws/files/download?root=${enc(S.root)}&path=${enc(path)}`;
+    const url = `${location.origin}/api/ws/files/download?${placeQ(S.root)}&path=${enc(path)}`;
     e.dataTransfer.setData('DownloadURL', `application/octet-stream:${name}:${url}`);
     e.dataTransfer.setData('text/plain', path); // elsewhere (a text field): its path
     e.dataTransfer.effectAllowed = 'copy';
@@ -536,7 +655,7 @@ export default function mount(host, atf) {
     const warn = working.length ? `\n\n${working.map((m) => m.task).join(', ')} in progress changed it: an agent may be working on it.` : '';
     if (!confirm(`Delete ${path}?\n\nThis cannot be undone here (a file git tracks: git restore brings it back).${warn}`)) return;
     try {
-      const r = await atf.fetch('delete', { root: S.root, path });
+      const r = await atf.fetch('delete', { ...placeB(S.root), path });
       atf.toast(`deleted ${r.path}${r.tracked ? ' (git restore brings it back)' : ''}`);
     } catch (e) {
       return atf.toast(`${path}: ${e.message}`, true);
@@ -581,7 +700,7 @@ export default function mount(host, atf) {
       }
       try {
         const data = b64(await f.arrayBuffer());
-        const send = (replace) => atf.fetch('upload', { root, dir, name: f.name, data, replace });
+        const send = (replace) => atf.fetch('upload', { ...placeB(root), dir, name: f.name, data, replace });
         let r = await send(false);
         if (r.exists) {
           if (!confirm(`${r.path} exists. Replace it with the uploaded ${f.name}?`)) continue;
@@ -678,7 +797,7 @@ export default function mount(host, atf) {
         break;
       case 'Enter':
       case 'o':
-        if (r) r.dir ? fold(r) : openFile(r.path);
+        if (r) r.dir ? (r.filtered && r.hit ? revealDir(r.path) : fold(r)) : openFile(r.path);
         break;
       case 'Delete':
         if (r && !r.dir) deleteFile(r.path);
@@ -761,6 +880,7 @@ export default function mount(host, atf) {
    * coordinator's terminal (the frame shows it).
    */
   function ask(path) {
+    if (isFolder(S.root)) return atf.toast('a folder outside projects: no coordinator to ask (open it as a project, if it is one)', true);
     if (main.querySelector('.fx-ask')) return main.querySelector('.fx-ask textarea').focus();
     const to = atf.currentPlan();
     if (!to) return atf.toast('no open plan to ask', true);
@@ -822,7 +942,7 @@ export default function mount(host, atf) {
     const md = /\.(md|markdown)$/i.test(path) && S.mode.get(path) === 'rendered';
     const dv = S.diff.get(path);
     const drow = dv?.rows?.[dv.cur ?? 0];
-    const id = await atf.edit(S.root, path, dv ? drow?.nw ?? drow?.old ?? 1 : md ? 1 : S.cursor.get(path) || 1);
+    const id = await editAt(path, dv ? drow?.nw ?? drow?.old ?? 1 : md ? 1 : S.cursor.get(path) || 1);
     if (id) S.editing.add(path);
   }
   // the open folders read again every few seconds while Files is shown: what a shell, an
@@ -838,7 +958,7 @@ export default function mount(host, atf) {
       for (const dir of [...S.open].slice(0, 40)) {
         const before = S.dirs.get(dir);
         if (!before || before === 'loading' || before.error) continue;
-        const now = await atf.fetch(`tree?root=${encodeURIComponent(root)}&dir=${encodeURIComponent(dir)}`).catch(() => null);
+        const now = await atf.fetch(`tree?${placeQ(root)}&dir=${encodeURIComponent(dir)}`).catch(() => null);
         if (!now || S.root !== root) return;
         const sig = (d) => JSON.stringify(d.entries.map((e) => [e.name, e.dir, e.ignored]));
         if (sig(now) !== sig(before)) (S.dirs.set(dir, now), (changed = true));
@@ -862,7 +982,7 @@ export default function mount(host, atf) {
     const path = S.tab;
     if (!path || !S.editing.has(path) || document.hidden || !host.offsetParent) return;
     const before = S.files.get(path);
-    const now = await atf.file(S.root, path).catch(() => null);
+    const now = await readFile(path).catch(() => null);
     if (!now || S.tab !== path || typeof now.text !== 'string' || now.text === before?.text) return;
     S.files.set(path, now);
     drawMain();
@@ -958,7 +1078,7 @@ export default function mount(host, atf) {
 
   /** A file's full path (its project's folder, then the path in it), to the clipboard. */
   function copyPath(path) {
-    const dir = (projects().find((p) => p.root === S.root)?.dir || S.root.replace(/\/\.atf\/?$/, '')).replace(/\/$/, '');
+    const dir = (isFolder(S.root) ? folderOf(S.root) : projects().find((p) => p.root === S.root)?.dir || S.root.replace(/\/\.atf\/?$/, '')).replace(/\/$/, '');
     const full = `${dir}/${path}`;
     navigator.clipboard?.writeText(full).then(
       () => atf.toast(`copied: ${full}`),
@@ -1001,11 +1121,11 @@ export default function mount(host, atf) {
       md ? el('button', { class: 'btn', onclick: () => (S.mode.set(path, S.mode.get(path) === 'rendered' ? 'source' : 'rendered'), drawMain()) }, S.mode.get(path) === 'rendered' ? 'Source' : 'Rendered') : '',
       busy(path).length ? el('span', { class: 'tag busy', title: `${busy(path).map((m) => `${m.task} (${m.title})`).join(', ')}: in progress, it changed this file; an agent may be editing it` }, `${busy(path).map((m) => m.task).join(', ')} working`) : '',
       el('button', { class: 'btn', title: 'edit it in your editor ($EDITOR), at the cursor line, in the terminal panel (E)', onclick: () => editFile(path) }, 'Edit'),
-      el('button', { class: 'btn', title: 'ask the coordinator about this file, at the cursor line (a)', onclick: () => ask(path) }, 'Ask the coordinator'),
+      isFolder(S.root) ? '' : el('button', { class: 'btn', title: 'ask the coordinator about this file, at the cursor line (a)', onclick: () => ask(path) }, 'Ask the coordinator'),
       el('button', { class: 'btn', title: 'download it (to this computer)', onclick: () => download(path) }, '⤓ Download'),
       el('button', { class: 'btn', title: 'delete it (asks first)', onclick: () => deleteFile(path) }, '🗑 Delete'),
       el('button', { class: 'btn', title: 'copy its full path', onclick: () => copyPath(path) }, 'Copy path'),
-      el('button', { class: 'btn', title: 'a shell in its folder (the terminal panel)', onclick: () => atf.newShell(S.root, path.split('/').slice(0, -1).join('/')) }, '>_ Shell here'),
+      el('button', { class: 'btn', title: 'a shell in its folder (the terminal panel)', onclick: () => shellIn(path.split('/').slice(0, -1).join('/')) }, '>_ Shell here'),
       el('button', { class: 'btn', title: 'read it again', onclick: () => (S.files.delete(path), openFile(path)) }, '↻'),
     );
     let body;
@@ -1075,7 +1195,8 @@ export default function mount(host, atf) {
   instance = { openAt };
   const last = localStorage.getItem('atf.files.root');
   if (pending) setRoot(pending.root, true), openAt(pending.root, pending.file, pending.opts), (pending = null);
-  else if (last && projects().some((p) => p.root === last)) setRoot(last, true);
+  // a page load opens Projects (the default); Folders comes back to its last folder when switched to
+  else if (last && !isFolder(last) && projects().some((p) => p.root === last)) setRoot(last, true);
   else pickDefault();
   draw();
 }

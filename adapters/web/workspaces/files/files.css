@@ -105,3 +105,22 @@ body.fx-resizing, body.fx-resizing * { cursor: col-resize !important; user-selec
 .fx-dragname { cursor: grab; }
 .fx-row.file[draggable='true'] { -webkit-user-drag: element; }
 .fx-row .sh ~ .sh { margin-left: 0; } /* the hover buttons together at the right: only the first pushes */
+/* Folders: the path (breadcrumb), typed with ✎ */
+.fx-typed { font-family: var(--mono); font-size: 12px; }
+.fx-crumb { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 4px; font: 12px var(--mono); color: var(--subtext0); }
+.fx-crumb[hidden] { display: none; }
+.fx-crumb a { cursor: pointer; }
+.fx-crumb .sep { color: var(--overlay1); }
+.fx-crumb b { color: var(--fg); font-weight: 600; }
+.fx-crumb .asproj { margin-left: auto; font-family: var(--ui); }
+/* the two modes: Projects | Folders */
+.fx-modes { display: flex; border: 1px solid var(--surface1); border-radius: 5px; overflow: hidden; }
+.fx-modes[hidden] { display: none; }
+.fx-modes button { flex: 1; background: none; border: 0; padding: 4px 8px; font-size: 12px; color: var(--subtext0); cursor: pointer; }
+.fx-modes button + button { border-left: 1px solid var(--surface1); }
+.fx-modes button:hover { color: var(--fg); background: var(--surface0); }
+.fx-modes button[aria-selected='true'] { color: var(--crust); background: var(--accent); }
+.fx-pick[hidden] { display: none; }
+.fx-crumb .fx-edit { background: none; border: 0; color: var(--overlay1); cursor: pointer; padding: 0 4px; }
+.fx-crumb .fx-edit:hover { color: var(--fg); }
+.fx-crumb .fx-typed { margin: 0; width: 100%; }
