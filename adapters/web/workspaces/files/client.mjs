@@ -1072,7 +1072,7 @@ export default function mount(host, atf) {
     let gTimer = null;
     view.addEventListener('keydown', (e) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key === 'Escape') return e.preventDefault(), e.stopPropagation(), S.diff.delete(path), drawMain();
+      if (e.key === 'Escape') return e.preventDefault(), e.stopPropagation(), getSelection().removeAllRanges(), S.diff.delete(path), drawMain();
       if (e.key === 'a') return e.preventDefault(), e.stopPropagation(), ask(path);
       if (e.key === 'E') return e.preventDefault(), e.stopPropagation(), editFile(path);
       const rowH = view.querySelector('.fx-drow')?.offsetHeight || 18;
@@ -1102,7 +1102,21 @@ export default function mount(host, atf) {
     );
   }
 
+  // the file view waits with a redraw (the plans' refresh, the disk read again) while text in
+  // it is selected or one of its fields is typed in; it comes once that is done
+  let mainPending = false;
+  const mainBusy = () => {
+    const a = document.activeElement;
+    if (a && main.contains(a) && /^(TEXTAREA|INPUT|SELECT)$/.test(a.tagName)) return true;
+    const sel = getSelection();
+    return !!sel && !sel.isCollapsed && (main.contains(sel.anchorNode) || main.contains(sel.focusNode));
+  };
+  const flushMain = () => mainPending && !mainBusy() && ((mainPending = false), drawMain());
+  document.addEventListener('selectionchange', () => setTimeout(flushMain, 0));
+  main.addEventListener('focusout', () => setTimeout(flushMain, 0));
   function drawMain() {
+    if (mainBusy()) return void (mainPending = true);
+    mainPending = false;
     const tabs = el(
       'div',
       { class: 'fx-tabs' },
