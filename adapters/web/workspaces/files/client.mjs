@@ -825,6 +825,39 @@ export default function mount(host, atf) {
     const id = await atf.edit(S.root, path, dv ? drow?.nw ?? drow?.old ?? 1 : md ? 1 : S.cursor.get(path) || 1);
     if (id) S.editing.add(path);
   }
+  // the open folders read again every few seconds while Files is shown: what a shell, an
+  // agent or another program changed shows; redrawn only when a folder's entries changed
+  // (the scroll, the selection, what is folded stay)
+  let rereading = false;
+  setInterval(async () => {
+    if (rereading || !S.root || document.hidden || !host.offsetParent) return;
+    rereading = true;
+    const root = S.root;
+    try {
+      let changed = false;
+      for (const dir of [...S.open].slice(0, 40)) {
+        const before = S.dirs.get(dir);
+        if (!before || before === 'loading' || before.error) continue;
+        const now = await atf.fetch(`tree?root=${encodeURIComponent(root)}&dir=${encodeURIComponent(dir)}`).catch(() => null);
+        if (!now || S.root !== root) return;
+        const sig = (d) => JSON.stringify(d.entries.map((e) => [e.name, e.dir, e.ignored]));
+        if (sig(now) !== sig(before)) (S.dirs.set(dir, now), (changed = true));
+      }
+      if (changed) {
+        lists.delete(`${root}\0false`), lists.delete(`${root}\0true`); // finding by name: the new list
+        drawTree();
+        drawMain();
+      }
+    } finally {
+      rereading = false;
+    }
+  }, 4000);
+  /** Is a file gone from its folder (as last read)? */
+  const goneFromDisk = (p) => {
+    const d = S.dirs.get(parentOf(p));
+    return !!d?.entries && !d.more && !d.entries.some((e) => e.path === p);
+  };
+
   setInterval(async () => {
     const path = S.tab;
     if (!path || !S.editing.has(path) || document.hidden || !host.offsetParent) return;
@@ -949,6 +982,7 @@ export default function mount(host, atf) {
       { class: 'fx-head' },
       el('b', { class: 'mono fx-dragname', draggable: 'true', title: 'drag it onto the desktop or a folder to save it there', ondragstart: (e) => dragOut(e, path) }, path),
       el('span', { class: 'fx-meta fx-pos' }),
+      goneFromDisk(path) ? el('span', { class: 'tag busy', title: 'it is not in its folder any more (deleted or moved): what shows is what was read before' }, 'deleted on disk') : '',
       f?.size != null ? el('span', { class: 'fx-meta' }, `${(f.size / 1024).toFixed(f.size < 10240 ? 1 : 0)} KB${f.truncated ? ' · first 2 MB' : ''}`) : '',
       el('span', { class: 'grow' }),
       // the tasks that changed it (a click: the task in the details); per plan one "diff": what all
