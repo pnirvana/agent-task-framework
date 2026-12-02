@@ -4,7 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ATF</title>
-<link rel="icon" href="data:,">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<!-- installable as an app (its own window, the title bar in the theme's colour); with the
+     sign-in cookie: atf-web serves nothing without it -->
+<link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
+<meta name="theme-color" id="theme-color" content="#181926">
+<meta name="color-scheme" id="color-scheme" content="dark">
 <link rel="stylesheet" href="vendor/xterm/xterm.css">
 <link rel="stylesheet" href="themes/macchiato.css" id="theme">
 <script src="theme-boot.js"></script>

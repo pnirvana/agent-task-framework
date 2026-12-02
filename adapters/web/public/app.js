@@ -91,11 +91,26 @@ const THEMES = [
 /** The theme: yours ([web] theme in your settings; atf-web serves the page with it). */
 const themeNow = () => $('#theme').dataset.default || 'macchiato';
 /** Show theme `id` (it was saved: Settings › Yours, or the search's Theme: …). */
+/**
+ * The browser follows the theme: the title bar of atf installed as an app (theme-color: the
+ * top bar's colour), and Chrome's own controls light or dark (color-scheme: from how bright
+ * the theme's background is).
+ */
+function syncBrowserTheme() {
+  const top = getComputedStyle($('#top')).backgroundColor;
+  if (top) $('#theme-color')?.setAttribute('content', top);
+  const bg = getComputedStyle(document.body).backgroundColor.match(/\d+(\.\d+)?/g)?.map(Number) ?? [0, 0, 0];
+  const dark = (0.2126 * bg[0] + 0.7152 * bg[1] + 0.0722 * bg[2]) / 255 < 0.5;
+  $('#color-scheme')?.setAttribute('content', dark ? 'dark' : 'light');
+  document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+}
+if (document.readyState === 'complete') syncBrowserTheme();
+else addEventListener('load', syncBrowserTheme);
 function applyTheme(id) {
   const link = $('#theme');
   link.dataset.default = id;
   if (link.getAttribute('href') === `themes/${id}.css`) return;
-  link.onload = () => (terms.retheme(), render(), drawer.refresh());
+  link.onload = () => (terms.retheme(), render(), drawer.refresh(), syncBrowserTheme());
   link.href = `themes/${id}.css`;
 }
 /** The search's "Theme: …": the setting saved (Settings › Yours › Theme), and shown at once. */

@@ -1,0 +1,11 @@
+{
+  "name": "Agent Task Framework",
+  "short_name": "ATF",
+  "description": "Plans, tasks, coordinators and agents: the cockpit and its workspaces.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#24273a",
+  "theme_color": "#181926",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}
