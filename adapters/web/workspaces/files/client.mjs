@@ -68,7 +68,9 @@ function match(path, q) {
     }
     return pos;
   };
-  const pos = run(name) || run(0);
+  // a name only (as nvim's explorer: only what matches shows); a query with "/" across the
+  // path (web/pub), from its last folder on
+  const pos = q.includes('/') ? run(0) : run(name);
   if (!pos) return null;
   let s = 0;
   pos.forEach((j, k) => (s += (k && j === pos[k - 1] + 1 ? 3 : 1) + (j >= name ? 2 : 0) + (j === 0 || '/._-'.includes(l[j - 1]) ? 2 : 0)));
@@ -397,7 +399,7 @@ export default function mount(host, atf) {
     else if (e.key === 'Enter' || e.key === ' ') e.preventDefault(), openPick(false), ps[pickAt] && setRoot(ps[pickAt].root);
     else if (e.key === 'Escape' || e.key === 'Tab') openPick(false);
   });
-  const filterEl = el('input', { class: 'fx-field', placeholder: 'find a file or folder…  (name/: folders only)', spellcheck: 'false' });
+  const filterEl = el('input', { class: 'fx-field', placeholder: 'find a file or folder…  (↓↑ ⏎ · name/: folders)', spellcheck: 'false' });
   // the search in what git ignores too (node_modules, build output): a switch, kept in this browser
   const ignBtn = el('button', { class: 'fx-ignbtn', title: 'also search what git ignores (node_modules, build output, …)' }, 'ignored');
   const setIgn = (on) => {
@@ -465,9 +467,22 @@ export default function mount(host, atf) {
     grip.addEventListener('pointerup', up);
   });
   filterEl.addEventListener('input', () => ((S.filter = filterEl.value), (S.sel = null), (S.follow = true), (S.folded = new Set()), drawTree()));
+  // in the search field: ↓ ↑ (ctrl+n / ctrl+p) move through the hits, typing goes on; ⏎ opens
+  // the selected one (a folder: shows it in the tree); tab into the tree (j k there)
+  const hitRows = () => S.view.filter((r) => r.path && r.hit);
+  const stepHit = (d) => {
+    const hs = hitRows();
+    if (!hs.length) return;
+    const i = hs.findIndex((r) => r.path === S.sel);
+    select(hs[Math.max(0, Math.min(hs.length - 1, i < 0 ? 0 : i + d))].path);
+  };
   filterEl.addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowDown') e.preventDefault(), tree.focus(), S.sel || select(firstRow()?.path);
-    else if (e.key === 'Enter') e.preventDefault(), openFirst();
+    const down = e.key === 'ArrowDown' || (e.ctrlKey && e.key === 'n');
+    const up = e.key === 'ArrowUp' || (e.ctrlKey && e.key === 'p');
+    if (S.filter && (down || up)) e.preventDefault(), e.stopPropagation(), stepHit(down ? 1 : -1);
+    else if (e.key === 'ArrowDown') e.preventDefault(), tree.focus(), S.sel || select(firstRow()?.path);
+    else if (e.key === 'Tab' && !e.shiftKey && S.filter) e.preventDefault(), tree.focus(), S.sel || select(hitRows()[0]?.path);
+    else if (e.key === 'Enter') e.preventDefault(), openSelected();
     // Esc leaves the search: its text cleared (if any), back to the tree
     else if (e.key === 'Escape') e.preventDefault(), e.stopPropagation(), S.filter ? clearFilter() : (tree.focus(), S.sel ? select(S.sel) : select(firstRow()?.path));
   });
@@ -500,8 +515,9 @@ export default function mount(host, atf) {
     drawTree();
     tree.focus();
   }
-  function openFirst() {
-    const r = S.view.find((x) => x.path && x.hit);
+  /** ⏎ in the search field: the selected hit (else the first): a file opens, a folder shows in the tree. */
+  function openSelected() {
+    const r = S.view.find((x) => x.path === S.sel && x.hit) || S.view.find((x) => x.path && x.hit);
     if (!r) return;
     if (r.dir) return revealDir(r.path);
     select(r.path), openFile(r.path);
