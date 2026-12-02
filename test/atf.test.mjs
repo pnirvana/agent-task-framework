@@ -3200,6 +3200,21 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     assert.equal((await up({ dir: '../..', name: 'c.txt', data })).status, 403, 'not outside the project');
     assert.equal((await up({ dir: '.atf', name: 'c.txt', data })).status, 403, 'not into .atf');
     assert.ok(!fs.readdirSync(path.join(dir, 'src')).some((f) => f.includes('atf-upload')), 'nothing half-written left');
+    // delete: a file of the project; not a folder, not .atf, not through a link to elsewhere
+    const del = (p) => post('/api/ws/files/delete', { root: plan.root, path: p }).then((r) => r.json().then((j) => ({ status: r.status, ...j })));
+    assert.deepEqual(await del('src/b.txt'), { status: 200, ok: true, path: 'src/b.txt', tracked: false });
+    assert.ok(!fs.existsSync(path.join(dir, 'src', 'b.txt')));
+    assert.equal((await del('src')).status, 400, 'not a folder');
+    assert.equal((await del('src/nope.txt')).status, 404);
+    assert.equal((await del('../outside.txt')).status, 403);
+    assert.equal((await del('.atf/config.toml')).status, 403);
+    const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-elsewhere-'));
+    fs.writeFileSync(path.join(elsewhere, 'keep.txt'), 'keep');
+    fs.symlinkSync(elsewhere, path.join(dir, 'linked'));
+    assert.equal((await del('linked/keep.txt')).status, 403, 'not through a folder linking elsewhere');
+    assert.ok(fs.existsSync(path.join(elsewhere, 'keep.txt')));
+    fs.unlinkSync(path.join(dir, 'linked'));
+    fs.rmSync(elsewhere, { recursive: true });
     // ignored=1: what git ignores too, listed as such (never .git, .atf)
     fs.writeFileSync(path.join(dir, '.gitignore'), 'build/\n');
     fs.mkdirSync(path.join(dir, 'build'), { recursive: true });

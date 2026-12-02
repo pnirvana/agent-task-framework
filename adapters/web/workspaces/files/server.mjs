@@ -81,6 +81,40 @@ export default function routes(atf) {
       atf.log(`files: uploaded ${rel} (${data.length} bytes)`);
       return { ok: true, path: rel, size: data.length, replaced: !!there };
     },
+    /**
+     * POST delete {root, path}: a file of the project (not a folder, not in .git or .atf).
+     * {ok, path, tracked}: tracked by git (git restore brings it back).
+     */
+    'POST delete': (_q, b = {}) => {
+      const { dir: proj } = atf.project(b.root);
+      const rel = String(b.path || '');
+      if (!rel) throw Object.assign(new Error('which file?'), { status: 400 });
+      const file = path.resolve(fs.realpathSync(proj), rel); // the link itself, not what it points to
+      const base = fs.realpathSync(proj);
+      if (!file.startsWith(base + path.sep)) throw Object.assign(new Error('outside the project'), { status: 403 });
+      // its folder resolved (a symlinked folder pointing elsewhere): still inside the project
+      let parent;
+      try {
+        parent = fs.realpathSync(path.dirname(file));
+      } catch {
+        throw Object.assign(new Error(`no file ${rel}`), { status: 404 });
+      }
+      if (parent !== base && !parent.startsWith(base + path.sep)) throw Object.assign(new Error('outside the project'), { status: 403 });
+      const inProj = path.relative(base, file);
+      if (inProj.split(path.sep).some((x) => x === '.git' || x === '.atf')) throw Object.assign(new Error('not in .git or .atf'), { status: 403 });
+      const st = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (!st) throw Object.assign(new Error(`no file ${rel}`), { status: 404 });
+      if (st.isDirectory()) throw Object.assign(new Error(`${rel} is a folder: only files are deleted here`), { status: 400 });
+      let tracked = false;
+      try {
+        execFileSync('git', ['-C', base, 'ls-files', '--error-unmatch', '--', inProj], { stdio: 'ignore' });
+        tracked = true;
+      } catch {}
+      fs.unlinkSync(file);
+      lists.clear();
+      atf.log(`files: deleted ${inProj}`);
+      return { ok: true, path: inProj, tracked };
+    },
     /** GET tree?root&dir: {dir, entries: [{name, path, dir, ignored}]}, folders first. */
     'GET tree': ({ root, dir = '' }) => {
       const { dir: proj } = atf.project(root);

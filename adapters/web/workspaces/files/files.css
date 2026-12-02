@@ -104,3 +104,4 @@ body.fx-resizing, body.fx-resizing * { cursor: col-resize !important; user-selec
 .fx-row.drop { background: color-mix(in srgb, var(--accent) 28%, transparent); box-shadow: inset 2px 0 0 var(--accent); }
 .fx-dragname { cursor: grab; }
 .fx-row.file[draggable='true'] { -webkit-user-drag: element; }
+.fx-row .sh ~ .sh { margin-left: 0; } /* the hover buttons together at the right: only the first pushes */

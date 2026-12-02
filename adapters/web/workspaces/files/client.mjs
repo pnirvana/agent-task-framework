@@ -507,6 +507,7 @@ export default function mount(host, atf) {
       doc ? el('span', { class: 'tag doc', title: `a document of ${doc.map((x) => x.title).join(', ')}` }, 'doc') : '',
       marks.slice(0, 3).map((m) => el('span', { class: 'tag task', title: `${m.task} of ${m.title} changed it` }, m.task)),
       el('button', { class: 'sh', title: `download ${r.path}`, onclick: (ev) => (ev.stopPropagation(), download(r.path)) }, '⤓'),
+      el('button', { class: 'sh del', title: `delete ${r.path} (Delete)`, onclick: (ev) => (ev.stopPropagation(), deleteFile(r.path)) }, '🗑'),
     );
   }
   // ---- download, upload (a button, a folder's ⤒, files dropped from this computer)
@@ -527,6 +528,28 @@ export default function mount(host, atf) {
     e.dataTransfer.setData('DownloadURL', `application/octet-stream:${name}:${url}`);
     e.dataTransfer.setData('text/plain', path); // elsewhere (a text field): its path
     e.dataTransfer.effectAllowed = 'copy';
+  }
+  /** Delete a file of the project, after asking (a task working on it, git restoring it: said). */
+  async function deleteFile(path) {
+    if (!S.root || !path) return;
+    const working = busy(path);
+    const warn = working.length ? `\n\n${working.map((m) => m.task).join(', ')} in progress changed it: an agent may be working on it.` : '';
+    if (!confirm(`Delete ${path}?\n\nThis cannot be undone here (a file git tracks: git restore brings it back).${warn}`)) return;
+    try {
+      const r = await atf.fetch('delete', { root: S.root, path });
+      atf.toast(`deleted ${r.path}${r.tracked ? ' (git restore brings it back)' : ''}`);
+    } catch (e) {
+      return atf.toast(`${path}: ${e.message}`, true);
+    }
+    if (S.tabs.some((t) => t.path === path)) closeTab(path);
+    S.files.delete(path);
+    S.diff.delete(path);
+    const dir = parentOf(path);
+    const rows = S.view.filter((x) => x.path && !x.dir);
+    const i = rows.findIndex((x) => x.path === path);
+    S.sel = rows[i + 1]?.path ?? rows[i - 1]?.path ?? (dir || null);
+    S.dirs.delete(dir);
+    await loadDir(dir);
   }
   /** Where an upload goes without a target: the selected folder, else the selected file's, else the top. */
   function targetDir() {
@@ -656,6 +679,9 @@ export default function mount(host, atf) {
       case 'Enter':
       case 'o':
         if (r) r.dir ? fold(r) : openFile(r.path);
+        break;
+      case 'Delete':
+        if (r && !r.dir) deleteFile(r.path);
         break;
       case '/':
         filterEl.focus();
@@ -943,6 +969,7 @@ export default function mount(host, atf) {
       el('button', { class: 'btn', title: 'edit it in your editor ($EDITOR), at the cursor line, in the terminal panel (E)', onclick: () => editFile(path) }, 'Edit'),
       el('button', { class: 'btn', title: 'ask the coordinator about this file, at the cursor line (a)', onclick: () => ask(path) }, 'Ask the coordinator'),
       el('button', { class: 'btn', title: 'download it (to this computer)', onclick: () => download(path) }, '⤓ Download'),
+      el('button', { class: 'btn', title: 'delete it (asks first)', onclick: () => deleteFile(path) }, '🗑 Delete'),
       el('button', { class: 'btn', title: 'copy its full path', onclick: () => copyPath(path) }, 'Copy path'),
       el('button', { class: 'btn', title: 'a shell in its folder (the terminal panel)', onclick: () => atf.newShell(S.root, path.split('/').slice(0, -1).join('/')) }, '>_ Shell here'),
       el('button', { class: 'btn', title: 'read it again', onclick: () => (S.files.delete(path), openFile(path)) }, '↻'),
