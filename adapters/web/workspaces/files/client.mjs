@@ -502,7 +502,7 @@ export default function mount(host, atf) {
     const doc = S.docs.get(r.path);
     return el(
       'div',
-      { class: `fx-row file${r.ignored ? ' ign' : ''}${S.tab === r.path ? ' on' : ''}${sel}`, style: pad(22), title: r.path, 'data-path': r.path, onclick: () => (select(r.path), openFile(r.path)) },
+      { class: `fx-row file${r.ignored ? ' ign' : ''}${S.tab === r.path ? ' on' : ''}${sel}`, style: pad(22), title: `${r.path} · drag it onto the desktop or a folder to save it there`, 'data-path': r.path, draggable: 'true', ondragstart: (e) => dragOut(e, r.path), onclick: () => (select(r.path), openFile(r.path)) },
       nameEl(r.name, r.hl),
       doc ? el('span', { class: 'tag doc', title: `a document of ${doc.map((x) => x.title).join(', ')}` }, 'doc') : '',
       marks.slice(0, 3).map((m) => el('span', { class: 'tag task', title: `${m.task} of ${m.title} changed it` }, m.task)),
@@ -516,6 +516,17 @@ export default function mount(host, atf) {
     document.body.append(a);
     a.click();
     a.remove();
+  }
+  /**
+   * Dragged out of the page onto the desktop or a folder (Chrome, Edge): DownloadURL makes the
+   * browser download it there, under its name (the sign-in goes along). One file a drag.
+   */
+  function dragOut(e, path) {
+    const name = path.split('/').pop();
+    const url = `${location.origin}/api/ws/files/download?root=${enc(S.root)}&path=${enc(path)}`;
+    e.dataTransfer.setData('DownloadURL', `application/octet-stream:${name}:${url}`);
+    e.dataTransfer.setData('text/plain', path); // elsewhere (a text field): its path
+    e.dataTransfer.effectAllowed = 'copy';
   }
   /** Where an upload goes without a target: the selected folder, else the selected file's, else the top. */
   function targetDir() {
@@ -910,7 +921,7 @@ export default function mount(host, atf) {
     const head = el(
       'div',
       { class: 'fx-head' },
-      el('b', { class: 'mono' }, path),
+      el('b', { class: 'mono fx-dragname', draggable: 'true', title: 'drag it onto the desktop or a folder to save it there', ondragstart: (e) => dragOut(e, path) }, path),
       el('span', { class: 'fx-meta fx-pos' }),
       f?.size != null ? el('span', { class: 'fx-meta' }, `${(f.size / 1024).toFixed(f.size < 10240 ? 1 : 0)} KB${f.truncated ? ' · first 2 MB' : ''}`) : '',
       el('span', { class: 'grow' }),
