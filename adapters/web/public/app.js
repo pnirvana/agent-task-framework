@@ -768,7 +768,7 @@ function actionsFor({ p, task, tab }) {
     out.push({ key: 'N', label: 'Note for the coordinator', run: c('plan-note', `A note on "${planTitle(p)}", for the coordinator`) });
     const finished = !!p.attention?.mine.some((i) => i.kind === 'finished');
     out.push({ key: 'c', label: 'Close plan', primary: finished, danger: !finished, run: c('close-plan', `Close "${planTitle(p)}": a closing note (optional)`, { button: 'Close plan' }) });
-  }
+  } else out.push({ label: 'Reopen plan', primary: true, run: c('reopen-plan', `Reopen "${planTitle(p)}": why? (optional, for its coordinator)`, { button: 'Reopen plan' }), tip: 'active again, its tasks as they were; then start its coordinator' });
   return dedupe(out);
 }
 const dedupe = (list) => {

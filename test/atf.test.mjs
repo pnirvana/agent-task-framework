@@ -2860,6 +2860,10 @@ test('human actions (src/actions.mjs): what the board and the web UI write', asy
     assert.ok(humanAction(root, planId, 'plan-note', { message: 'demo only' }).ok);
     assert.ok(humanAction(root, planId, 'close-plan', {}).ok);
     assert.equal(humanAction(root, planId, 'close-plan', {}).ok, false, 'already closed');
+    // reopened: active again; only a closed plan
+    assert.ok(humanAction(root, planId, 'reopen-plan', { message: 'one more thing' }).ok);
+    assert.equal((await import('../src/store.mjs')).loadPlan(root, planId).status, 'active');
+    assert.equal(humanAction(root, planId, 'reopen-plan', {}).ok, false, 'not closed');
     const evs = fs.readFileSync(path.join(root, 'plans', planId, 'events.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
     assert.ok(evs.slice(-7).every((e) => e.actor.id === 'human' && e.actor.role === 'human'), 'all written as the human');
   } finally {

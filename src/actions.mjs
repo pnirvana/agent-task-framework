@@ -23,7 +23,7 @@ export function saveCoordinatorHarness(root, planId, { kind, model, thinking }, 
   });
 }
 
-export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'finish', 'close-plan'];
+export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'finish', 'close-plan', 'reopen-plan'];
 
 /**
  * Do `action` on plan `planId` as the human. Returns {ok, message} (message: what to tell
@@ -34,6 +34,7 @@ export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'finish', 'cl
  *   plan-note  {message}         on the plan (answers the plan's questions), for the coordinator
  *   finish     {task, message?}  a task of the human's own: done (what waited on it can start)
  *   close-plan {message?, status?}  completed (default), failed or cancelled
+ *   reopen-plan {message?}       a closed plan (completed, failed, cancelled): active again
  */
 export function humanAction(root, planId, action, opts = {}, actor = humanActor()) {
   const text = String(opts.message ?? '').trim();
@@ -84,6 +85,11 @@ export function humanAction(root, planId, action, opts = {}, actor = humanActor(
       if (!['completed', 'failed', 'cancelled'].includes(status)) return { ok: false, message: `a plan closes as completed, failed or cancelled, not ${status}` };
       if (!['active', 'paused'].includes(st.status)) return { ok: false, message: `${st.title} is already ${st.status}` };
       return write([{ type: 'plan.status', data: { status, message: text || 'closed by the human' } }], `closed "${st.title}"`);
+    }
+    case 'reopen-plan': {
+      // as atf plan status active: its tasks as they were; a coordinator is started anew
+      if (!['completed', 'failed', 'cancelled'].includes(st.status)) return { ok: false, message: `${st.title} is not closed (${st.status})` };
+      return write([{ type: 'plan.status', data: { status: 'active', message: text || 'reopened by the human' } }], `reopened "${st.title}": start its coordinator to go on`);
     }
     default:
       throw new Error(`unknown action ${action} (${ACTIONS.join(', ')})`);

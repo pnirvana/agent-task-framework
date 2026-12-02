@@ -76,7 +76,7 @@ const notes = (list, max = 12) =>
 function composer(t) {
   const c = t.rt.compose;
   if (!c) return '';
-  const optional = ['finish', 'close-plan'].includes(c.action);
+  const optional = ['finish', 'close-plan', 'reopen-plan'].includes(c.action);
   const send = () => {
     const text = t.rt.draft ?? '';
     if (!optional && !text.trim()) return toast('nothing to send', true);
