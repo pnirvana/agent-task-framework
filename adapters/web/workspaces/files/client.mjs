@@ -605,6 +605,18 @@ export default function mount(host, atf) {
     if (sel && S.reveal && !S.view.some((r) => r.meta === 'loading…')) (sel.scrollIntoView({ block: 'center' }), (S.reveal = false));
     else if (S.follow) (sel?.scrollIntoView({ block: 'nearest' }), (S.follow = false));
   }
+  /**
+   * Its icon (the symbol font the terminals use): a folder, open or closed; a file by its kind,
+   * one quiet colour for all (files.css).
+   */
+  const ICONS = [
+    [/\.(m?[jt]sx?|cjs)$/i, '\ue60c'], [/\.ts$/i, '\ue628'], [/\.json5?$/i, '\ue60b'], [/\.(md|markdown)$/i, '\ue609'],
+    [/\.html?$/i, '\ue60e'], [/\.(s?css|less)$/i, '\ue614'], [/\.py$/i, '\ue606'], [/\.(java|kt|kts|groovy|gradle)$/i, '\ue738'],
+    [/\.go$/i, '\ue627'], [/\.rs$/i, '\ue7a8'], [/\.(sh|bash|zsh|fish|ps1|bat|cmd)$/i, '\uf489'],
+    [/\.(ya?ml|toml|ini|conf|cfg|properties|env)$/i, '\ue615'], [/(^|\/)(Dockerfile|Containerfile)$/i, '\uf308'], [/(^|\/)\.git(ignore|attributes|modules)$/i, '\ue702'],
+    [/\.(png|jpe?g|gif|svg|webp|ico|bmp)$/i, '\uf1c5'], [/\.lock$|(^|\/)package-lock\.json$/i, '\uf023'], [/\.(txt|log|csv)$/i, '\uf15c'], [/\.(pdf)$/i, '\uf1c1'], [/\.(zip|tar|gz|tgz|jar)$/i, '\uf1c6'],
+  ];
+  const iconEl = (r) => el('span', { class: `ic${r.dir ? ' dir' : ''}`, 'aria-hidden': 'true' }, r.dir ? (r.open ? '\ue5fe' : '\ue5ff') : ICONS.find(([re]) => re.test(r.name))?.[1] ?? '\uf15b');
   /** A name, its matched letters marked. */
   function nameEl(name, hl) {
     if (!hl?.size) return el('span', { class: 'nm' }, name);
@@ -627,6 +639,7 @@ export default function mount(host, atf) {
         'div',
         { class: `fx-row dir${r.ignored ? ' ign' : ''}${sel}`, style: pad(8), title: r.path, 'data-path': r.path, onclick: () => (select(r.path), r.filtered && r.hit ? revealDir(r.path) : fold(r)) },
         el('span', { class: 'tw' }, r.open ? '▾' : '▸'),
+        iconEl(r),
         nameEl(r.name, r.hl),
         r.hits ? el('span', { class: 'hits', title: `${r.hits} file${r.hits === 1 ? '' : 's'} found in here` }, String(r.hits)) : '',
         changedUnder(r.path) ? el('span', { class: 'dot', title: 'tasks changed files in here' }) : '',
@@ -637,7 +650,8 @@ export default function mount(host, atf) {
     const doc = S.docs.get(r.path);
     return el(
       'div',
-      { class: `fx-row file${r.ignored ? ' ign' : ''}${S.tab === r.path ? ' on' : ''}${sel}`, style: pad(22), title: `${r.path} · drag it onto the desktop or a folder to save it there`, 'data-path': r.path, draggable: 'true', ondragstart: (e) => dragOut(e, r.path), onclick: () => (select(r.path), openFile(r.path)) },
+      { class: `fx-row file${r.ignored ? ' ign' : ''}${S.tab === r.path ? ' on' : ''}${sel}`, style: pad(24), title: `${r.path} · drag it onto the desktop or a folder to save it there`, 'data-path': r.path, draggable: 'true', ondragstart: (e) => dragOut(e, r.path), onclick: () => (select(r.path), openFile(r.path)) },
+      iconEl(r),
       nameEl(r.name, r.hl),
       doc ? el('span', { class: 'tag doc', title: `a document of ${doc.map((x) => x.title).join(', ')}` }, 'doc') : '',
       marks.slice(0, 3).map((m) => el('span', { class: 'tag task', title: `${m.task} of ${m.title} changed it` }, m.task)),

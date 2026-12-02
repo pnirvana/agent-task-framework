@@ -124,3 +124,8 @@ body.fx-resizing, body.fx-resizing * { cursor: col-resize !important; user-selec
 .fx-crumb .fx-edit { background: none; border: 0; color: var(--overlay1); cursor: pointer; padding: 0 4px; }
 .fx-crumb .fx-edit:hover { color: var(--fg); }
 .fx-crumb .fx-typed { margin: 0; width: 100%; }
+/* the tree's icons: quiet, one colour for files, a soft blue for folders */
+.fx-row .ic { font-family: 'Symbols Nerd Font Mono'; font-size: 13px; width: 14px; text-align: center; flex: none; color: var(--overlay1); }
+.fx-row .ic.dir { color: color-mix(in srgb, var(--blue) 75%, var(--overlay1)); }
+.fx-row.on .ic, .fx-row.sel .ic { color: var(--subtext0); }
+.fx-row.on .ic.dir, .fx-row.sel .ic.dir { color: var(--blue); }
