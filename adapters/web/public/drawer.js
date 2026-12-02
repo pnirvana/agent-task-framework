@@ -113,11 +113,29 @@ export function createDrawer({ host, render, head, onChange = () => {} }) {
     onChange();
   }
 
-  /** Draw the shown view again (its data changed). */
+  /**
+   * Draw the shown view again (its data changed). Not while you work in it: typing in one of
+   * its fields, or with text selected in it (a redraw would replace both, and the keys typed
+   * on would reach the page as shortcuts); then once you are done (the field left, the
+   * selection gone).
+   */
+  let pending = false;
+  const busy = () => {
+    const a = document.activeElement;
+    if (a && host.contains(a) && (/^(TEXTAREA|INPUT|SELECT)$/.test(a.tagName) || a.isContentEditable)) return true;
+    const s = getSelection();
+    return !!s && !s.isCollapsed && (host.contains(s.anchorNode) || host.contains(s.focusNode));
+  };
   const refresh = (filter = () => true) => {
     const v = cur();
-    if (v && filter(v)) draw();
+    if (!v || !filter(v)) return;
+    if (busy()) return void (pending = true);
+    pending = false;
+    draw();
   };
+  const flush = () => pending && !busy() && cur() && ((pending = false), draw());
+  document.addEventListener('selectionchange', () => setTimeout(flush, 0));
+  host.addEventListener('focusout', () => setTimeout(flush, 0));
 
   /** The views shown when the page was left: `valid(view)` keeps it. */
   function restore(valid) {

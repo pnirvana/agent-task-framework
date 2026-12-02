@@ -1209,8 +1209,10 @@ function settled(it) {
   if (drawer.shows(`need#${it.nkey}`)) drawer.close();
 }
 function composerFor(it, c) {
-  const close = () => ((S.compose = null), renderNeeds(), drawer.refresh((v) => v.kind === 'need'));
+  // the field let go first: the details panel waits with redrawing while a field there is typed in
+  const close = () => (document.activeElement?.blur?.(), (S.compose = null), renderNeeds(), drawer.refresh((v) => v.kind === 'need'));
   const send = () => {
+    document.activeElement?.blur?.();
     const text = S.drafts.get(it.nkey) ?? '';
     if (!c.optional && !text.trim()) return toast('nothing to send', true);
     act(c.action, c.p, c.task, text).then((ok) => ok && (S.drafts.delete(it.nkey), S.compose?.nkey === it.nkey && close(), settled(it)));

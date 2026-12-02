@@ -78,6 +78,7 @@ function composer(t) {
   if (!c) return '';
   const optional = ['finish', 'close-plan', 'reopen-plan'].includes(c.action);
   const send = () => {
+    document.activeElement?.blur?.(); // the field let go: the panel redraws (it waits while you type)
     const text = t.rt.draft ?? '';
     if (!optional && !text.trim()) return toast('nothing to send', true);
     ctx.act(c.action, c.p, c.task, text, c.status).then((ok) => ok && ((t.rt.compose = null), (t.rt.draft = ''), ctx.refreshTab(t)));
@@ -87,7 +88,7 @@ function composer(t) {
     oninput: (e) => (t.rt.draft = e.target.value),
     onkeydown: (e) => {
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) (e.preventDefault(), send());
-      if (e.key === 'Escape') (e.preventDefault(), (t.rt.compose = null), ctx.refreshTab(t));
+      if (e.key === 'Escape') (e.preventDefault(), e.target.blur(), (t.rt.compose = null), ctx.refreshTab(t));
     },
   });
   ta.value = t.rt.draft ?? '';
