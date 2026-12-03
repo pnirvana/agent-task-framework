@@ -595,28 +595,16 @@ export default function mount(host, atf) {
     S.view = out;
     render();
   }
-  // A click is a press and a release on the same element: a redraw in between (the refresh)
-  // replaces the row or button under the pointer and the click is lost. While a mouse
-  // button is held, redraws wait; they come once it is released (after the click).
-  let held = false;
-  let treeLater = null;
-  document.addEventListener('pointerdown', (e) => e.button === 0 && (held = true), true);
-  const release = () => {
-    if (!held) return;
-    held = false;
-    setTimeout(() => {
-      if (treeLater !== null) {
-        const e = treeLater;
-        treeLater = null;
-        render(e);
-      }
-      flushMain();
-    }, 0);
-  };
-  document.addEventListener('pointerup', release, true);
-  document.addEventListener('pointercancel', release, true);
+  // no redraw between a press and its release: it would lose the click (atf.pressing)
+  function later(fn) {
+    return atf.pressing() ? (atf.afterPress(fn), true) : false;
+  }
+  var treeLater = ''; // (var: render may run before this line, at mount)
+  function renderLater() {
+    render(treeLater);
+  }
   function render(empty = '') {
-    if (held) return void (treeLater = empty);
+    if (later(renderLater)) return void (treeLater = empty);
     // a redraw (the refresh) keeps where you scrolled to; only what you did moves it: a new
     // search (its first match), Esc (the file found, centred); the keys scroll in select()
     const top = tree.scrollTop;
@@ -1141,7 +1129,7 @@ export default function mount(host, atf) {
   // it is selected or one of its fields is typed in; it comes once that is done
   let mainPending = false;
   const mainBusy = () => {
-    if (held) return true;
+    if (later(flushMain)) return true;
     const a = document.activeElement;
     if (a && main.contains(a) && /^(TEXTAREA|INPUT|SELECT)$/.test(a.tagName)) return true;
     const sel = getSelection();

@@ -133,6 +133,8 @@ if (!document.getElementById('ws-mine-css'))
 | `atf.changes(key)` | the files each task of a plan changed (a promise) |
 | `atf.diff(key, task, file)` | a diff's text (unified): what `task` changed (`null`: the whole plan), in one `file` of the project or (`null`) all (a promise) |
 | `atf.on('change', fn)` | `fn()` whenever the plans or agents changed |
+| `atf.pressing()` | whether a mouse button is held: a redraw now would replace the element under the pointer and lose the click. A redraw of your own (polling, a timer) waits: `if (atf.pressing()) return atf.afterPress(draw);` (`change` already waits) |
+| `atf.afterPress(fn)` | `fn()` once the mouse button is released, after the click (once per `fn`) |
 | `atf.settings(root?)` | its own settings' values (a promise); with a project's `root`, that project's for `scope: "project"` ones. Secrets only as `true` / `false` (set or not) |
 | `atf.on('settings', fn)` | `fn()` when one of its settings was changed in the settings dialog |
 

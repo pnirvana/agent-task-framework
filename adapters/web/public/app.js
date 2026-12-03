@@ -561,6 +561,10 @@ const ws = createWorkspaces({
     plan: (key) => planByKey(key),
     focus: () => S.focus,
     projects: () => projects().map((pr) => ({ name: pr.name, dir: pr.dir, root: pr.root })),
+    // a redraw of its own (polling, a timer) waits while a mouse button is held: one between
+    // press and release replaces the element and the click is lost ('change' already waits)
+    pressing,
+    afterPress,
     on: (ev, fn) => (ev === 'change' ? ws.on(name, fn) : ev === 'settings' && typeof fn === 'function' && wsSettingsFns.push({ ws: name, fn })),
     // its own settings (workspace.json "settings"): a project's for `scope: project` ones; secrets only true / false (set or not)
     settings: (root) => api(`ws-settings?${q({ name, ...(root ? { root } : {}) })}`).then((r) => r.settings),
