@@ -1808,6 +1808,8 @@ const commands = {
       // starts a new instance when there is more for its task
       if (!isCoord)
         return finish(st, [], [], 'subagents do not wait: finish your task with `atf done`, `atf review` or `atf block` (write a checkpoint note first if work is left), then end. The coordinator starts a new agent when there is more to do.');
+      // paused by the human: nothing to do until it is resumed (that event wakes it)
+      if (st.status === 'paused') return;
       const attention = attentionFor(st, actor.id, actor.role);
       // An event about a task counts as handled once this actor wrote anything about that
       // task afterwards (e.g. it was woken by a message and acted): do not repeat it.
@@ -1822,6 +1824,7 @@ const commands = {
             (isCoord && e.type === 'task.status' && e.data?.status === 'review' && !reviewRefusal(st.tasks[e.task] ?? { id: e.task }, actor)) ||
             (isCoord && e.type === 'task.status' && e.data?.status === 'blocked' && !e.data?.on?.length && e.data?.for !== 'human') ||
             (isCoord && e.type === 'plan.review') ||
+            (isCoord && e.type === 'plan.status' && e.data?.status === 'active') ||
             // the human talks to the coordinator: answers, change requests, remarks (§12.5)
             (isCoord && e.actor?.id === HUMAN && ['task.note', 'plan.note'].includes(e.type) && e.data?.kind !== 'seen') ||
             // events on tasks this actor owns; an approval (done by someone else) leaves it
@@ -1849,7 +1852,8 @@ const commands = {
     if (wake) {
       // nothing right now: do not block the agent (it stays promptable and shows as idle)
       armWake();
-      out({ ok: true, armed: true, attention: [], events: [], ...(replyReminder ? { reminder: replyReminder } : {}) }, (replyReminder ? yellow(`reminder: ${replyReminder}`) + '\n' : '') + 'nothing needs you right now. End your turn: you will be woken with the report when something does (the human can still prompt you meanwhile).');
+      const paused = loadPlan(root, planId).status === 'paused';
+      out({ ok: true, armed: true, attention: [], events: [], ...(paused ? { paused: true } : {}), ...(replyReminder ? { reminder: replyReminder } : {}) }, (replyReminder ? yellow(`reminder: ${replyReminder}`) + '\n' : '') + (paused ? 'the human paused this plan: start no agents and do nothing for it. End your turn: you will be woken when it is resumed.' : 'nothing needs you right now. End your turn: you will be woken with the report when something does (the human can still prompt you meanwhile).'));
       process.exit(0);
     }
     fs.watchFile(p, { interval: 300 }, evaluate);

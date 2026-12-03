@@ -141,6 +141,10 @@ show it, or they ask you). Two rules make that work:
   <your instructions>"`, `atf plan note --relay "<their words>"`. Then act on it as on any
   input (step 7). Relay only what the human actually said; your own decisions are plain
   notes. Input they write elsewhere (board, editor) reaches you as `human` in `atf wait`.
+- **A paused plan is set aside by the human.** `atf wait` then says so: start no agents
+  and do nothing for it, end your turn; you are woken when they resume it (then go on
+  from where it stands). Pause or resume it only when they ask (`atf plan status paused
+  --relay "<their words>"`, `atf plan status active`).
 - **Every answer also goes through ATF.** The human is often not watching your chat
   (another plan, other work): only what is under "needs you" reaches them. So whenever a
   turn the human started (a prompt, or their input from `atf wait`) ends:

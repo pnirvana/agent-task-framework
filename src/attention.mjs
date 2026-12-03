@@ -50,6 +50,7 @@ export function coordinatorOf(lv, st) {
 
 /** driverInbox plus stalled agents (needs liveness). p: {root, id, st}. */
 export function inboxOf(lv, p) {
+  if (p.st.status === 'paused') return [];
   const items = driverInbox(p.st).map((it) => ({ ...it, root: p.root, plan: p.id, st: p.st }));
   for (const tid of p.st.order) {
     const t = p.st.tasks[tid];
@@ -67,6 +68,8 @@ export function inboxOf(lv, p) {
  */
 export function attentionOf(lv, p) {
   const st = p.st;
+  // a paused plan is set aside: nothing of it needs anyone until it is resumed
+  if (st.status === 'paused') return { mine: [], queued: [], coord: coordinatorOf(lv, st), todos: [] };
   const mine = [];
   const queued = [];
   const at = (x) => ({ ...x, root: p.root, plan: p.id, st, key: p.key });

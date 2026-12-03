@@ -208,7 +208,8 @@ function runMain({ root: initialRoot, popup = false, targetPane = null, spawnCmd
     for (const r of rootsInScope())
       for (const id of listPlanIds(r)) {
         const st = cachedPlan(r, id);
-        if (isOpenStatus(st) || ui.showClosed) res.push({ root: r, id, st, key: keyOf(r, id) });
+        // paused plans are set aside: shown with the closed ones (f)
+        if (st.status === 'active' || ui.showClosed) res.push({ root: r, id, st, key: keyOf(r, id) });
       }
     const rank = (p) => (p.st.status === 'active' ? 0 : p.st.status === 'paused' ? 1 : 2);
     return res.sort((a, b) => rank(a) - rank(b) || (b.st.updated_at || '').localeCompare(a.st.updated_at || ''));
@@ -1586,6 +1587,13 @@ function runMain({ root: initialRoot, popup = false, targetPane = null, spawnCmd
     return k.join('  ') + '  ? help  esc ' + (ui.scope.level === 'all' ? 'quit' : 'back');
   }
 
+  /** P: pause a plan (set it aside) or resume it. */
+  function pausePlan(r) {
+    if (!r?.root || !r?.plan) return flash('select a plan');
+    if (r.st.status === 'paused') return act(r, 'resume-plan', { message: 'resumed via board' });
+    act(r, 'pause-plan', { message: 'paused via board' }, ui.showClosed ? '' : ' (f shows paused and closed plans)');
+  }
+
   /** c: close a plan (completed). Second press within 3 s confirms. */
   function closePlan(r) {
     if (!r?.root || !r?.plan) return flash('select a plan');
@@ -1621,7 +1629,7 @@ function runMain({ root: initialRoot, popup = false, targetPane = null, spawnCmd
       K('/', 'search the view (Tasks, Changes, plan, task details, help): matches light up,'),
       T('                lists select the row, long views scroll to it; smartcase. While a search is'),
       T('                on: n / N next / previous match, esc ends it (then n, N reply / note again)'),
-      K('f', 'show / hide closed plans (all views)'),
+      K('f', 'show / hide paused and closed plans (all views)'),
       K('?  q  ctrl+c', 'this help · close details or quit · quit'),
       [],
       H('0 Overview: what needs you, and what is being worked on'),
@@ -1651,6 +1659,7 @@ function runMain({ root: initialRoot, popup = false, targetPane = null, spawnCmd
       K('g', 'go to the terminal: the task’s agent, the waiting agent, the plan’s coordinator'),
       K('⏎', 'task: its full details; plan: the plan (esc comes back here)'),
       K('c', 'close the selected plan (press twice; warns about open tasks)'),
+      K('P', 'pause the selected plan (set aside: off needs you, no notifications) / resume it'),
       K('i', 'no ATF project in this directory: create one'),
       [],
       H('1 Tasks: the task tree (at wider scopes: one collapsible node per plan)'),
@@ -3116,7 +3125,8 @@ function runMain({ root: initialRoot, popup = false, targetPane = null, spawnCmd
         const keys = ui.rows.plan.map((x) => x.key);
         const anyOpen = keys.some((key) => !ui.cardFolded.has(key));
         for (const key of keys) anyOpen ? ui.cardFolded.add(key) : ui.cardFolded.delete(key);
-      } else if (k === 'c') return closePlan(r?.type === 'need' || r?.type === 'task' || r?.type === 'plan' ? r : null);
+      } else if (k === 'P') return pausePlan(r?.type === 'need' || r?.type === 'task' || r?.type === 'plan' ? r : null), draw();
+      else if (k === 'c') return closePlan(r?.type === 'need' || r?.type === 'task' || r?.type === 'plan' ? r : null);
       else if (v === 'tasks' && k === 'v') {
         ui.byAgent = !ui.byAgent;
         flash(ui.byAgent ? 'tasks grouped by agent (v: task tree)' : 'task tree (v: group by agent)', 'blue');

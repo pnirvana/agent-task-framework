@@ -1452,6 +1452,28 @@ test('plan reply: the coordinator\'s answer is under "needs you" until read; wai
   assert.ok(!run(['inbox']).some((i) => i.kind === 'plan-reply'));
 });
 
+test('a paused plan is set aside: nothing needs anyone; resuming wakes the coordinator', async () => {
+  const { dir, run, runFail } = sandbox();
+  run(['plan', 'ask', 'Flag?']);
+  const { humanAction } = await import('../src/actions.mjs');
+  const { attentionOf } = await import('../src/attention.mjs');
+  const root = path.join(dir, '.atf');
+  const planId = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  assert.equal(humanAction(root, planId, 'pause-plan', { message: 'waits for the vendor' }).ok, true);
+  assert.equal(humanAction(root, planId, 'pause-plan').ok, false, 'already paused');
+  assert.deepEqual(run(['inbox']), []);
+  const st = run(['plan', 'show']);
+  assert.equal(st.status, 'paused');
+  const lv = { known: true, local: () => true, agent: () => null };
+  assert.deepEqual(attentionOf(lv, { root, id: planId, st, key: 'k' }).mine, []);
+  const r = runFail(['wait', '--timeout', '600']);
+  assert.equal(r.timeout, true, 'a paused plan does not wake its coordinator');
+  assert.equal(humanAction(root, planId, 'resume-plan').ok, true);
+  const w = run(['wait', '--timeout', '1500']);
+  assert.ok(w.events.some((e) => e.type === 'plan.status' && e.data.status === 'active'), 'resumed: woken');
+  assert.deepEqual(run(['inbox']).map((i) => i.kind), ['plan-question']);
+});
+
 test('herdr board (v2): an escalated question is for the human; the answer goes to the coordinator', () => {
   const { dir, env, run } = sandbox();
   const pay = { ATF_ACTOR: 'pay', ATF_ROLE: 'subagent' };

@@ -76,7 +76,7 @@ const notes = (list, max = 12) =>
 function composer(t) {
   const c = t.rt.compose;
   if (!c) return '';
-  const optional = ['finish', 'close-plan', 'reopen-plan'].includes(c.action);
+  const optional = ['finish', 'close-plan', 'reopen-plan', 'pause-plan'].includes(c.action);
   const send = () => {
     document.activeElement?.blur?.(); // the field let go: the panel redraws (it waits while you type)
     const text = t.rt.draft ?? '';
@@ -216,6 +216,7 @@ function planPage(tab, p) {
   const out = [h('h1', {}, st.title), facts, proj, h('div', { class: 'progress', style: 'max-width:420px' }, h('i', { style: `width:${Math.round((st.progress || 0) * 100)}%` }))];
   out.push(h('div', { class: 'toolbar' }, ctx.actionsFor({ p, tab }).map(btn)));
   out.push(composer(tab));
+  if (st.status === 'paused') out.push(h('div', { class: 'card' }, h('h3', {}, '⏸ Paused'), h('p', {}, st.status_message && st.status_message !== 'paused by the human' ? st.status_message : 'Set aside: nothing of it shows under Needs you, no notifications, its coordinator starts nothing.'), h('p', { class: 'meta' }, 'Resume it (above) to go on.')));
   for (const it of p.attention?.mine ?? []) {
     if (it.kind === 'plan-question') out.push(h('div', { class: 'card ask' }, h('h3', {}, 'Question for you'), h('p', {}, it.message), h('p', { class: 'meta' }, `${it.actor} · ${ago(it.ts)} ago`), h('div', { class: 'toolbar' }, btn({ label: 'Answer', primary: true, run: () => compose(tab, 'plan-note', p, null, 'Your answer, for the coordinator', { button: 'Send answer' }) }))));
     if (it.kind === 'plan-reply') out.push(h('div', { class: 'card review' }, h('h3', {}, 'The coordinator answered'), h('p', {}, it.message), h('p', { class: 'meta' }, `${it.actor} · ${ago(it.ts)} ago`), h('div', { class: 'toolbar' }, btn({ label: 'Seen', primary: true, run: () => ctx.act('plan-seen', p).then((ok) => ok && ctx.refreshTab(tab)) }), btn({ label: 'Reply', run: () => compose(tab, 'plan-note', p, null, 'Your message, for the coordinator', { button: 'Send' }) }))));

@@ -23,7 +23,7 @@ export function saveCoordinatorHarness(root, planId, { kind, model, thinking }, 
   });
 }
 
-export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'plan-seen', 'finish', 'close-plan', 'reopen-plan'];
+export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'plan-seen', 'finish', 'close-plan', 'reopen-plan', 'pause-plan', 'resume-plan'];
 
 /**
  * Do `action` on plan `planId` as the human. Returns {ok, message} (message: what to tell
@@ -35,6 +35,7 @@ export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'plan-seen', 
  *   plan-seen  {}                the coordinator's reply is read: off "needs you" (wakes nobody)
  *   finish     {task, message?}  a task of the human's own: done (what waited on it can start)
  *   close-plan {message?, status?}  completed (default), failed or cancelled
+ *   pause-plan {message?}        set aside: off "needs you", its coordinator stops (resume-plan: back)
  *   reopen-plan {message?}       a closed plan (completed, failed, cancelled): active again
  */
 export function humanAction(root, planId, action, opts = {}, actor = humanActor()) {
@@ -90,6 +91,12 @@ export function humanAction(root, planId, action, opts = {}, actor = humanActor(
       if (!['active', 'paused'].includes(st.status)) return { ok: false, message: `${st.title} is already ${st.status}` };
       return write([{ type: 'plan.status', data: { status, message: text || 'closed by the human' } }], `closed "${st.title}"`);
     }
+    case 'pause-plan':
+      if (st.status !== 'active') return { ok: false, message: `${st.title} is ${st.status}, not active` };
+      return write([{ type: 'plan.status', data: { status: 'paused', message: text || 'paused by the human' } }], `paused "${st.title}": set aside until you resume it`);
+    case 'resume-plan':
+      if (st.status !== 'paused') return { ok: false, message: `${st.title} is not paused (${st.status})` };
+      return write([{ type: 'plan.status', data: { status: 'active', message: text || 'resumed by the human' } }], `resumed "${st.title}"`);
     case 'reopen-plan': {
       // as atf plan status active: its tasks as they were; a coordinator is started anew
       if (!['completed', 'failed', 'cancelled'].includes(st.status)) return { ok: false, message: `${st.title} is not closed (${st.status})` };

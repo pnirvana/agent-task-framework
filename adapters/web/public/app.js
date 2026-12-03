@@ -48,6 +48,7 @@ const S = {
   tasks: new Map(), // tasks in full, for their pages (see taskFull)
   logs: new Map(),
   plansFolded: new Set(store.get('plansFolded', [])),
+  pausedOpen: store.get('pausedOpen', false), // the "Paused plans" list unfolded (kept)
   closedOpen: store.get('closedOpen', false), // the "Closed plans" list unfolded (kept)
   pane: store.get('pane', null), // the terminal shown: a session, `ph#<plan>` (no coordinator) or null
   compose: null, // the inline composer in Needs you: {nkey, action, p, task, label, button, optional}
@@ -200,7 +201,7 @@ function checkSelection() {
  * (atf.layout.<workspace>.*). Not reset: the theme and the terminals' look, what is open
  * (the details, the tabs of Files), notifications.
  */
-const LAYOUT_KEYS = ['sizes', 'panels', 'dwide', 'terms', 'termsMax', 'plansFolded', 'closedOpen', 'needsOpen', 'plansPanel'];
+const LAYOUT_KEYS = ['sizes', 'panels', 'dwide', 'terms', 'termsMax', 'plansFolded', 'pausedOpen', 'closedOpen', 'needsOpen', 'plansPanel'];
 function resetLayout() {
   if (!confirm('Back to the layout as it comes? The sizes of the panels and the terminal, what is hidden, folded or slid in (every workspace). Your theme and what is open stay.')) return;
   for (const k of LAYOUT_KEYS) localStorage.removeItem(`atf.${k}`);
@@ -296,9 +297,11 @@ function colourOf(p) {
 }
 
 /** The open plans in the cockpit's order: those that need you, then those at work, then the quiet ones. */
-function planOrder() {
+const paused = (p) => p.st?.status === 'paused';
+function planOrder({ withPaused = false } = {}) {
   const rank = (p) => (p.attention.mine.length ? 0 : currentWork(p.st).length ? 1 : 2);
-  return openPlans().filter(inFocus).sort((a, b) => rank(a) - rank(b) || planTitle(a).localeCompare(planTitle(b)));
+  // a paused plan is set aside: out of the lists, unless it is in focus (or asked for)
+  return openPlans().filter((p) => inFocus(p) && (withPaused || S.focus === p.id || !paused(p))).sort((a, b) => rank(a) - rank(b) || planTitle(a).localeCompare(planTitle(b)));
 }
 
 /** A subtask's parents, outermost first: its id alone says little, its parents' titles do. */
@@ -762,10 +765,12 @@ function actionsFor({ p, task, tab }) {
     const co = p.coordinator;
     const agent = coordAgentOf(p);
     if (!co?.away) {
-      if (!co?.live) out.push({ key: 's', label: 'Start coordinator', primary: !!p.attention?.mine.some((i) => i.kind === 'no-coordinator'), run: () => coordinator(p, false), tip: 'resumes its last session, or starts fresh from the plan checkpoint' });
+      if (!co?.live && !paused(p)) out.push({ key: 's', label: 'Start coordinator', primary: !!p.attention?.mine.some((i) => i.kind === 'no-coordinator'), run: () => coordinator(p, false), tip: 'resumes its last session, or starts fresh from the plan checkpoint' });
       else out.push({ key: 'S', label: 'Replace coordinator', run: () => coordinator(p, true), tip: 'it writes a checkpoint, then a new session takes over' });
     }
     if (agent) out.push({ key: 'g', label: 'Coordinator terminal', run: () => showTerminal(agent.handle, true) });
+    if (paused(p)) out.unshift({ label: 'Resume plan', primary: true, run: () => act('resume-plan', p), tip: 'back in the lists; its coordinator is woken to go on' });
+    else out.push({ label: 'Pause plan', run: c('pause-plan', `Pause "${planTitle(p)}": why? (optional, shown with it)`, { button: 'Pause plan' }), tip: 'set it aside: off Needs you and the lists, no notifications, its coordinator stops until you resume it' });
     out.push({ key: 'N', label: 'Note for the coordinator', run: c('plan-note', `A note on "${planTitle(p)}", for the coordinator`) });
     const finished = !!p.attention?.mine.some((i) => i.kind === 'finished');
     out.push({ key: 'c', label: 'Close plan', primary: finished, danger: !finished, run: c('close-plan', `Close "${planTitle(p)}": a closing note (optional)`, { button: 'Close plan' }) });
@@ -803,7 +808,7 @@ const shellItem = (sh) => ({ id: sh.id, sh, a: { name: sh.name, handle: sh.id, s
 /** A shell's state in words: the command running in it, or at its prompt. */
 const shellState = (sh) => (sh.exited ? `exited${sh.code != null ? ` (${sh.code})` : ''}` : sh.fg ? `running ${sh.fg} · ${ago(sh.since)}` : `at its prompt · ${ago(sh.since)}`);
 function termGroups() {
-  const groups = planOrder().map((p) => {
+  const groups = planOrder({ withPaused: true }).filter((p) => !paused(p) || S.focus === p.id || (p.agents || []).some((a) => !a.exited) || shells().some((x) => x.pk === p.key)).map((p) => {
     const agents = (p.agents || []).filter((a) => !a.exited);
     const coord = agents.find((a) => a.role === 'coordinator');
     const items = [coord ? { id: coord.handle, a: coord } : { id: `ph#${p.key}`, a: null }];
@@ -982,7 +987,7 @@ function renderSummary() {
       ? h('button', { class: 'pill other', title: 'what needs you in the plans out of focus: go there', onclick: (e) => menu(e, [...others.map((p) => ({ label: `${planTitle(p)}: ${needsOf(p)} need${needsOf(p) === 1 ? 's' : ''} you`, run: () => setFocus(p) })), null, { label: 'Show all plans', key: 'F', run: () => setFocus(null) }]) }, h('b', {}, others.reduce((a, p) => a + needsOf(p), 0)), ' in other plans')
       : '',
     h('span', { class: 'stat' }, h('span', { class: `dot ${running ? 'working' : 'off'}` }), h('b', {}, running), ' in progress'),
-    S.focus ? '' : h('span', { class: 'stat dim' }, h('b', {}, all.length), ` open plan${all.length === 1 ? '' : 's'}`),
+    S.focus ? '' : h('span', { class: 'stat dim', title: all.some(paused) ? `${all.filter(paused).length} of them paused` : '' }, h('b', {}, all.filter((p) => !paused(p)).length), ` open plan${all.filter((p) => !paused(p)).length === 1 ? '' : 's'}`, all.some(paused) ? h('span', {}, ` · ${all.filter(paused).length} paused`) : ''),
   );
 }
 /** The cockpit's rows show what the inspector shows. */
@@ -1238,6 +1243,7 @@ function composerFor(it, c) {
  * (the server's health), commands held for the human's approval (the live glance).
  */
 function orphansOf(p) {
+  if (paused(p)) return [];
   const out = Object.entries(p.health || {})
     .filter(([, v]) => v === 'orphan')
     .map(([tid]) => {
@@ -1342,7 +1348,7 @@ function treeRow(p, t, more = null) {
 function renderPlans() {
   if (document.body.classList.contains('hide-plans')) return;
   const kids = [];
-  const open = openPlans().filter(inFocus).sort((a, b) => a.project.name.localeCompare(b.project.name) || planTitle(a).localeCompare(planTitle(b)));
+  const open = openPlans().filter((p) => inFocus(p) && (!paused(p) || S.focus === p.id)).sort((a, b) => a.project.name.localeCompare(b.project.name) || planTitle(a).localeCompare(planTitle(b)));
   for (const p of open) {
     const st = p.st;
     const folded = S.plansFolded.has(p.key);
@@ -1359,6 +1365,11 @@ function renderPlans() {
     kids.push(h('section', { class: 'pgrp', style: `--pc:${colourOf(p)}` }, head, folded ? '' : h('div', { class: 'tree' }, st.order.length ? st.order.map((id) => treeRow(p, st.tasks[id])) : h('div', { class: 'empty' }, 'no tasks yet'))));
   }
   if (!open.length) kids.push(h('div', { class: 'empty' }, 'No open plans. ', h('a', { onclick: () => openNewPlan() }, '+ New plan')));
+  const held = S.focus ? [] : openPlans().filter(paused).sort((a, b) => planTitle(a).localeCompare(planTitle(b)));
+  if (held.length) {
+    kids.push(h('div', { class: 'sub-h', title: 'set aside: nothing of them needs you until you resume them', onclick: () => ((S.pausedOpen = !S.pausedOpen), store.set('pausedOpen', S.pausedOpen), renderPlans()) }, S.pausedOpen ? '▾' : '▸', 'Paused plans', h('span', { class: 'n' }, held.length)));
+    if (S.pausedOpen) for (const p of held) kids.push(h('div', { class: 'trow fin', dataset: { open: `plan#${p.key}` }, title: p.st.status_message ?? '', onclick: () => openPlan(p) }, h('span', {}, '⏸'), h('span', { class: 'tt' }, planTitle(p)), h('span', { class: 'side' }, p.st.status_message && !/^paused by the human$/.test(p.st.status_message) ? p.st.status_message : p.project.name)));
+  }
   const closed = S.focus ? [] : allPlans().filter((p) => !p.open);
   if (closed.length) {
     kids.push(h('div', { class: 'sub-h', onclick: () => ((S.closedOpen = !S.closedOpen), store.set('closedOpen', S.closedOpen), renderPlans()) }, S.closedOpen ? '▾' : '▸', 'Closed plans', h('span', { class: 'n' }, closed.length)));

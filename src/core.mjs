@@ -489,6 +489,7 @@ export function driverInbox(plan) {
   // `for`: who acts on the item. Frontends show the human's items as "needs you", and the
   // coordinator's too when no coordinator is running (else they would wait unseen).
   const items = [];
+  if (plan.status === 'paused') return items; // set aside by the human: nothing needs anyone
   const since = (t, status) => [...t.history].reverse().find((h) => h.type === 'status' && h.to === status)?.ts ?? t.updated_at;
   for (const id of plan.order) {
     const t = plan.tasks[id];
