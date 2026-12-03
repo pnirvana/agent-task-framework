@@ -97,6 +97,8 @@ function list() {
     [x.meta?.plan, x.meta?.task].filter(Boolean).join(' '),
     x.exited ? `exited ${x.code}` : statusOf.get(x.id) || 'running',
     `out ${ago(x.lastOutput)} ago`,
+    `${x.cols}x${x.rows}`,
+    `${x.clients} viewer${x.clients === 1 ? '' : 's'}`,
   ]);
   const w = rows[0].map((_, i) => Math.max(...rows.map((r) => String(r[i]).length)));
   for (const r of rows) say(r.map((c, i) => String(c).padEnd(w[i])).join('  ').trimEnd());

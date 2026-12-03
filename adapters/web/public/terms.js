@@ -114,7 +114,6 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
     if (m.ev === 'replay') {
       note('replay', m.id, `${m.cols}x${m.rows} ${m.data.length} chars`);
       t.term.reset();
-      t.cause = `its history re-loaded at the session's ${m.cols}x${m.rows}`;
       if (m.cols && m.rows) t.term.resize(m.cols, m.rows), (t.remote = `${m.cols}x${m.rows}`); // replay at the size it was written
       t.term.write(m.data, () => {
         t.attached = true;
@@ -205,10 +204,6 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
         { label: 'Paste', key: MAC ? '⌘V' : 'ctrl+V', run: () => (pasteInto(term), term.focus()) },
       ]),
     );
-    term.onResize(({ cols }) => {
-      if (t.prevCols && cols < t.prevCols - 1 && !t.mirror) narrowed(id, t, t.prevCols, cols);
-      t.prevCols = cols;
-    });
     term.onData((data) => (claim(id, t), send({ op: 'input', id, data })));
     term.onBinary((data) => send({ op: 'input', id, data }));
     term.textarea?.addEventListener?.('focus', () => onFocus(id));
@@ -224,32 +219,6 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
     if (t.opened) return;
     t.term.open(t.el);
     t.opened = true;
-    // the characters measured anew (narrower or wider) without a change of columns: the grid's
-    // width changes with them. Said on the terminal, as a narrower one is.
-    const rs = t.term._core?._renderService;
-    rs?.onDimensionsChange?.((d) => {
-      const w = d?.css?.cell?.width;
-      if (!w) return;
-      if (t.cellW && Math.abs(w - t.cellW) > 0.05) {
-        const fonts = ['JetBrains Mono', 'Symbols Nerd Font Mono'].map((f) => `${f}: ${document.fonts.check(`${t.term.options.fontSize}px '${f}'`) ? 'loaded' : 'not loaded'}`).join(', ');
-        const why = `characters measured ${w < t.cellW ? 'narrower' : 'wider'} ${t.cellW.toFixed(2)} → ${w.toFixed(2)} px, ${t.term.cols} columns (${fonts}; renderer ${t.gl ? 'GPU' : 'browser'})`;
-        note('cells', id, why);
-        say(t, why);
-      }
-      t.cellW = w;
-    });
-    // the grid's own width against its element's: smaller with the columns unchanged
-    const screen = t.el.querySelector('.xterm-screen');
-    if (screen)
-      new ResizeObserver(() => {
-        const sw = screen.getBoundingClientRect().width;
-        if (t.screenW && sw < t.screenW - 8 && t.term.cols === t.screenCols && t.el.offsetWidth) {
-          const why = `the grid ${Math.round(t.screenW)} → ${Math.round(sw)} px with ${t.term.cols} columns (cells ${cellW(t).toFixed(2)} px)`;
-          note('grid', id, why);
-          say(t, why);
-        }
-        if (sw) (t.screenW = sw), (t.screenCols = t.term.cols);
-      }).observe(screen);
     // a pointer shifted by the desktop (a remote session: clicks land a few pixels off the
     // arrow): this browser's offset is added where xterm reads the mouse (selection, mouse
     // reports to programs). Settings › This browser › Pointer offset; the selection check measures it.
@@ -295,64 +264,10 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
       if (t.stick) t.el.scrollTop = t.el.scrollHeight;
       return;
     }
-    t.cause = narrowedBy(t);
     t.fit.fit();
-    t.cause = null;
     const size = `${t.term.cols}x${t.term.rows}`;
-    if (t.term.cols >= (t.widest ?? 0)) (t.widest = t.term.cols), (t.good = layoutOf(t));
-    // only the window in use sets the session's size: another page showing it (a tab, a window
-    // in the background, a browser elsewhere) would else resize it to its own, in turns
-    if ((force || size !== t.size) && size !== t.remote && document.hasFocus()) (t.size = t.remote = size), send({ op: 'resize', id, cols: t.term.cols, rows: t.term.rows });
+    if ((force || size !== t.size) && size !== t.remote) (t.size = t.remote = size), send({ op: 'resize', id, cols: t.term.cols, rows: t.term.rows });
     else t.size = size;
-  }
-  // ---- why a terminal got narrower: said on the terminal itself for a while (a hiccup at
-  // work cannot be copied out: a few words to read beat a log)
-  const nameOf = (e) => e.tagName.toLowerCase() + (e.id ? `#${e.id}` : '') + (e.classList[0] ? `.${e.classList[0]}` : '');
-  const cellW = (t) => t.term._core?._renderService?.dimensions?.css?.cell?.width ?? 0;
-  /** The widths of the terminal's element and the elements around it, and its cells' width. */
-  function layoutOf(t) {
-    const chain = [];
-    for (let e = t.el; e && e !== document.body; e = e.parentElement) chain.push([nameOf(e), Math.round(e.getBoundingClientRect().width)]);
-    return { chain, cell: cellW(t), win: innerWidth };
-  }
-  /** What is narrower now than when the terminal last had its full width. */
-  function narrowedBy(t) {
-    const g = t.good;
-    if (!g) return null;
-    const now = layoutOf(t);
-    if (now.win !== g.win) {
-      if (Date.now() - winAt < 2000 && now.win < g.win) return `the window ${g.win} → ${now.win} px`;
-      // the window changed a while ago: widths from before it say nothing now
-      t.good = now;
-      t.widest = 0;
-      return null;
-    }
-    // the outermost element that got narrower (the ones inside follow it)
-    for (let i = now.chain.length - 1; i >= 0; i--) {
-      const was = g.chain[i];
-      if (was && was[0] === now.chain[i][0] && now.chain[i][1] < was[1] - 2) return `${now.chain[i][0]} ${was[1]} → ${now.chain[i][1]} px`;
-    }
-    if (now.cell > g.cell + 0.01) return `the characters measured wider ${g.cell.toFixed(2)} → ${now.cell.toFixed(2)} px`;
-    return null;
-  }
-    // back in this window: the terminals shown take its size again
-  addEventListener('focus', () => {
-    for (const [id, t] of open) if (shown(t) && !t.mirror) claim(id, t);
-  });
-  let winAt = 0; // when the window's size last changed
-  addEventListener('resize', () => (winAt = Date.now()));
-  function narrowed(id, t, from, to) {
-    const why = t.cause || narrowedBy(t) || 'not a layout change, a history re-load or wider characters';
-    note('narrower', id, `${from} → ${to} cols: ${why}`);
-    say(t, `narrower (${from} → ${to} columns): ${why}`);
-  }
-  /** A line on the terminal, for 30 s. */
-  function say(t, text) {
-    let el = t.el.querySelector(':scope > .why');
-    if (!el) t.el.append((el = Object.assign(document.createElement('div'), { className: 'why' })));
-    el.textContent = text;
-    clearTimeout(t.whyT);
-    t.whyT = setTimeout(() => el.remove(), 30000);
   }
 
   /**
@@ -367,7 +282,7 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
       const d = t.fit.proposeDimensions();
       const want = d && `${d.cols}x${d.rows}`;
       if (want && want !== `${t.term.cols}x${t.term.rows}`) note('heal', id, `${t.term.cols}x${t.term.rows} → ${want}`), fit(id, true);
-      else if (t.size && t.remote && t.size !== t.remote && document.hasFocus()) note('heal', id, `session ${t.remote} → ${t.size}`), (t.remote = null), fit(id, true);
+      else if (t.size && t.remote && t.size !== t.remote) note('heal', id, `session ${t.remote} → ${t.size}`), (t.remote = null), fit(id, true);
     }
     send({ op: 'list' });
   }, 3000);

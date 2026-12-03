@@ -14,7 +14,8 @@
 //   {op:'list'}                                   -> ok {list}
 //   {op:'create', id?, name, argv | cmd, cwd, env, cols, rows, meta, attach?}  -> ok {id}
 //   {op:'attach', id} -> replay {id, data, cols, rows, exited, code}, then out events
-//   {op:'detach', id} {op:'input', id, data} {op:'resize', id, cols, rows}
+//   {op:'detach', id} {op:'input', id, data} {op:'resize', id, cols, rows}: the size of the
+//   client that typed last (others watching keep their wish until they type)
 //   {op:'kill', id}    hang up (the session stays listed, exited)
 //   {op:'remove', id}  hang up and forget it
 //   {op:'shutdown'}    hang up every session and exit
@@ -152,6 +153,17 @@ function resize(s, cols, rows) {
   execFile('stty', [process.platform === 'linux' ? '-F' : '-f', s.tty, 'cols', String(cols), 'rows', String(rows)], (err) => err && log('resize', s.id, err.message));
 }
 
+/** Session `s` at a size asked by client `c`; the others watching it learn it. */
+function sized(s, c, cols, rows) {
+  resize(s, cols, rows);
+  for (const o of s.clients) if (o !== c) send(o, { ev: 'size', id: s.id, cols, rows });
+}
+/** Client `c` stopped watching `s`. */
+function forget(s, c) {
+  s.wants?.delete(c);
+  if (s.driver === c) s.driver = null;
+}
+
 function handle(c, req) {
   const s = req.id && sessions.get(req.id);
   const need = () => {
@@ -176,16 +188,26 @@ function handle(c, req) {
     }
     case 'detach':
       need().clients.delete(c);
+      forget(s, c);
       broadcastList();
       return ok();
     case 'input':
       if (!need().exited) s.proc.stdin.write(req.data), (s.lastInput = Date.now());
+      // the viewer typing drives: its size, if it is not the one in effect
+      if (s.driver !== c) {
+        s.driver = c;
+        const w = s.wants?.get(c);
+        if (w && (w[0] !== s.cols || w[1] !== s.rows)) sized(s, c, ...w);
+      }
       return ok();
-    case 'resize':
-      resize(need(), Math.max(10, req.cols | 0), Math.max(4, req.rows | 0));
-      // the others watching it learn its size (one of them typing takes its own size back)
-      for (const o of s.clients) if (o !== c) send(o, { ev: 'size', id: s.id, cols: s.cols, rows: s.rows });
+    case 'resize': {
+      const w = [Math.max(10, req.cols | 0), Math.max(4, req.rows | 0)];
+      (need().wants ??= new Map()).set(c, w);
+      // the viewer you last typed in decides the size; others watching (a terminal attached
+      // somewhere, another page) keep their wish until you type there
+      if (!s.driver || s.driver === c || !s.clients.has(s.driver)) sized(s, c, ...w);
       return ok();
+    }
     case 'kill':
       hangup(need());
       return ok();
@@ -275,7 +297,7 @@ export function serve(file = socketPath()) {
     });
     const gone = () => {
       clients.delete(c);
-      for (const s of sessions.values()) s.clients.delete(c);
+      for (const s of sessions.values()) s.clients.delete(c), forget(s, c);
     };
     c.on('close', gone);
     c.on('error', gone);
