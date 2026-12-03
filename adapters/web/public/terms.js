@@ -114,6 +114,7 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
     if (m.ev === 'replay') {
       note('replay', m.id, `${m.cols}x${m.rows} ${m.data.length} chars`);
       t.term.reset();
+      t.cause = `its history re-loaded at the session's ${m.cols}x${m.rows}`;
       if (m.cols && m.rows) t.term.resize(m.cols, m.rows), (t.remote = `${m.cols}x${m.rows}`); // replay at the size it was written
       t.term.write(m.data, () => {
         t.attached = true;
@@ -204,6 +205,10 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
         { label: 'Paste', key: MAC ? '⌘V' : 'ctrl+V', run: () => (pasteInto(term), term.focus()) },
       ]),
     );
+    term.onResize(({ cols }) => {
+      if (t.prevCols && cols < t.prevCols - 1 && !t.mirror) narrowed(id, t, t.prevCols, cols);
+      t.prevCols = cols;
+    });
     term.onData((data) => (claim(id, t), send({ op: 'input', id, data })));
     term.onBinary((data) => send({ op: 'input', id, data }));
     term.textarea?.addEventListener?.('focus', () => onFocus(id));
@@ -264,11 +269,56 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
       if (t.stick) t.el.scrollTop = t.el.scrollHeight;
       return;
     }
+    t.cause = narrowedBy(t);
     t.fit.fit();
+    t.cause = null;
     const size = `${t.term.cols}x${t.term.rows}`;
+    if (t.term.cols >= (t.widest ?? 0)) (t.widest = t.term.cols), (t.good = layoutOf(t));
     if ((force || size !== t.size) && size !== t.remote) (t.size = t.remote = size), send({ op: 'resize', id, cols: t.term.cols, rows: t.term.rows });
     else t.size = size;
   }
+  // ---- why a terminal got narrower: said on the terminal itself for a while (a hiccup at
+  // work cannot be copied out: a few words to read beat a log)
+  const nameOf = (e) => e.tagName.toLowerCase() + (e.id ? `#${e.id}` : '') + (e.classList[0] ? `.${e.classList[0]}` : '');
+  const cellW = (t) => t.term._core?._renderService?.dimensions?.css?.cell?.width ?? 0;
+  /** The widths of the terminal's element and the elements around it, and its cells' width. */
+  function layoutOf(t) {
+    const chain = [];
+    for (let e = t.el; e && e !== document.body; e = e.parentElement) chain.push([nameOf(e), Math.round(e.getBoundingClientRect().width)]);
+    return { chain, cell: cellW(t), win: innerWidth };
+  }
+  /** What is narrower now than when the terminal last had its full width. */
+  function narrowedBy(t) {
+    const g = t.good;
+    if (!g) return null;
+    const now = layoutOf(t);
+    if (now.win !== g.win) {
+      if (Date.now() - winAt < 2000 && now.win < g.win) return `the window ${g.win} → ${now.win} px`;
+      // the window changed a while ago: widths from before it say nothing now
+      t.good = now;
+      t.widest = 0;
+      return null;
+    }
+    // the outermost element that got narrower (the ones inside follow it)
+    for (let i = now.chain.length - 1; i >= 0; i--) {
+      const was = g.chain[i];
+      if (was && was[0] === now.chain[i][0] && now.chain[i][1] < was[1] - 2) return `${now.chain[i][0]} ${was[1]} → ${now.chain[i][1]} px`;
+    }
+    if (now.cell > g.cell + 0.01) return `the characters measured wider ${g.cell.toFixed(2)} → ${now.cell.toFixed(2)} px`;
+    return null;
+  }
+    let winAt = 0; // when the window's size last changed
+  addEventListener('resize', () => (winAt = Date.now()));
+  function narrowed(id, t, from, to) {
+    const why = t.cause || narrowedBy(t) || 'not a layout change, a history re-load or wider characters';
+    note('narrower', id, `${from} → ${to} cols: ${why}`);
+    let el = t.el.querySelector(':scope > .why');
+    if (!el) t.el.append((el = Object.assign(document.createElement('div'), { className: 'why' })));
+    el.textContent = `narrower (${from} → ${to} columns): ${why}`;
+    clearTimeout(t.whyT);
+    t.whyT = setTimeout(() => el.remove(), 30000);
+  }
+
   /**
    * Every few seconds, the terminal shown: the width it has against the panel's, the size its
    * session has against the one it shows (asked from the daemon). A difference, whatever made
