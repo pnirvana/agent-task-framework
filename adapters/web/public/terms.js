@@ -224,6 +224,32 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
     if (t.opened) return;
     t.term.open(t.el);
     t.opened = true;
+    // the characters measured anew (narrower or wider) without a change of columns: the grid's
+    // width changes with them. Said on the terminal, as a narrower one is.
+    const rs = t.term._core?._renderService;
+    rs?.onDimensionsChange?.((d) => {
+      const w = d?.css?.cell?.width;
+      if (!w) return;
+      if (t.cellW && Math.abs(w - t.cellW) > 0.05) {
+        const fonts = ['JetBrains Mono', 'Symbols Nerd Font Mono'].map((f) => `${f}: ${document.fonts.check(`${t.term.options.fontSize}px '${f}'`) ? 'loaded' : 'not loaded'}`).join(', ');
+        const why = `characters measured ${w < t.cellW ? 'narrower' : 'wider'} ${t.cellW.toFixed(2)} → ${w.toFixed(2)} px, ${t.term.cols} columns (${fonts}; renderer ${t.gl ? 'GPU' : 'browser'})`;
+        note('cells', id, why);
+        say(t, why);
+      }
+      t.cellW = w;
+    });
+    // the grid's own width against its element's: smaller with the columns unchanged
+    const screen = t.el.querySelector('.xterm-screen');
+    if (screen)
+      new ResizeObserver(() => {
+        const sw = screen.getBoundingClientRect().width;
+        if (t.screenW && sw < t.screenW - 8 && t.term.cols === t.screenCols && t.el.offsetWidth) {
+          const why = `the grid ${Math.round(t.screenW)} → ${Math.round(sw)} px with ${t.term.cols} columns (cells ${cellW(t).toFixed(2)} px)`;
+          note('grid', id, why);
+          say(t, why);
+        }
+        if (sw) (t.screenW = sw), (t.screenCols = t.term.cols);
+      }).observe(screen);
     // a pointer shifted by the desktop (a remote session: clicks land a few pixels off the
     // arrow): this browser's offset is added where xterm reads the mouse (selection, mouse
     // reports to programs). Settings › This browser › Pointer offset; the selection check measures it.
@@ -312,9 +338,13 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
   function narrowed(id, t, from, to) {
     const why = t.cause || narrowedBy(t) || 'not a layout change, a history re-load or wider characters';
     note('narrower', id, `${from} → ${to} cols: ${why}`);
+    say(t, `narrower (${from} → ${to} columns): ${why}`);
+  }
+  /** A line on the terminal, for 30 s. */
+  function say(t, text) {
     let el = t.el.querySelector(':scope > .why');
     if (!el) t.el.append((el = Object.assign(document.createElement('div'), { className: 'why' })));
-    el.textContent = `narrower (${from} → ${to} columns): ${why}`;
+    el.textContent = text;
     clearTimeout(t.whyT);
     t.whyT = setTimeout(() => el.remove(), 30000);
   }
