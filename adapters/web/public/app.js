@@ -1762,7 +1762,11 @@ function paletteItems(wide = false) {
   for (const t of THEMES) if (t.id !== themeNow()) cmd(`Theme: ${t.name}`, `${t.group} · ${t.light ? 'light' : 'dark'} · saved in your settings`, () => saveTheme(t.id), null, 3, swatch(t), 'theme colours colors scheme appearance look dark light');
   cmd('New plan', 'in one of your places, a project, any folder', () => openNewPlan(), null, 1, '+', 'create start begin project folder');
   ws.list().forEach((w, i) => w.name !== ws.current() && cmd(`Workspace: ${w.title}`, w.builtin ? 'built in' : w.source || 'a workspace', () => ws.switchTo(w.name), i < 9 ? `ctrl+alt+${i + 1}` : null, 2, w.icon || '▣', 'workspace switch layout'));
-  for (const c of wsCommands) cmd(c.label, ws.list().find((w) => w.name === c.ws)?.title ?? c.ws, () => (ws.current() !== c.ws ? ws.switchTo(c.ws).then(c.run) : c.run()), null, 2, '›', c.words || '');
+  for (const c of wsCommands) {
+    const at = c.ws === ws.current();
+    cmd(c.label, ws.list().find((w) => w.name === c.ws)?.title ?? c.ws, () => (at ? c.run() : ws.switchTo(c.ws).then(c.run)), at ? (c.key ?? null) : null, at ? 0 : 2, '›', c.words || '');
+    out[out.length - 1].ws = c.ws; // (a workspace's own: found from there, or with "all workspaces")
+  }
   cmd('Keys and help', 'every shortcut', () => help(), '?');
   cmd('Settings', 'yours: ~/.config/atf/config.toml', () => openSettings('user'), ',', 2, '⚙', 'preferences config configuration options');
   cmd('Settings: this browser', 'theme, terminal font, layout', () => openSettings('browser'), null, 2, '⚙', 'preferences font size weight layout reset');
@@ -1792,7 +1796,8 @@ function paletteItems(wide = false) {
   const byKey = new Map(out.filter((x) => x.kind === 'command' && x.key).map((x) => [x.key, x]));
   for (const k of wsKeys) {
     const w = ws.list().find((x) => x.name === k.ws);
-    out.push({ kind: 'key', icon: '⌨', label: k.label, detail: `${w?.title ?? k.ws} (that workspace)`, key: k.key, run: () => (ws.current() !== k.ws ? ws.switchTo(k.ws).then(k.run) : k.run()) });
+    const at = k.ws === ws.current();
+    out.push({ kind: 'key', ws: k.ws, rank: at ? 0 : 2, icon: '⌨', label: k.label, detail: at ? `${w?.title ?? k.ws} (here)` : `${w?.title ?? k.ws} (that workspace)`, key: k.key, run: () => (ws.current() !== k.ws ? ws.switchTo(k.ws).then(k.run) : k.run()) });
   }
   for (const [section, rows] of HELP) {
     if (section === 'Mouse') continue;
@@ -1899,6 +1904,7 @@ function emptyText(mode, qy, any, focusName) {
 function palette(start = '') {
   const el = $('#palette');
   let wide = false; // in focus: this search over all plans
+  let allWs = false; // in a workspace: also the other workspaces' commands and keys
   let items = paletteItems();
   // what workspaces find while you type (Files: files by name), in All and / (documents)
   let extra = [];
@@ -1941,7 +1947,15 @@ function palette(start = '') {
     // in focus: say so (results are only the focused plan's), and offer all plans for this search
     const fp = S.focus ? openPlans().find((p) => p.id === S.focus) : null;
     const fname = fp ? planTitle(fp) : S.focus;
-    scope.hidden = !S.focus;
+    const here = ws.current();
+    const wsTitle = ws.list().find((w) => w.name === here)?.title ?? here;
+    const others = items.some((it) => it.ws && it.ws !== here);
+    scope.hidden = !S.focus && !others;
+    if (!S.focus && others)
+      scope.replaceChildren(
+        h('span', {}, allWs ? ['Commands and keys of ', h('b', {}, 'all workspaces')] : ['Commands and keys of ', h('b', {}, wsTitle), ' and the frame']),
+        h('a', { onclick: () => ((allWs = !allWs), (sel = 0), draw(), input.focus()) }, allWs ? `only ${wsTitle}` : 'all workspaces'),
+      );
     if (S.focus)
       scope.replaceChildren(
         h('span', { class: 'mk', style: fp ? `--pc:${colourOf(fp)}` : '' }),
@@ -1949,7 +1963,7 @@ function palette(start = '') {
         h('a', { onclick: () => ((wide = !wide), (items = paletteItems(wide)), (sel = 0), draw(), input.focus()) }, wide ? `only ${fname}` : 'search all plans'),
       );
     // closed plans' items only when something is typed (the start list: the open plans)
-    const pool = [...items, ...(qy ? extra : [])].filter((it) => (mode.kinds ? mode.kinds.includes(it.kind) : it.kind !== 'key') && (qy || !it.closed));
+    const pool = [...items, ...(qy ? extra : [])].filter((it) => (allWs || !it.ws || it.ws === here) && (mode.kinds ? mode.kinds.includes(it.kind) : it.kind !== 'key') && (qy || !it.closed));
     // a key typed as it is written (case matters: F is not f) comes first; keys are searched too
     const keyHit = (it) => !!it.key && keyParts(it.key).includes(qy);
     shown = qy
@@ -1960,7 +1974,7 @@ function palette(start = '') {
           .slice(0, 80)
           .map((x) => x.it)
       : // nothing typed: commands by what is at hand; the rest in their order
-        [...pool].sort((a, b) => (mode.kinds?.includes('command') ? (a.rank ?? 1) - (b.rank ?? 1) : 0)).slice(0, 80);
+        [...pool].sort((a, b) => (mode.kinds?.includes('command') || mode.kinds?.includes('key') ? (a.rank ?? 1) - (b.rank ?? 1) : 0)).slice(0, 80);
     sel = Math.min(sel, Math.max(0, shown.length - 1));
     list.replaceChildren(
       ...(shown.length
@@ -2185,12 +2199,14 @@ const HELP = [
 ];
 function help() {
   const d = $('#help');
-  d.replaceChildren(
+  // (replaceChildren takes nodes only: the lists flattened, as h does)
+  d.replaceChildren(...[
     h('h2', { style: 'margin:0 0 6px;font-size:16px' }, 'Agent Task Framework'),
     h('p', { class: 'dim', style: 'margin:0' }, 'Agents keep running when you close this page.'),
-    HELP.map(([title, rows]) => [h('h3', {}, title), h('table', {}, rows.map(([k, v]) => h('tr', {}, h('td', {}, h('kbd', {}, k)), h('td', {}, v))))]),
+    wsKeys.some((k) => k.ws === ws.current()) && [h('h3', {}, `${ws.list().find((w) => w.name === ws.current())?.title ?? ws.current()} (this workspace)`), h('table', {}, wsKeys.filter((k) => k.ws === ws.current()).map((k) => h('tr', {}, h('td', {}, h('kbd', {}, k.key)), h('td', {}, k.label))))],
+    HELP.flatMap(([title, rows]) => [h('h3', {}, title), h('table', {}, rows.map(([k, v]) => h('tr', {}, h('td', {}, h('kbd', {}, k)), h('td', {}, v))))]),
     h('form', { method: 'dialog', style: 'margin-top:14px' }, h('button', { class: 'btn' }, 'Close')),
-  );
+  ].flat(Infinity).filter(Boolean));
   d.showModal();
 }
 setVi(document.body.dataset.vi === 'on');
