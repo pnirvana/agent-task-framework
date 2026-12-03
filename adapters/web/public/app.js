@@ -2197,6 +2197,18 @@ setVi(document.body.dataset.vi === 'on');
 $('#help-open').onclick = help;
 $('#settings-open').onclick = () => openSettings();
 $('#newplan-open').onclick = () => openNewPlan();
+// a click outside "Needs you" (slid in over a workspace) closes it, with its details beside it;
+// not a click in them, on the rail or the top bar's count (they toggle it), in a menu, a dialog,
+// the search or a message
+addEventListener(
+  'pointerdown',
+  (e) => {
+    if (!ws.needsOpen() || e.button !== 0) return;
+    if (e.target.closest?.('#needs-slide, #needs-peek, #rail, #summary, .menu, dialog, #palette, #toast')) return;
+    ws.toggleNeeds(false);
+  },
+  true,
+);
 document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') return e.preventDefault(), palette();
   if (e.ctrlKey && e.shiftKey && e.code === 'Backquote') return e.preventDefault(), newShell(drawer.current() ? planByKey(drawer.current().pk) : null);
