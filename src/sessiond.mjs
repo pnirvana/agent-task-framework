@@ -19,7 +19,8 @@
 //   {op:'remove', id}  hang up and forget it
 //   {op:'shutdown'}    hang up every session and exit
 // Events (to every client): {ev:'sessions', list}, {ev:'exit', id, code};
-// to attached clients: {ev:'replay', …}, {ev:'out', id, data}.
+// to attached clients: {ev:'replay', …}, {ev:'out', id, data}, {ev:'size', id, cols, rows}
+// (another client resized it).
 // A session's `meta` (root, plan, actor, task, role, kind, session) is the launcher's:
 // it finds a task's agent by it, without a registry of its own.
 import net from 'node:net';
@@ -182,6 +183,8 @@ function handle(c, req) {
       return ok();
     case 'resize':
       resize(need(), Math.max(10, req.cols | 0), Math.max(4, req.rows | 0));
+      // the others watching it learn its size (one of them typing takes its own size back)
+      for (const o of s.clients) if (o !== c) send(o, { ev: 'size', id: s.id, cols: s.cols, rows: s.rows });
       return ok();
     case 'kill':
       hangup(need());

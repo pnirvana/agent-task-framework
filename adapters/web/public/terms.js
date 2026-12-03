@@ -64,24 +64,39 @@ const theme = () => Object.fromEntries(THEME_KEYS.map((k) => [k === 'selection' 
 export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = () => {}, gpu = () => true, pointerX = () => 0 } = {}) {
   let ws = null;
   const open = new Map(); // session id -> {term, fit, el, attached, size}
-  const send = (m) => ws?.readyState === 1 && ws.send(JSON.stringify(m));
+  const send = (m) => (m.op !== 'input' && note(m.op, m.id, m.cols ? `${m.cols}x${m.rows}` : ''), ws?.readyState === 1 && ws.send(JSON.stringify(m)));
+  // what the terminals did, the last 200 (for a hiccup: atfTerms() in the browser's console)
+  const trail = [];
+  const note = (what, id, more = '') => (trail.push(`${new Date().toISOString().slice(11, 23)} ${what} ${id ?? ''} ${more}`), trail.length > 200 && trail.shift());
+  window.atfTerms = () => console.log(trail.join('\n'));
 
   function connect() {
     ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
     ws.onopen = () => {
       onState(true);
+      // the terminals shown attach again now, the others once shown (each replays its
+      // history: all at once over a slow connection made the one you look at wait)
       for (const [id, t] of open) {
         t.el.querySelector('.banner')?.remove();
         t.attached = false;
-        send({ op: 'attach', id });
+        t.asked = false;
+        if (shown(t)) attach(id, t);
       }
     };
     ws.onmessage = (e) => onEvent(JSON.parse(e.data));
     ws.onclose = () => {
+      note('disconnected');
       onState(false);
       for (const t of open.values()) if (!t.el.querySelector('.banner')) t.el.insertAdjacentHTML('beforeend', '<div class="banner">reconnecting…</div>');
       setTimeout(connect, 1000);
     };
+  }
+
+  const shown = (t) => t.el.isConnected && t.el.classList.contains('on');
+  function attach(id, t) {
+    if (t.asked) return;
+    t.asked = true;
+    send({ op: 'attach', id });
   }
 
   function onEvent(m) {
@@ -89,14 +104,16 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
     if (!t) return;
     if (m.mirror) return mirrored(m.id, t, m);
     if (m.ev === 'replay') {
+      note('replay', m.id, `${m.cols}x${m.rows} ${m.data.length} chars`);
       t.term.reset();
-      if (m.cols && m.rows) t.term.resize(m.cols, m.rows); // replay at the size it was written
+      if (m.cols && m.rows) t.term.resize(m.cols, m.rows), (t.remote = `${m.cols}x${m.rows}`); // replay at the size it was written
       t.term.write(m.data, () => {
         t.attached = true;
         fit(m.id, true);
       });
       if (m.exited) t.term.write(`\r\n\x1b[2m[session ended: exit ${m.code}]\x1b[0m\r\n`);
     } else if (m.ev === 'out') t.term.write(m.data);
+    else if (m.ev === 'size') t.remote = `${m.cols}x${m.rows}`; // another browser resized it
     else if (m.ev === 'exit') t.term.write(`\r\n\x1b[2m[session ended: exit ${m.code}]\x1b[0m\r\n`);
   }
 
@@ -132,6 +149,7 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
 
   function ensure(id) {
     if (open.has(id)) return open.get(id);
+    note('new', id);
     const el = document.createElement('div');
     el.className = 'term';
     // macOptionClickForcesSelection: option+drag selects even while the program takes the mouse
@@ -178,11 +196,13 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
         { label: 'Paste', key: MAC ? '⌘V' : 'ctrl+V', run: () => (pasteInto(term), term.focus()) },
       ]),
     );
-    term.onData((data) => send({ op: 'input', id, data }));
+    term.onData((data) => (claim(id, t), send({ op: 'input', id, data })));
     term.onBinary((data) => send({ op: 'input', id, data }));
     term.textarea?.addEventListener?.('focus', () => onFocus(id));
-    new ResizeObserver(() => fit(id)).observe(el);
-    send({ op: 'attach', id });
+    // a layout that changes (a panel sliding in, a window dragged) resizes the program once,
+    // when it settles, not at every step (each step made the agent redraw, narrow for a moment)
+    let settle = null;
+    new ResizeObserver(() => (clearTimeout(settle), (settle = setTimeout(() => fit(id), 120)))).observe(el);
     return t;
   }
 
@@ -238,7 +258,18 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
     }
     t.fit.fit();
     const size = `${t.term.cols}x${t.term.rows}`;
-    if (force || size !== t.size) (t.size = size), send({ op: 'resize', id, cols: t.term.cols, rows: t.term.rows });
+    if ((force || size !== t.size) && size !== t.remote) (t.size = t.remote = size), send({ op: 'resize', id, cols: t.term.cols, rows: t.term.rows });
+    else t.size = size;
+  }
+  /**
+   * Typing into a terminal another browser resized (its own width): it takes this one's size
+   * again. Only then: two browsers showing one agent no longer resize it in turns.
+   */
+  function claim(id, t) {
+    if (t.mirror || !t.attached || t.size === t.remote || !t.size) return;
+    const [cols, rows] = t.size.split('x').map(Number);
+    t.remote = t.size;
+    send({ op: 'resize', id, cols, rows });
   }
 
   return {
@@ -249,8 +280,11 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
       if (t.el.parentNode !== host) host.append(t.el);
       for (const el of host.querySelectorAll(':scope > .term')) el.classList.toggle('on', el === t.el);
       realize(t, id);
+      attach(id, t);
       requestAnimationFrame(() => {
-        fit(id, true);
+        // not attached yet (its history on the way): the panel's width already, not xterm's 80
+        if (!t.attached && !t.mirror && t.el.offsetWidth) t.fit.fit();
+        fit(id);
         t.term.refresh(0, t.term.rows - 1);
         if (focus) t.term.focus();
       });
@@ -296,13 +330,22 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
     hostOf: (id) => open.get(id)?.el.parentNode ?? null,
     /** Stop watching sessions that are gone (detaches from them). */
     keep(ids) {
-      for (const [id, t] of open)
-        if (!ids.has(id)) {
-          send({ op: 'detach', id });
-          t.term.dispose();
-          t.el.remove();
-          open.delete(id);
+      // gone from the plans' data for a minute: a moment's gap in it (a refresh) would else
+      // throw the terminal away, and showing it again re-load its whole history
+      const now = Date.now();
+      for (const [id, t] of open) {
+        if (ids.has(id)) {
+          t.missing = 0;
+          continue;
         }
+        t.missing ||= now;
+        if (now - t.missing < 60000 && t.el.isConnected) continue;
+        send({ op: 'detach', id });
+        note('dropped', id);
+        t.term.dispose();
+        t.el.remove();
+        open.delete(id);
+      }
     },
     refit() {
       for (const id of open.keys()) fit(id, true);
