@@ -671,6 +671,9 @@ body.ws-other.dwide #drawer { left: 0; }
 #needs-slide.on { transform: none; visibility: visible; transition: transform .16s ease; }
 #needs-slide > #needs { flex: 1; min-height: 0; visibility: visible !important; }
 #needs-slide .hide { display: none; }
+#needs-peek { position: absolute; top: 0; bottom: 0; left: min(var(--w-needs), calc(100% - 48px)); z-index: 6; width: min(var(--w-drawer), calc(100% - var(--w-needs) - 24px)); display: flex; flex-direction: column; background: var(--base); border-left: 4px solid var(--pl, var(--surface1)); border-right: 1px solid var(--surface1); box-shadow: 14px 0 32px #0007; visibility: hidden; opacity: 0; transition: opacity .12s ease, visibility 0s .12s; }
+#needs-peek.on { visibility: visible; opacity: 1; transition: opacity .12s ease; }
+#needs-peek .dgrip { display: none; }
 #needs-slide .close { position: absolute; top: 4px; right: 6px; z-index: 2; }
 /* search: a button (it opens the search), not a field that pretends to take typing */
 #top .search { width: auto; min-width: 0; flex: none; gap: 6px; padding: 4px 8px; }

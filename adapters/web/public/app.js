@@ -447,19 +447,23 @@ function stream() {
 // ---------------------------------------------------------------- the inspector
 const taskKinds = (v) => ['task', 'live'].includes(v.kind) || (v.kind === 'diff' && v.task && !v.file);
 const planKinds = (v) => ['plan', 'planlog', 'planchanges'].includes(v.kind) || (v.kind === 'diff' && !v.task && !v.file);
-const openTask = (p, task) => drawer.open({ key: `task#${p.key}#${task}`, kind: 'task', pk: p.key, task }, { replace: taskKinds(drawer.current() ?? {}) && drawer.current()?.task === task });
-const openPlan = (p, kind = 'plan') => drawer.open({ key: `${kind}#${p.key}`, kind, pk: p.key }, { replace: planKinds(drawer.current() ?? {}) && drawer.current()?.pk === p.key });
+// what is opened from inside Needs you's details (beside the slide-in) stays there
+let fromPeek = false;
+document.addEventListener('pointerdown', (e) => (fromPeek = !!e.target.closest?.('#needs-peek')), true);
+const insp = () => (fromPeek && peek.isOpen() ? peek : drawer);
+const openTask = (p, task) => insp().open({ key: `task#${p.key}#${task}`, kind: 'task', pk: p.key, task }, { replace: taskKinds(insp().current() ?? {}) && insp().current()?.task === task });
+const openPlan = (p, kind = 'plan') => insp().open({ key: `${kind}#${p.key}`, kind, pk: p.key }, { replace: planKinds(insp().current() ?? {}) && insp().current()?.pk === p.key });
 const openLive = (p, task, ref = null) => {
-  const cur = drawer.current();
-  const v = drawer.open({ key: `live#${p.key}#${task}`, kind: 'live', pk: p.key, task, ...(ref ? { ref } : {}) }, { replace: !!cur && taskKinds(cur) && cur.task === task && cur.pk === p.key });
-  if (ref && v.ref !== ref) (v.ref = ref), (v.rt.item = null), drawer.refresh();
+  const cur = insp().current();
+  const v = insp().open({ key: `live#${p.key}#${task}`, kind: 'live', pk: p.key, task, ...(ref ? { ref } : {}) }, { replace: !!cur && taskKinds(cur) && cur.task === task && cur.pk === p.key });
+  if (ref && v.ref !== ref) (v.ref = ref), (v.rt.item = null), insp().refresh();
   return v;
 };
-const openFile = (p, path) => drawer.open({ key: `file#${p.root}#${path}`, kind: 'file', pk: p.key, path });
+const openFile = (p, path) => insp().open({ key: `file#${p.root}#${path}`, kind: 'file', pk: p.key, path });
 const openDiff = (p, task, file) => {
-  const cur = drawer.current();
+  const cur = insp().current();
   const tabbed = !file && cur && cur.pk === p.key && (task ? taskKinds(cur) && cur.task === task : planKinds(cur));
-  return drawer.open({ key: `diff#${p.key}#${task ?? ''}#${file ?? ''}`, kind: 'diff', pk: p.key, task: task ?? null, file: file ?? null }, { replace: !!tabbed });
+  return insp().open({ key: `diff#${p.key}#${task ?? ''}#${file ?? ''}`, kind: 'diff', pk: p.key, task: task ?? null, file: file ?? null }, { replace: !!tabbed });
 };
 
 /** The inspector's head for a view: where it is (plan › task) and its tabs. */
@@ -524,7 +528,10 @@ function renderView(v, el) {
   renderTab(v, el);
 }
 const drawer = createDrawer({ host: $('#drawer'), render: renderView, head: headOf, onChange: () => markOpen() });
-const refreshTab = (v) => drawer.refresh((x) => x.key === v.key);
+// outside the cockpit, an item of Needs you opens beside the slide-in, over the workspace (its
+// own details stay as they are)
+const peek = createDrawer({ host: $('#needs-peek'), render: renderView, head: headOf, nav: false, onChange: () => markOpen() });
+const refreshTab = (v) => (drawer.refresh((x) => x.key === v.key), peek.refresh((x) => x.key === v.key));
 
 // ---------------------------------------------------------------- workspaces
 // (docs/workspaces-design.md) the cockpit is the first; a workspace plugin gets `atf`:
@@ -538,7 +545,7 @@ const wsSettingsFns = []; // {ws, fn}: atf.on('settings', fn) // panels workspac
 const FRAME_KEYS = new Set(['n', 'F', 'f', 'C', 'g', ',', '?', '>', 's', 'S', 'N', 'c', 'a', 'x', 'r', 'L', 'd', 'o', '[', ']', 'Escape']);
 const ws = createWorkspaces({
   onSwitch: () => (render(), terms.refit()),
-  onNeeds: () => (store.set('needsOpen', ws.needsOpen()), renderRail()),
+  onNeeds: () => (ws.needsOpen() || peek.close(), store.set('needsOpen', ws.needsOpen()), renderRail()),
   // a workspace switched off: its keys, commands, panels and context go
   forget: (n) => {
     for (const arr of [wsKeys, wsCommands, wsPanels, wsSettingsFns]) for (let i = arr.length - 1; i >= 0; i--) if (arr[i].ws === n) arr.splice(i, 1);
@@ -992,7 +999,7 @@ function renderSummary() {
 }
 /** The cockpit's rows show what the inspector shows. */
 function markOpen() {
-  const v = drawer.current();
+  const v = (peek.isOpen() && peek.current()) || drawer.current();
   const keys = new Set(v ? [v.key, v.task ? `task#${v.pk}#${v.task}` : `plan#${v.pk}`] : []);
   for (const el of document.querySelectorAll('[data-open]')) el.classList.toggle('open', keys.has(el.dataset.open));
 }
@@ -1080,7 +1087,7 @@ function inline(it, p, action, label, button, optional = false) {
   return () => {
     S.compose = { nkey: it.nkey, action, p, task: it.task ?? null, label, button, optional };
     renderNeeds();
-    drawer.refresh((v) => v.kind === 'need');
+    (drawer.refresh((v) => v.kind === 'need'), peek.refresh((v) => v.kind === 'need'));
     requestAnimationFrame(() => ($(`#drawer.on textarea[data-k="${CSS.escape(it.nkey)}"]`) ?? $(`#needs textarea[data-k="${CSS.escape(it.nkey)}"]`))?.focus());
   };
 }
@@ -1125,7 +1132,8 @@ function actionsOfNeed(it, p, { inDetails = false } = {}) {
 function openItem(it, p) {
   if (it.kind === 'coordinator' || it.kind === 'prompt') return showTerminal(it.pane, true);
   const { st, root, plan, key, ...snap } = it; // a copy, shown greyed once it no longer needs you
-  return drawer.open({ key: `need#${it.nkey}`, kind: 'need', pk: p.key, nkey: it.nkey, task: it.task ?? null, snap }, { replace: drawer.current()?.kind === 'need' });
+  const d = ws.current() !== 'cockpit' && ws.needsOpen() ? peek : drawer;
+  return d.open({ key: `need#${it.nkey}`, kind: 'need', pk: p.key, nkey: it.nkey, task: it.task ?? null, snap }, { replace: d.current()?.kind === 'need' });
 }
 /** The items of a plan that a details view of an item looks up (they change with the plan). */
 const itemsOf = (p) => [...(p.attention?.mine ?? []), ...orphansOf(p), ...(p.attention?.todos ?? [])];
@@ -1201,7 +1209,7 @@ function needPage(v, el) {
 function needItem(it, p) {
   const msg = ['your-review', 'question', 'failed', 'review', 'plan-question', 'plan-reply', 'stale', 'orphan', 'approval'].includes(it.kind) ? it.message : it.kind === 'your-task' && it.waiting?.length ? `${it.waiting.join(', ')} wait${it.waiting.length === 1 ? 's' : ''} on it` : '';
   const target = it.kind === 'coordinator' || it.kind === 'prompt' ? null : `need#${it.nkey}`;
-  const c = S.compose?.nkey === it.nkey && !drawer.shows(`need#${it.nkey}`) ? S.compose : null;
+  const c = S.compose?.nkey === it.nkey && !drawer.shows(`need#${it.nkey}`) && !peek.shows(`need#${it.nkey}`) ? S.compose : null;
   return h(
     'div',
     { class: 'item', dataset: target ? { open: target } : {}, title: NEED[it.kind]?.[1], onclick: (e) => !e.target.closest('.icompose') && openItem(it, p) },
@@ -1219,7 +1227,7 @@ function settled(it) {
 }
 function composerFor(it, c) {
   // the field let go first: the details panel waits with redrawing while a field there is typed in
-  const close = () => (document.activeElement?.blur?.(), (S.compose = null), renderNeeds(), drawer.refresh((v) => v.kind === 'need'));
+  const close = () => (document.activeElement?.blur?.(), (S.compose = null), renderNeeds(), (drawer.refresh((v) => v.kind === 'need'), peek.refresh((v) => v.kind === 'need')));
   const send = () => {
     document.activeElement?.blur?.();
     const text = S.drafts.get(it.nkey) ?? '';
@@ -2173,6 +2181,7 @@ document.addEventListener('keydown', (e) => {
     const w = ws.list()[Number(e.code.slice(5)) - 1];
     if (w) return e.preventDefault(), ws.switchTo(w.name);
   }
+  if (e.key === 'Escape' && peek.isOpen() && tag !== 'TEXTAREA' && !e.target.closest?.('.xterm')) return closeMenu(), peek.close();
   if (e.key === 'Escape' && ws.needsOpen() && tag !== 'TEXTAREA' && !e.target.closest?.('.xterm')) return closeMenu(), ws.toggleNeeds(false);
   if (e.key === 'Escape') {
     closeMenu();

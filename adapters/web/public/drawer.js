@@ -9,7 +9,9 @@ import { h, store } from './util.js';
  * {crumbs: [{label, run?, tip?, cls?}], colour?: the plan's, tabs: [{label, key, on}], tools: [elements], status?: element}
  * (the status: on the tabs' row, at its right); `onChange()`.
  */
-export function createDrawer({ host, render, head, onChange = () => {} }) {
+export function createDrawer({ host, render, head, onChange = () => {}, storeKey = 'drawer', nav = true }) {
+  // nav: false for a second panel beside another (Needs you's details outside the cockpit):
+  // not in the browser's history, not remembered, no width toggle
   const views = new Map(); // key -> view {key, kind, ..., rt}; kept while in the stack
   let stack = []; // keys, the last shown
   const body = h('div', { class: 'dbody' });
@@ -17,7 +19,7 @@ export function createDrawer({ host, render, head, onChange = () => {} }) {
   host.replaceChildren(h('div', { class: 'dgrip', title: 'drag: wider / narrower' }), bar, body);
 
   const cur = () => (stack.length ? views.get(stack[stack.length - 1]) : null);
-  const save = () => store.set('drawer', stack.map((k) => strip(views.get(k))).filter(Boolean));
+  const save = () => nav && store.set(storeKey, stack.map((k) => strip(views.get(k))).filter(Boolean));
   const strip = (v) => {
     if (!v) return null;
     const { rt, ...rest } = v;
@@ -35,7 +37,7 @@ export function createDrawer({ host, render, head, onChange = () => {} }) {
     if (replace && stack.length) stack[stack.length - 1] = v.key;
     else stack = [...stack.filter((k) => k !== v.key), v.key];
     prune();
-    if (push) (replace && old ? history.replaceState : history.pushState).call(history, { atf: stack }, '');
+    if (push && nav) (replace && old ? history.replaceState : history.pushState).call(history, { atf: stack }, '');
     host.classList.add('on');
     draw(true);
     return v;
@@ -63,7 +65,7 @@ export function createDrawer({ host, render, head, onChange = () => {} }) {
     onChange();
   }
   // the browser's back and forward go through what the drawer showed
-  addEventListener('popstate', (e) => {
+  if (nav) addEventListener('popstate', (e) => {
     const want = e.state?.atf ?? [];
     if (!want.length) return close();
     const top = want[want.length - 1];
@@ -82,7 +84,7 @@ export function createDrawer({ host, render, head, onChange = () => {} }) {
     // what it belongs to: the plan's colour on the panel's edge (as on the plan's box)
     hd.colour ? host.style.setProperty('--pl', hd.colour) : host.style.removeProperty('--pl');
     bar.replaceChildren(
-      h('button', { class: 'icon', title: 'back (the browser’s back too)', disabled: stack.length < 2 ? true : null, onclick: () => history.back() }, '‹'),
+      h('button', { class: 'icon', title: nav ? 'back (the browser’s back too)' : 'back', disabled: stack.length < 2 ? true : null, onclick: () => (nav ? history.back() : back()) }, '‹'),
       h(
         'nav',
         { class: 'crumbs' },
@@ -92,7 +94,7 @@ export function createDrawer({ host, render, head, onChange = () => {} }) {
         ]),
       ),
       ...(hd.tools ?? []),
-      h('button', { class: 'icon', title: document.body.classList.contains('dwide') ? 'back to its width (f)' : 'over all the panels: more room to read; the terminal stays (f)', 'aria-pressed': String(document.body.classList.contains('dwide')), onclick: toggleWide }, '⤢'),
+      !nav ? '' : h('button', { class: 'icon', title: document.body.classList.contains('dwide') ? 'back to its width (f)' : 'over all the panels: more room to read; the terminal stays (f)', 'aria-pressed': String(document.body.classList.contains('dwide')), onclick: toggleWide }, '⤢'),
       h('button', { class: 'icon', title: 'close (esc)', onclick: close }, '×'),
       hd.tabs?.length || hd.status
         ? h(
@@ -150,7 +152,7 @@ export function createDrawer({ host, render, head, onChange = () => {} }) {
   }
 
   // wide: over all the panels (Plans, Needs you, In flight), not only In flight; the terminal stays; remembered
-  document.body.classList.toggle('dwide', !!store.get('dwide', false));
+  if (nav) document.body.classList.toggle('dwide', !!store.get('dwide', false));
   function toggleWide() {
     const on = document.body.classList.toggle('dwide');
     store.set('dwide', on);
