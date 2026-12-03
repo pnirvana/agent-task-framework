@@ -64,7 +64,7 @@ const theme = () => Object.fromEntries(THEME_KEYS.map((k) => [k === 'selection' 
 export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = () => {}, gpu = () => true, pointerX = () => 0 } = {}) {
   let ws = null;
   const open = new Map(); // session id -> {term, fit, el, attached, size}
-  const send = (m) => (m.op !== 'input' && note(m.op, m.id, m.cols ? `${m.cols}x${m.rows}` : ''), ws?.readyState === 1 && ws.send(JSON.stringify(m)));
+  const send = (m) => (m.op !== 'input' && m.op !== 'list' && note(m.op, m.id, m.cols ? `${m.cols}x${m.rows}` : ''), ws?.readyState === 1 && ws.send(JSON.stringify(m)));
   // what the terminals did, the last 200 (for a hiccup: atfTerms() in the browser's console)
   const trail = [];
   const note = (what, id, more = '') => (trail.push(`${new Date().toISOString().slice(11, 23)} ${what} ${id ?? ''} ${more}`), trail.length > 200 && trail.shift());
@@ -100,6 +100,14 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
   }
 
   function onEvent(m) {
+    // the sessions' real sizes (asked by the check below)
+    if (m.ev === 'sessions') {
+      for (const x of m.list || []) {
+        const u = open.get(x.id);
+        if (u && x.cols) u.remote = `${x.cols}x${x.rows}`;
+      }
+      return;
+    }
     const t = open.get(m.id);
     if (!t) return;
     if (m.mirror) return mirrored(m.id, t, m);
@@ -261,6 +269,23 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
     if ((force || size !== t.size) && size !== t.remote) (t.size = t.remote = size), send({ op: 'resize', id, cols: t.term.cols, rows: t.term.rows });
     else t.size = size;
   }
+  /**
+   * Every few seconds, the terminal shown: the width it has against the panel's, the size its
+   * session has against the one it shows (asked from the daemon). A difference, whatever made
+   * it, is put right: a terminal does not stay narrow.
+   */
+  setInterval(() => {
+    if (document.hidden || ws?.readyState !== 1) return;
+    for (const [id, t] of open) {
+      if (t.mirror || !t.attached || !shown(t) || !t.el.offsetWidth) continue;
+      const d = t.fit.proposeDimensions();
+      const want = d && `${d.cols}x${d.rows}`;
+      if (want && want !== `${t.term.cols}x${t.term.rows}`) note('heal', id, `${t.term.cols}x${t.term.rows} → ${want}`), fit(id, true);
+      else if (t.size && t.remote && t.size !== t.remote) note('heal', id, `session ${t.remote} → ${t.size}`), (t.remote = null), fit(id, true);
+    }
+    send({ op: 'list' });
+  }, 3000);
+
   /**
    * Typing into a terminal another browser resized (its own width): it takes this one's size
    * again. Only then: two browsers showing one agent no longer resize it in turns.
