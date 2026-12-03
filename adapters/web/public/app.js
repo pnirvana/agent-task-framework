@@ -112,7 +112,7 @@ function applyTheme(id) {
   const link = $('#theme');
   link.dataset.default = id;
   if (link.getAttribute('href') === `themes/${id}.css`) return;
-  link.onload = () => (terms.retheme(), render(), drawer.refresh(), syncBrowserTheme());
+  link.onload = () => (terms.retheme(), render(), drawer.refresh(), peek.refresh(), syncBrowserTheme());
   link.href = `themes/${id}.css`;
 }
 /** The search's "Theme: …": the setting saved (Settings › Yours › Theme), and shown at once. */
@@ -312,7 +312,7 @@ const parentPath = (p, t) => {
 };
 
 // ---------------------------------------------------------------- cached reads
-const refreshIf = (f) => drawer.refresh(f);
+const refreshIf = (f) => (drawer.refresh(f), peek.refresh(f));
 /**
  * Data of a plan's version (`last_seq`) fetched from the server, one entry per `base`: while
  * a newer version loads, the last one stays shown (no section disappearing for a moment
@@ -965,6 +965,7 @@ function render() {
   renderTerminals();
   renderRail();
   drawer.refresh();
+  peek.refresh();
   renderSummary();
   notifyCheck();
   ws.changed();
@@ -1088,7 +1089,7 @@ function inline(it, p, action, label, button, optional = false) {
     S.compose = { nkey: it.nkey, action, p, task: it.task ?? null, label, button, optional };
     renderNeeds();
     (drawer.refresh((v) => v.kind === 'need'), peek.refresh((v) => v.kind === 'need'));
-    requestAnimationFrame(() => ($(`#drawer.on textarea[data-k="${CSS.escape(it.nkey)}"]`) ?? $(`#needs textarea[data-k="${CSS.escape(it.nkey)}"]`))?.focus());
+    requestAnimationFrame(() => ($(`#needs-peek.on textarea[data-k="${CSS.escape(it.nkey)}"]`) ?? $(`#drawer.on textarea[data-k="${CSS.escape(it.nkey)}"]`) ?? $(`#needs textarea[data-k="${CSS.escape(it.nkey)}"]`))?.focus());
   };
 }
 function actionsOfNeed(it, p, { inDetails = false } = {}) {
@@ -1155,6 +1156,8 @@ const NEED_TITLE = {
 function needPage(v, el) {
   const p = planByKey(v.pk);
   const live = p?.st ? itemsOf(p).find((x) => x.nkey === v.nkey) : null;
+  // beside Needs you (outside the cockpit): handled, it goes, as it went from the list
+  if (!live && peek.current() === v) setTimeout(() => peek.current() === v && peek.back());
   const it = live ?? v.snap;
   const t = it.task && p?.st ? taskFull(p, it.task) : null;
   const b = t ? briefOf(p, t.id) : null;
