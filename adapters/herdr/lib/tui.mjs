@@ -3203,6 +3203,10 @@ function runMain({ root: initialRoot, popup = false, targetPane = null, spawnCmd
   // notifications (notify.mjs): what newly needs the human, with the agents this board
   // already knows; a waiting coordinator or agent shows up here first (no event for it)
   setInterval(() => {
-    if (inHerdr() && ui.agents) notifyTick({ agents: ui.agents, extraRoots: [...new Set(scopePlans().map((p) => p.root))] });
+    if (inHerdr() && ui.agents) {
+      const n = notifyTick({ agents: ui.agents, extraRoots: [...new Set(scopePlans().map((p) => p.root))] });
+      // ATF was updated since this board started: it no longer notifies (the newer code does)
+      if (n?.outdated && !ui.toldOutdated) (ui.toldOutdated = true), flash('ATF was updated since this board started: restart it (q, then open it again)', 'yellow', 15000);
+    }
   }, 5000);
 }

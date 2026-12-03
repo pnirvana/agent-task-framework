@@ -1035,6 +1035,14 @@ test('herdr notifications: once per item that needs the human; terminal toast, b
     at(3000, []);
     assert.equal(at(3000 + 121_000, []).sent, 0);
     assert.equal(at(3000 + 122_000, [root]).sent, 1, 'gone two minutes and back: notified again');
+    // a process with older code (a board left open across an update) sits out: it would
+    // disagree with the newer one on what needs the human and notify the same item again
+    const { CODE_REV } = await import('../adapters/herdr/lib/notify.mjs');
+    const sf = path.join(process.env.HERDR_PLUGIN_STATE_DIR, 'attention.json');
+    fs.writeFileSync(sf, JSON.stringify({ ...JSON.parse(fs.readFileSync(sf, 'utf8')), rev: CODE_REV + 1 }));
+    const old = at(200_000, [root]);
+    assert.equal(old.outdated, true);
+    assert.equal(old.sent, 0);
   } finally {
     process.env = saved;
   }

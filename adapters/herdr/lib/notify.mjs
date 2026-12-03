@@ -114,6 +114,20 @@ function withLock(fn) {
  */
 const FORGET_MS = 120_000;
 
+// The code this process runs, by its files' times: a long-running process (a board left open
+// for days) keeps the code it started with. Two versions that disagree on what needs the
+// human (a paused plan, an agent's liveness) make an item come and go, and it is notified
+// again and again. So the newest code that ticked wins: an older process sits out.
+const here = path.dirname(new URL(import.meta.url).pathname);
+export const CODE_REV = (() => {
+  let rev = 0;
+  for (const dir of [here, path.join(here, '..', '..', '..', 'src')])
+    try {
+      for (const f of fs.readdirSync(dir)) if (f.endsWith('.mjs')) rev = Math.max(rev, Math.floor(fs.statSync(path.join(dir, f)).mtimeMs));
+    } catch {}
+  return rev;
+})();
+
 export function notifyTick(opts = {}) {
   return withLock(() => tick(opts)) ?? { count: 0, sent: 0, pending: true, watch: false, busy: true };
 }
@@ -128,6 +142,8 @@ function tick({ agents = null, roots = null, extraRoots = [], ttys = null, now =
   state.since ??= {};
   state.marked ??= {};
   state.gone ??= {}; // key -> when a notified item was first missed
+  if (state.rev > CODE_REV) return { count: 0, sent: 0, pending: false, watch: false, outdated: true, items: [] };
+  state.rev = CODE_REV;
   agents ??= agentIndexSync();
   // how long each herdr agent has had its status (herdr does not say)
   const panes = new Set();
