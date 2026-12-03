@@ -14,7 +14,8 @@ const HELP = `atf-sessions — run ATF agents in ATF's session daemon (no herdr,
   atf-sessions start            start the daemon (if it is not running); prints its socket
   atf-sessions daemon           run the daemon in the foreground
   atf-sessions stop             end the daemon and every session in it
-  atf-sessions list             sessions: name, project, plan, task, status
+  atf-sessions list             sessions: name, project, plan, task, status, size, viewers
+  atf-sessions sizes [name|id]  the last resizes: when, size, who asked and why (a terminal that narrows)
   atf-sessions attach <name|id> this terminal shows the session (ctrl-] detaches; the agent goes on)
   atf-sessions kill <name|id>   end a session (it stays listed until removed)
   atf-sessions rm <name|id>     end and forget a session
@@ -104,6 +105,18 @@ function list() {
   for (const r of rows) say(r.map((c, i) => String(c).padEnd(w[i])).join('  ').trimEnd());
 }
 
+/** The last resizes of a session (or of each): when, the size, who asked and why, applied or not. */
+function sizes(who) {
+  if (!daemonUp()) return say('atf-sessiond is not running (atf-sessions start)');
+  const all = who ? [sessionOf(who)] : sessionsBackend().sessions().filter((x) => !x.exited);
+  for (const x of all) {
+    const r = call({ op: 'resizes', id: x.id });
+    say(`${x.meta?.name || x.name} (${x.id}) now ${x.cols}x${x.rows}`);
+    if (!r.list?.length) say('  no resizes (or a daemon from before atf-sessions sizes: atf-sessions stop, then again)');
+    for (const z of r.list || []) say(`  ${new Date(z.at).toTimeString().slice(0, 8)} ${z.cols}x${z.rows} ${z.from}${z.why ? ` · ${z.why}` : ''}${z.panel ? ` · panel ${z.panel} px` : ''}${z.applied ? '' : ' · not applied (another viewer typed last)'}`);
+  }
+}
+
 // What a program in a session may have turned on in the terminal, turned off again when
 // this terminal stops showing it: kitty keyboard protocol (pop, then flags 0),
 // modifyOtherKeys, win32-input-mode, mouse reporting, focus events, bracketed paste,
@@ -140,7 +153,7 @@ function attach(ref) {
     else if (m.ev === 'exit') done(`${who}'s session ended (exit ${m.code})`);
     else if (m.ev === 'closed') done('the connection to atf-sessiond closed');
   });
-  const size = () => conn.send({ op: 'resize', id: x.id, cols: process.stdout.columns, rows: process.stdout.rows });
+  const size = () => conn.send({ op: 'resize', id: x.id, cols: process.stdout.columns, rows: process.stdout.rows, from: `atf-sessions attach (pid ${process.pid})` });
   process.stdin.setRawMode(true);
   process.stdin.on('data', (d) => {
     if (DETACH.some((k) => d.includes(k))) return done(`detached from ${who}; it keeps running (atf-sessions attach ${who})`);
@@ -216,6 +229,9 @@ try {
     case 'list':
     case 'ls':
       list();
+      break;
+    case 'sizes':
+      sizes(pos[1]);
       break;
     case 'attach':
     case 'a':

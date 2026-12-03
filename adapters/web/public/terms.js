@@ -117,7 +117,7 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
       if (m.cols && m.rows) t.term.resize(m.cols, m.rows), (t.remote = `${m.cols}x${m.rows}`); // replay at the size it was written
       t.term.write(m.data, () => {
         t.attached = true;
-        fit(m.id, true);
+        fit(m.id, true, 'history loaded');
       });
       if (m.exited) t.term.write(`\r\n\x1b[2m[session ended: exit ${m.code}]\x1b[0m\r\n`);
     } else if (m.ev === 'out') t.term.write(m.data);
@@ -210,7 +210,7 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
     // a layout that changes (a panel sliding in, a window dragged) resizes the program once,
     // when it settles, not at every step (each step made the agent redraw, narrow for a moment)
     let settle = null;
-    new ResizeObserver(() => (clearTimeout(settle), (settle = setTimeout(() => fit(id), 120)))).observe(el);
+    new ResizeObserver(() => (clearTimeout(settle), (settle = setTimeout(() => fit(id, false, 'layout'), 120)))).observe(el);
     return t;
   }
 
@@ -249,11 +249,12 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
     fontReady.then(() => {
       t.term.options.fontFamily = 'monospace';
       t.term.options.fontFamily = FONT;
-      fit(id, true);
+      fit(id, true, 'font loaded');
     });
   }
 
-  function fit(id, force = false) {
+  /** Fit terminal `id` to its panel; a new size goes to its session, with `why` (atf-sessions sizes). */
+  function fit(id, force = false, why = 'fit') {
     const t = open.get(id);
     if (!t || !t.attached || !t.el.isConnected || !t.el.offsetWidth || !t.el.offsetHeight) return;
     if (t.mirror) {
@@ -266,7 +267,7 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
     }
     t.fit.fit();
     const size = `${t.term.cols}x${t.term.rows}`;
-    if ((force || size !== t.size) && size !== t.remote) (t.size = t.remote = size), send({ op: 'resize', id, cols: t.term.cols, rows: t.term.rows });
+    if ((force || size !== t.size) && size !== t.remote) (t.size = t.remote = size), send({ op: 'resize', id, cols: t.term.cols, rows: t.term.rows, why, panel: `${t.el.offsetWidth}x${t.el.offsetHeight}` });
     else t.size = size;
   }
 
@@ -281,8 +282,8 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
       if (t.mirror || !t.attached || !shown(t) || !t.el.offsetWidth) continue;
       const d = t.fit.proposeDimensions();
       const want = d && `${d.cols}x${d.rows}`;
-      if (want && want !== `${t.term.cols}x${t.term.rows}`) note('heal', id, `${t.term.cols}x${t.term.rows} → ${want}`), fit(id, true);
-      else if (t.size && t.remote && t.size !== t.remote) note('heal', id, `session ${t.remote} → ${t.size}`), (t.remote = null), fit(id, true);
+      if (want && want !== `${t.term.cols}x${t.term.rows}`) note('heal', id, `${t.term.cols}x${t.term.rows} → ${want}`), fit(id, true, 'check: terminal');
+      else if (t.size && t.remote && t.size !== t.remote) note('heal', id, `session ${t.remote} → ${t.size}`), (t.remote = null), fit(id, true, 'check: session');
     }
     send({ op: 'list' });
   }, 3000);
@@ -295,7 +296,7 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
     if (t.mirror || !t.attached || t.size === t.remote || !t.size) return;
     const [cols, rows] = t.size.split('x').map(Number);
     t.remote = t.size;
-    send({ op: 'resize', id, cols, rows });
+    send({ op: 'resize', id, cols, rows, why: 'typing', panel: `${t.el.offsetWidth}x${t.el.offsetHeight}` });
   }
 
   return {
@@ -310,7 +311,7 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
       requestAnimationFrame(() => {
         // not attached yet (its history on the way): the panel's width already, not xterm's 80
         if (!t.attached && !t.mirror && t.el.offsetWidth) t.fit.fit();
-        fit(id);
+        fit(id, false, 'shown');
         t.term.refresh(0, t.term.rows - 1);
         if (focus) t.term.focus();
       });
@@ -374,7 +375,7 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
       }
     },
     refit() {
-      for (const id of open.keys()) fit(id, true);
+      for (const id of open.keys()) fit(id, true, 'page layout');
     },
     /** This browser's terminal font changed (--term-font-size / -weight): the terminals take it. */
     refont() {
@@ -383,7 +384,7 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
         t.term.options.fontWeight = o.fontWeight;
         t.term.options.fontWeightBold = o.fontWeightBold;
         if (!t.mirror) t.term.options.fontSize = o.fontSize;
-        fit(id, true);
+        fit(id, true, 'font');
       }
     },
     /** The theme changed: the terminals take its colours (--term-*). */

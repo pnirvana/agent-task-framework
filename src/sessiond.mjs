@@ -16,6 +16,7 @@
 //   {op:'attach', id} -> replay {id, data, cols, rows, exited, code}, then out events
 //   {op:'detach', id} {op:'input', id, data} {op:'resize', id, cols, rows}: the size of the
 //   client that typed last (others watching keep their wish until they type)
+//   {op:'resizes', id} -> ok {list}: its last resizes, who asked and why
 //   {op:'kill', id}    hang up (the session stays listed, exited)
 //   {op:'remove', id}  hang up and forget it
 //   {op:'shutdown'}    hang up every session and exit
@@ -205,9 +206,15 @@ function handle(c, req) {
       (need().wants ??= new Map()).set(c, w);
       // the viewer you last typed in decides the size; others watching (a terminal attached
       // somewhere, another page) keep their wish until you type there
-      if (!s.driver || s.driver === c || !s.clients.has(s.driver)) sized(s, c, ...w);
+      const applied = !s.driver || s.driver === c || !s.clients.has(s.driver);
+      if (applied) sized(s, c, ...w);
+      // who resized it and why, the last 20 (atf-sessions sizes)
+      (s.resizes ??= []).push({ at: Date.now(), cols: w[0], rows: w[1], from: String(req.from || 'unknown').slice(0, 80), why: req.why ? String(req.why).slice(0, 40) : null, panel: req.panel ? String(req.panel).slice(0, 20) : null, applied });
+      if (s.resizes.length > 20) s.resizes.shift();
       return ok();
     }
+    case 'resizes':
+      return ok({ list: need().resizes || [] });
     case 'kill':
       hangup(need());
       return ok();

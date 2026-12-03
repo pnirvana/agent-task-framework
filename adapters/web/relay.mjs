@@ -42,6 +42,7 @@ export function relay(ws, daemonSocket, herdrSocket = null) {
     }
     if (!WS_OPS.has(m.op)) return ws.send(JSON.stringify({ ev: 'error', rid: m.rid, message: `not allowed from the browser: ${m.op}` }));
     if (typeof m.id === 'string' && m.id.startsWith('herdr:')) return herdrOp(m);
+    if (m.op === 'resize') m.from = 'browser'; // who resized a session (atf-sessions sizes)
     d.send(m);
   };
   ws.onclose = () => {
