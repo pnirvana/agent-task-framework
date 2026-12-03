@@ -15,6 +15,7 @@ import { initPages, renderTab, compose, STATUS_ICON, runGlyph, runClass } from '
 import { initSettings, settingsPage, SCOPE_TABS } from './settings.js';
 import { initNewPlan, newPlanPage } from './newplan.js';
 import { createWorkspaces } from './workspaces.js';
+import { setVi } from './vi.js';
 import { renderMarkdown, codeBlock, langOf, diffBlock } from './viewer.js';
 
 // ---------------------------------------------------------------- what the board says
@@ -1918,7 +1919,7 @@ function palette(start = '') {
   };
   let sel = 0;
   let shown = [];
-  const input = h('input', { spellcheck: 'false', value: start });
+  const input = h('input', { spellcheck: 'false', value: start, 'data-vi': 'off' }); // esc closes at once
   const tabs = h('div', { class: 'modes', role: 'tablist' });
   const list = h('div', { class: 'list' });
   const scope = h('div', { class: 'scope' });
@@ -2192,6 +2193,7 @@ function help() {
   );
   d.showModal();
 }
+setVi(document.body.dataset.vi === 'on');
 $('#help-open').onclick = help;
 $('#settings-open').onclick = () => openSettings();
 $('#newplan-open').onclick = () => openNewPlan();

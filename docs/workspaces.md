@@ -138,6 +138,8 @@ if (!document.getElementById('ws-mine-css'))
 | `atf.settings(root?)` | its own settings' values (a promise); with a project's `root`, that project's for `scope: "project"` ones. Secrets only as `true` / `false` (set or not) |
 | `atf.on('settings', fn)` | `fn()` when one of its settings was changed in the settings dialog |
 
+vi keys: with `[web] vi_mode` on, your textareas and text inputs get vi keys too (esc → normal mode; there ⏎ sends as ⌘/ctrl+⏎ in a textarea, ⏎ in an input). A field where that does not fit (a filter that esc closes) opts out with `data-vi="off"`.
+
 ### Acting
 
 | Call | Does |

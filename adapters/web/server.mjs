@@ -1164,18 +1164,21 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     }
     // a workspace's files: /ws/<name>/<file>, from its own folder only
     let file = path.join(PUBLIC, rel);
+    // the board's text field, for vi keys in the page (vi.js)
+    if (rel === 'textfield.mjs') file = path.join(HERE, '..', 'herdr', 'lib', 'textfield.mjs');
     const wsm = /^ws\/([a-z0-9-]+)\/(.+)$/.exec(rel);
     if (wsm) {
       const dir = workspaces().dirs.get(wsm[1]);
       file = dir ? path.join(dir, wsm[2]) : '';
       if (!dir || !file.startsWith(dir + path.sep) || !TYPES[path.extname(file)]) return res.writeHead(404).end();
-    } else if (!file.startsWith(PUBLIC + path.sep)) return res.writeHead(404).end();
+    } else if (rel !== 'textfield.mjs' && !file.startsWith(PUBLIC + path.sep)) return res.writeHead(404).end();
     fs.readFile(file, (err, data) => {
       if (err) return res.writeHead(404).end();
       // the page: with your default theme (a browser's own choice still wins: theme-boot.js)
       if (rel === 'index.html') {
         const t = pageTheme();
         data = data.toString().replace('href="themes/macchiato.css" id="theme"', `href="themes/${t}.css" id="theme" data-default="${t}"`);
+        if (readScope('user').data?.web?.vi_mode === true) data = data.replace('<body>', '<body data-vi="on">');
       }
       res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
       res.end(data);

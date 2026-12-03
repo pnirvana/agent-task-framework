@@ -7,6 +7,7 @@
 // form while the cockpit refreshes; it is drawn anew when it loads or a change is saved.
 import { h, api, q, toast } from './util.js';
 import { folderPicker } from './folders.js';
+import { setVi } from './vi.js';
 
 let ctx = null; // {projects(), themes, applyTheme(id), look(), setLook(look), openScope(), refresh(view), resetLayout()}
 export const initSettings = (c) => (ctx = c);
@@ -193,6 +194,7 @@ async function edit(v, p, value) {
       for (const el of rt.page?.querySelectorAll('.src[data-after]') ?? []) (el.textContent = el.dataset.after), (el.className = `src ${srcClass(el.dataset.after)}`), el.removeAttribute('data-after');
     }, 1600);
     if (v.scope === 'user' && k === 'web.theme') ctx.applyTheme(value || 'macchiato');
+    if (v.scope === 'user' && k === 'web.vi_mode') setVi(value === true);
     if (v.scope === 'user' && k === 'web.workspaces_off') ctx.workspacesChanged?.();
     if (p[0] === 'web' && p[1] === 'workspaces' && p.length === 4) ctx.workspaceSettingsChanged?.(p[2]);
   } catch (e) {

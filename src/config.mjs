@@ -38,6 +38,7 @@ export const USER_TEMPLATE = `# ATF: your own settings (atf config shows the fil
 # theme = "macchiato"   # the cockpit's default (a browser can pick its own): macchiato, mocha,
 #                       # frappe, latte, intellij-dark, intellij-light, darcula, intellij-classic,
 #                       # dracula, one-dark, nord, gruvbox-dark, solarized-dark, solarized-light
+# vi_mode = false       # vi keys in the page's text fields (the board's: vi_mode in herdr's)
 
 [diff]
 # The viewer for atf diff --open and the board's d / D: "git" (git diff in less),

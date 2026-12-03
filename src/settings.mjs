@@ -30,6 +30,7 @@ export const SCOPES = {
 export const SETTINGS = [
   // ---- yours
   { scope: 'user', group: 'The web UI', path: ['web', 'theme'], type: 'choice', choices: 'themes', default: 'macchiato', label: 'Theme', help: 'The cockpit’s colours, in every browser. Applies at once.' },
+  { scope: 'user', group: 'The web UI', path: ['web', 'vi_mode'], type: 'bool', default: false, label: 'vi keys', help: 'vi keys in the page’s text fields (esc → normal mode; there ⏎ sends, esc cancels). Applies at once. The board’s own: herdr’s vi keys.' },
   { scope: 'user', group: 'The web UI', path: ['web', 'places'], type: 'places', default: null, label: 'Places for new plans', help: 'Shortcuts on the “New plan” page: a new plan gets a folder of its own in one of these (any other folder can be picked too). atf-web’s only.' },
   { scope: 'user', group: 'Workspaces', path: ['web', 'workspaces_off'], type: 'workspaces', default: [], label: 'Workspaces', help: 'The workspaces atf-web found (built in, and yours in ~/.config/atf/workspaces): switched off, a workspace is not loaded (its tab, keys, search and server routes go). The cockpit is always on. How to write one: docs/workspaces.md.' },
   { scope: 'user', group: 'Changes', path: ['diff', 'tool'], type: 'text', suggest: ['git', 'diffview', 'difftool'], default: 'git', label: 'Diff viewer', help: 'For atf diff --open and the board’s d / D: git (in less), diffview (Neovim), difftool, or a command with {repo} {base} {target} {range} {files}.' },
