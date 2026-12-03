@@ -8,7 +8,7 @@
 // Data: /api/overview (projects, open plans with their state, what needs you, live
 // glances, health, agents), loaded again when /api/stream says something changed. Writes:
 // /api/action as the human, /api/coordinator.
-import { $, h, ago, first, store, toast, api, q, menu, closeMenu } from './util.js';
+import { $, h, ago, first, store, toast, api, q, menu, closeMenu, pressing, afterPress } from './util.js';
 import { createTerms } from './terms.js';
 import { createDrawer } from './drawer.js';
 import { initPages, renderTab, compose, STATUS_ICON, runGlyph, runClass } from './pages.js';
@@ -54,6 +54,8 @@ const S = {
   compose: null, // the inline composer in Needs you: {nkey, action, p, task, label, button, optional}
   drafts: new Map(),
   busy: false,
+  pending: new Map(), // an item's action on its way: nkey -> the button's label (its buttons wait)
+  told: new Map(), // orphans the coordinator was told about: nkey -> when (once is enough)
 };
 /**
  * Focus: one plan only (its id in the URL, ?focus=<plan>: a browser tab per plan). Needs you,
@@ -959,6 +961,7 @@ function toggleTerminals(show = document.body.classList.contains('terms-hidden')
 // ---------------------------------------------------------------- the panels
 function render() {
   if (!S.ov) return;
+  if (pressing()) return void afterPress(render); // not under a click (util.js)
   renderNeeds();
   renderPlans();
   renderFlight();
@@ -1093,21 +1096,29 @@ function inline(it, p, action, label, button, optional = false) {
   };
 }
 function actionsOfNeed(it, p, { inDetails = false } = {}) {
-  const b = (label, run, primary = false) => h('button', { class: `${inDetails ? 'btn' : ''}${primary ? (inDetails ? ' primary' : 'primary') : ''}`, onclick: (e) => (e.stopPropagation(), run()) }, label === 'Open' && inDetails ? (it.task ? 'The task' : 'The plan') : label === 'Open the plan' && inDetails ? 'The plan' : label);
+  // while one of its actions is on its way: its buttons wait, the pressed one says so
+  const wait = S.pending.get(it.nkey);
+  const b = (label, run, primary = false) =>
+    h(
+      'button',
+      { class: `${inDetails ? 'btn' : ''}${primary ? (inDetails ? ' primary' : 'primary') : ''}${wait === label ? ' working' : ''}`, disabled: wait ? true : null, onclick: (e) => (e.stopPropagation(), run()) },
+      wait === label ? `${label}…` : label === 'Open' && inDetails ? (it.task ? 'The task' : 'The plan') : label === 'Open the plan' && inDetails ? 'The plan' : label,
+    );
+  const once = (label, fn) => () => pendingRun(it, label, fn);
   const open = inDetails ? () => (it.task ? openTask(p, it.task) : openPlan(p)) : () => openItem(it, p);
   switch (it.kind) {
     case 'your-review':
-      return [b('Approve', () => act('approve', p, it.task).then((ok) => ok && settled(it)), true), b('Request changes', inline(it, p, 'changes', `What should change in ${it.task}?`, 'Send change request')), b('Open', open)];
+      return [b('Approve', once('Approve', () => act('approve', p, it.task).then((ok) => ok && settled(it))), true), b('Request changes', inline(it, p, 'changes', `What should change in ${it.task}?`, 'Send change request')), b('Open', open)];
     case 'your-task':
       return [b('Done', inline(it, p, 'finish', `${it.task} done: anything to say? (optional)`, 'Mark done', true), true), b('Open', open)];
     case 'question':
       return [b('Answer', inline(it, p, 'note', `Your answer on ${it.task}`, 'Send answer'), true), b('Open', open)];
     case 'plan-reply':
-      return [b('Seen', () => act('plan-seen', p).then((ok) => ok && settled(it)), true), b('Reply', inline(it, p, 'plan-note', 'Your message, for the coordinator', 'Send')), b('Open the plan', open)];
+      return [b('Seen', once('Seen', () => act('plan-seen', p).then((ok) => ok && settled(it))), true), b('Reply', inline(it, p, 'plan-note', 'Your message, for the coordinator', 'Send')), b('Open the plan', open)];
     case 'plan-question':
       return [b('Answer', inline(it, p, 'plan-note', 'Your answer, for the coordinator', 'Send answer'), true), b('Open the plan', open)];
     case 'no-coordinator':
-      return [b('Start coordinator', () => coordinator(p, false).then((ok) => ok && settled(it)), true)];
+      return [b('Start coordinator', once('Start coordinator', () => coordinator(p, false).then((ok) => ok && settled(it))), true)];
     case 'coordinator':
     case 'prompt':
       return [b('Terminal', () => showTerminal(it.pane, true), true), ...(it.task ? [b('Open', () => openTask(p, it.task))] : [])];
@@ -1120,7 +1131,9 @@ function actionsOfNeed(it, p, { inDetails = false } = {}) {
       return [...(a ? [b('Terminal', () => showTerminal(a.handle, true), true)] : []), b('Live', () => openLive(p, it.task)), b('Open', open)];
     }
     case 'orphan':
-      return [b('Tell the coordinator', () => act('note', p, it.task, `No agent is running ${it.task} any more (${it.actor}'s session is gone): restart or reassign it.`).then((ok) => ok && settled(it)), true), b('Open', open)];
+      // a note does not end the item (the coordinator does): once told, it says so
+      if (S.told.has(it.nkey)) return [h('span', { class: 'told', title: 'the coordinator has the note; the item goes once it restarts or reassigns the task' }, `✓ told the coordinator ${ago(S.told.get(it.nkey))} ago`), b('Open', open)];
+      return [b('Tell the coordinator', once('Tell the coordinator', () => act('note', p, it.task, `No agent is running ${it.task} any more (${it.actor}'s session is gone): restart or reassign it.`).then((ok) => ok && (S.told.set(it.nkey, new Date().toISOString()), settled(it)))), true), b('Open', open)];
     case 'stale': {
       const a = agentOf(p, it.actor);
       return [...(a ? [b('Terminal', () => showTerminal(a.handle, true), true)] : []), b('Open', open)];
@@ -1225,6 +1238,19 @@ function needItem(it, p) {
   );
 }
 /** An item answered or acted on: its details (if shown) close; the list shows what is left. */
+/** Run an item's action once: a second press (or the other buttons) waits until it is done. */
+async function pendingRun(it, label, fn) {
+  if (S.pending.has(it.nkey)) return;
+  const redraw = () => (renderNeeds(), renderTodos?.(), drawer.refresh((v) => v.kind === 'need'), peek.refresh((v) => v.kind === 'need'));
+  S.pending.set(it.nkey, label);
+  redraw();
+  try {
+    return await fn();
+  } finally {
+    S.pending.delete(it.nkey);
+    redraw();
+  }
+}
 function settled(it) {
   if (drawer.shows(`need#${it.nkey}`)) drawer.close();
 }
@@ -1235,8 +1261,10 @@ function composerFor(it, c) {
     document.activeElement?.blur?.();
     const text = S.drafts.get(it.nkey) ?? '';
     if (!c.optional && !text.trim()) return toast('nothing to send', true);
-    act(c.action, c.p, c.task, text).then((ok) => ok && (S.drafts.delete(it.nkey), S.compose?.nkey === it.nkey && close(), settled(it)));
+    if (S.pending.has(it.nkey)) return;
+    pendingRun(it, c.button, () => act(c.action, c.p, c.task, text).then((ok) => ok && (S.drafts.delete(it.nkey), S.compose?.nkey === it.nkey && close(), settled(it))));
   };
+  const wait = S.pending.get(it.nkey);
   const ta = h('textarea', {
     'data-k': it.nkey,
     placeholder: c.label,
@@ -1247,7 +1275,7 @@ function composerFor(it, c) {
     },
   });
   ta.value = S.drafts.get(it.nkey) ?? '';
-  return h('div', { class: 'icompose' }, ta, h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: send }, c.button), h('button', { class: 'btn', onclick: close }, 'Cancel'), h('span', { class: 'hint' }, '⌘/ctrl+⏎ sends · esc cancels')));
+  return h('div', { class: 'icompose' }, ta, h('div', { class: 'row' }, h('button', { class: `btn primary${wait ? ' working' : ''}`, disabled: wait ? true : null, onclick: send }, wait ? `${c.button}…` : c.button), h('button', { class: 'btn', disabled: wait ? true : null, onclick: close }, 'Cancel'), h('span', { class: 'hint' }, '⌘/ctrl+⏎ sends · esc cancels')));
 }
 /**
  * What needs the human beyond the plan's attention: tasks in progress that no agent runs
@@ -2302,7 +2330,7 @@ initPages({
   showTerminal: (handle, focus) => showTerminal(handle, focus),
   placeTerminal: () => {},
 });
-setInterval(() => S.ov && (renderNeeds(), renderFlight()), 15_000); // relative times
+setInterval(() => S.ov && !pressing() && (renderNeeds(), renderFlight()), 15_000); // relative times
 // xterm measures the cell size when a terminal opens: load the font first
 Promise.all([document.fonts.load("13px 'JetBrains Mono'"), document.fonts.load("bold 13px 'JetBrains Mono'")])
   .catch(() => {})

@@ -729,3 +729,8 @@ select option, select optgroup { background: var(--mantle); color: var(--fg); }
 .selcheck .hit { color: var(--crust); background: var(--accent); }
 .settings ol.steps { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
 .settings ol.steps code { display: block; margin-top: 4px; font-size: 11.5px; white-space: pre-wrap; word-break: break-all; background: var(--base); border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; }
+
+/* an action on its way: the pressed button pulses, its item's other buttons wait */
+button.working { animation: pulse 1s ease-in-out infinite; cursor: progress; }
+button[disabled]:not(.working) { opacity: .45; cursor: default; }
+.told { font-size: 11px; color: var(--ok, var(--green)); margin-right: 6px; align-self: center; }

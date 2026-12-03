@@ -65,7 +65,23 @@ export function renderTab(t, el) {
 
 // ---------------------------------------------------------------- shared pieces
 const sec = (title, ...kids) => h('section', { class: 'sec' }, h('h3', {}, title), ...kids);
-const btn = (a) => h('button', { class: `btn${a.primary ? ' primary' : ''}${a.danger ? ' danger' : ''}`, title: a.tip ?? '', onclick: a.run }, a.label, a.key ? h('kbd', {}, a.key) : '');
+// an action that takes a while (it returns a promise): the button waits, a second press does nothing
+const btn = (a) =>
+  h(
+    'button',
+    {
+      class: `btn${a.primary ? ' primary' : ''}${a.danger ? ' danger' : ''}`,
+      title: a.tip ?? '',
+      onclick: (e) => {
+        const el = e.currentTarget;
+        if (el.disabled) return;
+        const r = a.run(e);
+        if (r?.then) (el.disabled = true), el.classList.add('working'), r.finally(() => ((el.disabled = false), el.classList.remove('working')));
+      },
+    },
+    a.label,
+    a.key ? h('kbd', {}, a.key) : '',
+  );
 const notes = (list, max = 12) =>
   [...list]
     .reverse()
@@ -81,7 +97,10 @@ function composer(t) {
     document.activeElement?.blur?.(); // the field let go: the panel redraws (it waits while you type)
     const text = t.rt.draft ?? '';
     if (!optional && !text.trim()) return toast('nothing to send', true);
-    ctx.act(c.action, c.p, c.task, text, c.status).then((ok) => ok && ((t.rt.compose = null), (t.rt.draft = ''), ctx.refreshTab(t)));
+    if (c.sending) return; // once: a second press waits for the first
+    c.sending = true;
+    ctx.refreshTab(t);
+    ctx.act(c.action, c.p, c.task, text, c.status).then((ok) => ((c.sending = false), ok && ((t.rt.compose = null), (t.rt.draft = '')), ctx.refreshTab(t)));
   };
   const ta = h('textarea', {
     placeholder: c.placeholder ?? '',
@@ -98,7 +117,7 @@ function composer(t) {
     { class: 'composer' },
     h('label', {}, c.label),
     ta,
-    h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: send }, c.button ?? 'Send'), h('button', { class: 'btn', onclick: () => ((t.rt.compose = null), ctx.refreshTab(t)) }, 'Cancel'), h('span', { class: 'hint' }, '⌘/ctrl+⏎ sends · esc cancels')),
+    h('div', { class: 'row' }, h('button', { class: `btn primary${c.sending ? ' working' : ''}`, disabled: c.sending ? true : null, onclick: send }, `${c.button ?? 'Send'}${c.sending ? '…' : ''}`), h('button', { class: 'btn', disabled: c.sending ? true : null, onclick: () => ((t.rt.compose = null), ctx.refreshTab(t)) }, 'Cancel'), h('span', { class: 'hint' }, '⌘/ctrl+⏎ sends · esc cancels')),
   );
 }
 export function compose(t, action, p, task, label, extra = {}) {

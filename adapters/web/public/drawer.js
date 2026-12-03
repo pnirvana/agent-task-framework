@@ -2,7 +2,7 @@
 // that slides in over In flight, with the cockpit staying where it is. One at a time; what
 // you open from it goes on top, ‹ (or the browser's back) returns, esc closes. Its views
 // keep their state (a draft being written) while you go back and forth.
-import { h, store } from './util.js';
+import { h, store, pressing, afterPress } from './util.js';
 
 /**
  * `host`: the drawer element. `render(view, el)` draws a view into `el`; `head(view)` ->
@@ -123,6 +123,7 @@ export function createDrawer({ host, render, head, onChange = () => {}, storeKey
    */
   let pending = false;
   const busy = () => {
+    if (pressing()) return afterPress(flush), true; // not under a click (util.js)
     const a = document.activeElement;
     if (a && host.contains(a) && (/^(TEXTAREA|INPUT|SELECT)$/.test(a.tagName) || a.isContentEditable)) return true;
     const s = getSelection();

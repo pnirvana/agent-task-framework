@@ -73,3 +73,23 @@ export function menu(e, items) {
 }
 const onAway = (e) => (e.target.closest('.menu') ? addEventListener('pointerdown', onAway, { once: true }) : closeMenu());
 export const closeMenu = () => document.querySelectorAll('.menu').forEach((m) => m.remove());
+
+// A click is a press and a release on the same element: a redraw in between (the data
+// changed) replaces the button under the pointer and the click is lost. While a mouse
+// button is held, redraws wait (pressing()); afterPress(fn) runs once it is released,
+// after the click.
+let held = false;
+const after = new Set();
+addEventListener('pointerdown', (e) => e.button === 0 && (held = true), true);
+const release = () => {
+  if (!held) return;
+  held = false;
+  setTimeout(() => {
+    for (const f of [...after]) after.delete(f), f();
+  }, 0);
+};
+addEventListener('pointerup', release, true);
+addEventListener('pointercancel', release, true);
+addEventListener('blur', release);
+export const pressing = () => held;
+export const afterPress = (fn) => after.add(fn);
