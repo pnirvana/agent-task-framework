@@ -300,7 +300,9 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
     t.cause = null;
     const size = `${t.term.cols}x${t.term.rows}`;
     if (t.term.cols >= (t.widest ?? 0)) (t.widest = t.term.cols), (t.good = layoutOf(t));
-    if ((force || size !== t.size) && size !== t.remote) (t.size = t.remote = size), send({ op: 'resize', id, cols: t.term.cols, rows: t.term.rows });
+    // only the window in use sets the session's size: another page showing it (a tab, a window
+    // in the background, a browser elsewhere) would else resize it to its own, in turns
+    if ((force || size !== t.size) && size !== t.remote && document.hasFocus()) (t.size = t.remote = size), send({ op: 'resize', id, cols: t.term.cols, rows: t.term.rows });
     else t.size = size;
   }
   // ---- why a terminal got narrower: said on the terminal itself for a while (a hiccup at
@@ -333,7 +335,11 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
     if (now.cell > g.cell + 0.01) return `the characters measured wider ${g.cell.toFixed(2)} → ${now.cell.toFixed(2)} px`;
     return null;
   }
-    let winAt = 0; // when the window's size last changed
+    // back in this window: the terminals shown take its size again
+  addEventListener('focus', () => {
+    for (const [id, t] of open) if (shown(t) && !t.mirror) claim(id, t);
+  });
+  let winAt = 0; // when the window's size last changed
   addEventListener('resize', () => (winAt = Date.now()));
   function narrowed(id, t, from, to) {
     const why = t.cause || narrowedBy(t) || 'not a layout change, a history re-load or wider characters';
@@ -361,7 +367,7 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
       const d = t.fit.proposeDimensions();
       const want = d && `${d.cols}x${d.rows}`;
       if (want && want !== `${t.term.cols}x${t.term.rows}`) note('heal', id, `${t.term.cols}x${t.term.rows} → ${want}`), fit(id, true);
-      else if (t.size && t.remote && t.size !== t.remote) note('heal', id, `session ${t.remote} → ${t.size}`), (t.remote = null), fit(id, true);
+      else if (t.size && t.remote && t.size !== t.remote && document.hasFocus()) note('heal', id, `session ${t.remote} → ${t.size}`), (t.remote = null), fit(id, true);
     }
     send({ op: 'list' });
   }, 3000);
