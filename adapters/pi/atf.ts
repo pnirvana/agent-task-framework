@@ -51,7 +51,7 @@ function firstSentence(s: string | null | undefined, max = 110): string {
 	return one.length > max ? one.slice(0, max - 1) + "…" : one;
 }
 
-const KIND_LABEL: Record<string, string> = { question: "question", "your-review": "review", review: "review", "plan-question": "question", finished: "finished", failed: "failed" };
+const KIND_LABEL: Record<string, string> = { question: "question", "your-review": "review", review: "review", "plan-question": "question", "plan-reply": "answered", finished: "finished", failed: "failed" };
 
 export default function (pi: any) {
 	// loaded twice (installed package and -e)? one instance is enough. Released on

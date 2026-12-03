@@ -23,7 +23,7 @@ export function saveCoordinatorHarness(root, planId, { kind, model, thinking }, 
   });
 }
 
-export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'finish', 'close-plan', 'reopen-plan'];
+export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'plan-seen', 'finish', 'close-plan', 'reopen-plan'];
 
 /**
  * Do `action` on plan `planId` as the human. Returns {ok, message} (message: what to tell
@@ -32,6 +32,7 @@ export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'finish', 'cl
  *   changes    {task, message}   a change request on a task, for the coordinator
  *   note       {task, message}   an answer (a question) or a message on a task, for the coordinator
  *   plan-note  {message}         on the plan (answers the plan's questions), for the coordinator
+ *   plan-seen  {}                the coordinator's reply is read: off "needs you" (wakes nobody)
  *   finish     {task, message?}  a task of the human's own: done (what waited on it can start)
  *   close-plan {message?, status?}  completed (default), failed or cancelled
  *   reopen-plan {message?}       a closed plan (completed, failed, cancelled): active again
@@ -71,6 +72,9 @@ export function humanAction(root, planId, action, opts = {}, actor = humanActor(
     case 'plan-note':
       if (!text) return { ok: false, message: 'nothing to send' };
       return write([{ type: 'plan.note', data: { message: text, kind: 'info' } }], `sent to the coordinator of "${st.title}"`);
+    case 'plan-seen':
+      if (!st.reply) return { ok: true, message: 'nothing to dismiss' };
+      return write([{ type: 'plan.note', data: { message: 'seen', kind: 'seen' } }], 'reply marked as seen');
     case 'finish': {
       const t = needTask();
       if (TERMINAL.has(t.status)) return { ok: false, message: `${t.id} is already ${t.status}` };

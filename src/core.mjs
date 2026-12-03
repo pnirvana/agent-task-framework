@@ -22,7 +22,7 @@ export const PLAN_STATUSES = ['active', 'paused', 'completed', 'failed', 'cancel
 export const TASK_STATUSES = ['todo', 'in_progress', 'blocked', 'review', 'done', 'failed', 'cancelled'];
 export const TERMINAL = new Set(['done', 'failed', 'cancelled']);
 export const STEP_STATUSES = ['todo', 'in_progress', 'done', 'skipped'];
-export const NOTE_KINDS = ['info', 'question', 'decision', 'warning', 'checkpoint', 'feedback'];
+export const NOTE_KINDS = ['info', 'question', 'decision', 'warning', 'checkpoint', 'feedback', 'reply', 'seen'];
 export const RESUME_POLICIES = ['auto', 'resume', 'fresh'];
 export const ARTIFACT_KINDS = ['file', 'commit', 'branch', 'pr', 'url', 'other', 'log', 'maven', 'tests', 'pipeline'];
 
@@ -397,8 +397,13 @@ export function derive(plan) {
   }
   // plan level: open questions for the human, and the human's input for the coordinator
   const planCoordLast = Math.max(0, ...plan.notes.filter((n) => n.actor === plan.coordinator).map((n) => n.seq));
-  plan.human_input = plan.notes.filter((n) => n.actor === HUMAN && n.seq > planCoordLast && n.kind !== 'checkpoint');
-  plan.questions = plan.notes.filter((n, i) => n.kind === 'question' && n.for === 'human' && !plan.notes.slice(i + 1).some(byHuman));
+  plan.human_input = plan.notes.filter((n) => n.actor === HUMAN && n.seq > planCoordLast && n.kind !== 'checkpoint' && n.kind !== 'seen');
+  // 'seen': the human dismissed the coordinator's reply; it answers nothing and wakes nobody
+  const answers = (n) => byHuman(n) && n.kind !== 'seen';
+  plan.questions = plan.notes.filter((n, i) => n.kind === 'question' && n.for === 'human' && !plan.notes.slice(i + 1).some(answers));
+  // the coordinator's latest reply to the human (an answer, a result), until they say anything or dismiss it
+  const lastReply = plan.notes.findLastIndex((n) => n.kind === 'reply');
+  plan.reply = lastReply >= 0 && !plan.notes.slice(lastReply + 1).some(byHuman) ? plan.notes[lastReply] : null;
   plan.counts = counts;
   plan.total = plan.order.length;
   plan.progress = leaves ? doneLeaves / leaves : 0;
@@ -495,6 +500,7 @@ export function driverInbox(plan) {
     else if (t.status === 'failed') items.push({ kind: 'failed', for: 'coordinator', task: id, ts: since(t, 'failed'), actor: t.owner, message: t.last_message });
   }
   for (const q of plan.questions ?? []) items.push({ kind: 'plan-question', for: 'human', task: null, ts: q.ts, actor: q.actor, message: q.message });
+  if (plan.reply) items.push({ kind: 'plan-reply', for: 'human', task: null, ts: plan.reply.ts, actor: plan.reply.actor, message: plan.reply.message });
   const leaves = plan.order.filter((id) => !plan.tasks[id].children.length);
   if (plan.status === 'active' && leaves.length && leaves.every((id) => TERMINAL.has(plan.tasks[id].status)) && !plan.order.some((id) => plan.tasks[id].status === 'review'))
     items.push({ kind: 'finished', for: 'human', task: null, ts: plan.updated_at, actor: null, message: 'all tasks finished; close the plan' });

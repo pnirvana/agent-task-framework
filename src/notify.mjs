@@ -31,6 +31,8 @@ export function describe(it) {
       return `${it.task} failed: ${firstLine(it.message)}`;
     case 'plan-question':
       return `plan question: ${firstLine(it.message)}`;
+    case 'plan-reply':
+      return `the coordinator answered: ${firstLine(it.message)}`;
     case 'finished':
       return 'all tasks finished: close the plan';
     case 'no-coordinator':

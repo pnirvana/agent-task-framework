@@ -27,6 +27,7 @@ const NEED = {
   'your-review': ['◎', 'for you to review'],
   question: ['⊘', 'a question for you'],
   'plan-question': ['?', 'a question about the plan'],
+  'plan-reply': ['↩', 'the coordinator answered you'],
   failed: ['✗', 'failed'],
   review: ['◎', 'for the coordinator to review'],
   stale: ['◌', 'its agent is idle, the task still in progress'],
@@ -1088,6 +1089,8 @@ function actionsOfNeed(it, p, { inDetails = false } = {}) {
       return [b('Done', inline(it, p, 'finish', `${it.task} done: anything to say? (optional)`, 'Mark done', true), true), b('Open', open)];
     case 'question':
       return [b('Answer', inline(it, p, 'note', `Your answer on ${it.task}`, 'Send answer'), true), b('Open', open)];
+    case 'plan-reply':
+      return [b('Seen', () => act('plan-seen', p).then((ok) => ok && settled(it)), true), b('Reply', inline(it, p, 'plan-note', 'Your message, for the coordinator', 'Send')), b('Open the plan', open)];
     case 'plan-question':
       return [b('Answer', inline(it, p, 'plan-note', 'Your answer, for the coordinator', 'Send answer'), true), b('Open the plan', open)];
     case 'no-coordinator':
@@ -1128,6 +1131,7 @@ const NEED_TITLE = {
   'your-review': 'For you to review',
   question: 'A question for you',
   'plan-question': 'A question about the plan',
+  'plan-reply': 'The coordinator answered',
   failed: 'Failed',
   review: 'For the coordinator to review',
   stale: 'Its agent is idle',
@@ -1182,7 +1186,7 @@ function needPage(v, el) {
       if (waiting.length) out.push(sec('Waiting on it', h('div', { class: 'rows' }, waiting.map((x) => h('div', { class: 'r click', onclick: () => openTask(p, x) }, h('span', { class: 'mono' }, x), h('span', { class: 'm' }, p.st.tasks[x].title), h('span', { class: 'dim' }, p.st.tasks[x].owner ?? ''))))));
     }
   }
-  if (it.kind === 'no-coordinator' || it.kind === 'finished' || it.kind === 'plan-question') {
+  if (it.kind === 'no-coordinator' || it.kind === 'finished' || it.kind === 'plan-question' || it.kind === 'plan-reply') {
     const leaves = p.st.order.filter((x) => !p.st.tasks[x].children.length);
     const fin = leaves.filter((x) => ['done', 'cancelled'].includes(p.st.tasks[x].status)).length;
     out.push(sec('The plan', h('p', {}, `${fin} of ${leaves.length} tasks done`), p.st.checkpoint?.message ? h('pre', {}, p.st.checkpoint.message) : '', h('p', {}, h('a', { onclick: () => openPlan(p) }, 'the plan’s overview'))));
@@ -1190,7 +1194,7 @@ function needPage(v, el) {
   el.replaceChildren(h('div', { class: 'page' }, out));
 }
 function needItem(it, p) {
-  const msg = ['your-review', 'question', 'failed', 'review', 'plan-question', 'stale', 'orphan', 'approval'].includes(it.kind) ? it.message : it.kind === 'your-task' && it.waiting?.length ? `${it.waiting.join(', ')} wait${it.waiting.length === 1 ? 's' : ''} on it` : '';
+  const msg = ['your-review', 'question', 'failed', 'review', 'plan-question', 'plan-reply', 'stale', 'orphan', 'approval'].includes(it.kind) ? it.message : it.kind === 'your-task' && it.waiting?.length ? `${it.waiting.join(', ')} wait${it.waiting.length === 1 ? 's' : ''} on it` : '';
   const target = it.kind === 'coordinator' || it.kind === 'prompt' ? null : `need#${it.nkey}`;
   const c = S.compose?.nkey === it.nkey && !drawer.shows(`need#${it.nkey}`) ? S.compose : null;
   return h(

@@ -21,7 +21,7 @@ const LOG = process.env.ATF_COPILOT_LOG; // debugging: a file to log what the ex
 const log = (...a) => LOG && fs.appendFileSync(LOG, `${new Date().toISOString()} ${a.join(' ')}\n`);
 
 // as in adapters/pi/atf.ts
-const KIND_LABEL = { question: 'question', 'your-review': 'review', review: 'review', 'plan-question': 'question', finished: 'finished', failed: 'failed' };
+const KIND_LABEL = { question: 'question', 'your-review': 'review', review: 'review', 'plan-question': 'question', 'plan-reply': 'answered', finished: 'finished', failed: 'failed' };
 /** The first sentence of an agent's message (they are asked to lead with one). */
 const firstSentence = (s, max = 110) => {
   const flat = String(s ?? '').replace(/\s+/g, ' ').trim();

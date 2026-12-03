@@ -1423,6 +1423,35 @@ test('v2: plan questions, checkpoint, documents and the coordinator session', ()
   assert.deepEqual(t.human_input.map((n) => n.message), ['change request: also PATCH']);
 });
 
+test('plan reply: the coordinator\'s answer is under "needs you" until read; wait reminds it', async () => {
+  const { dir, run, runFail } = sandbox();
+  const human = { ATF_ACTOR: 'human' };
+  runFail(['plan', 'reply', 'x'], { ATF_ACTOR: 'w', ATF_ROLE: 'subagent' });
+  runFail(['wait', '--timeout', '600']); // set the cursor
+  run(['plan', 'note', 'is the export nightly?'], human);
+  let r = run(['wait', '--timeout', '600']);
+  assert.match(r.reminder, /plan reply/, 'the human spoke, no answer yet');
+  run(['plan', 'reply', 'first']);
+  run(['plan', 'reply', 'Yes: it runs at 02:00']);
+  assert.deepEqual(run(['inbox']).filter((i) => i.kind === 'plan-reply').map((i) => [i.message, i.for]), [['Yes: it runs at 02:00', 'human']], 'only the latest');
+  r = runFail(['wait', '--timeout', '600']);
+  assert.equal(r.reminder, undefined, 'answered');
+  // seen: off the list, wakes nobody, answers nothing
+  run(['plan', 'ask', 'Ship behind a flag?']);
+  const { humanAction } = await import('../src/actions.mjs');
+  const root = path.join(dir, '.atf');
+  const planId = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  assert.equal(humanAction(root, planId, 'plan-seen').ok, true);
+  const kinds = run(['inbox']).map((i) => i.kind);
+  assert.deepEqual(kinds, ['plan-question'], 'the reply is gone, the question stays');
+  assert.deepEqual(run(['plan', 'show']).human_input, []);
+  runFail(['wait', '--timeout', '600']);
+  // anything the human writes clears it too
+  run(['plan', 'reply', 'again']);
+  run(['plan', 'note', 'thanks'], human);
+  assert.ok(!run(['inbox']).some((i) => i.kind === 'plan-reply'));
+});
+
 test('herdr board (v2): an escalated question is for the human; the answer goes to the coordinator', () => {
   const { dir, env, run } = sandbox();
   const pay = { ATF_ACTOR: 'pay', ATF_ROLE: 'subagent' };

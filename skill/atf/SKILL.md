@@ -141,6 +141,16 @@ show it, or they ask you). Two rules make that work:
   <your instructions>"`, `atf plan note --relay "<their words>"`. Then act on it as on any
   input (step 7). Relay only what the human actually said; your own decisions are plain
   notes. Input they write elsewhere (board, editor) reaches you as `human` in `atf wait`.
+- **Every answer also goes through ATF.** The human is often not watching your chat
+  (another plan, other work): only what is under "needs you" reaches them. So whenever a
+  turn the human started (a prompt, or their input from `atf wait`) ends:
+  - **with a question for them**: ask it through ATF as well, on its task (`atf block T4
+    --for human -m "…" --recommend "…"`) or, when it belongs to no task, `atf plan ask`;
+  - **with an answer or a result** (you did what they asked, found something out,
+    decided): `atf plan reply "<the answer or result in a sentence or two>"`. It stays
+    under "needs you" until they read it or write again; a newer reply replaces it.
+  A turn you were woken for, that ends with nothing for them, adds nothing. `atf wait`
+  reminds you when the human spoke and got no answer through ATF.
 - **Your last message of a turn is for the human**, who reads your chat when they come
   by: what you decided or did (one or two lines), then what waits for them, each item
   with its task id and the question in a few words ("T5: approve the SQLite order

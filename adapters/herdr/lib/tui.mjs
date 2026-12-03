@@ -1052,6 +1052,7 @@ function runMain({ root: initialRoot, popup = false, targetPane = null, spawnCmd
     'your-review': ['◎ review', 'magenta bold'],
     question: ['⊘ question', 'red bold'],
     'plan-question': ['? plan', 'red bold'],
+    'plan-reply': ['↩ answered', 'cyan bold'],
     failed: ['✗ failed', 'red'],
     review: ['◎ review', 'magenta'],
     stale: ['◌ stalled', 'red'],
@@ -1142,7 +1143,7 @@ function runMain({ root: initialRoot, popup = false, targetPane = null, spawnCmd
       return last ? last.trim() : it.kind === 'prompt' ? 'waits at a prompt in its terminal' : 'finished its turn and waits for your input';
     }
     if (it.kind === 'finished') return it.st.status_message || 'all tasks are finished: close the plan (c)';
-    if (it.kind === 'plan-question') return it.message;
+    if (it.kind === 'plan-question' || it.kind === 'plan-reply') return it.message;
     if (it.kind === 'no-coordinator') return `nothing gets decided or started: s resumes the coordinator${it.st.session ? ' (its last session)' : ''}, S starts a fresh one`;
     if (it.kind === 'stale') return it.message;
     return t?.last_message || it.message || '';
@@ -1162,6 +1163,8 @@ function runMain({ root: initialRoot, popup = false, targetPane = null, spawnCmd
               ? 'no coordinator is running'
             : it.kind === 'plan-question'
               ? `${it.actor ?? 'the coordinator'} asks about the plan`
+              : it.kind === 'plan-reply'
+              ? `${it.actor ?? 'the coordinator'} answered you`
               : `${t.id} ${t.title}`;
     const who = it.kind === 'review' ? 'for the coordinator' : it.kind === 'your-review' || it.kind === 'your-task' || (it.kind === 'question' && it.for === HUMAN) ? 'for you' : it.actor && !['coordinator', 'prompt'].includes(it.kind) ? it.actor : '';
     return row(
@@ -1564,6 +1567,7 @@ function runMain({ root: initialRoot, popup = false, targetPane = null, spawnCmd
     } else if (r.type === 'plan' || !t) {
       if (r.kind === 'no-coordinator') k.push('s resume coordinator', 'S fresh coordinator', '⏎ open plan');
       else {
+        if (r.kind === 'plan-reply') k.push('a seen');
         k.push('⏎ open plan', r.kind === 'plan-question' ? 'r answer' : 'r note');
         if (r.st.docs?.length) k.push('o docs');
         k.push('s coordinator');
@@ -3014,6 +3018,10 @@ function runMain({ root: initialRoot, popup = false, targetPane = null, spawnCmd
     if (k === 'd' && ['overview', 'tasks', 'detail', 'plan'].includes(v)) return diffSelected();
     if (['overview', 'tasks', 'detail', 'plan'].includes(v)) {
       // acting takes effect at once; the human's words go to the coordinator (§12.5)
+      if (v !== 'plan' && k === 'a' && selectedRow()?.kind === 'plan-reply') {
+        const r = selectedRow();
+        return act(r, 'plan-seen'), draw();
+      }
       if (v !== 'plan' && k === 'a') {
         // a task of the human's own: done, with a note for the coordinator
         const r = selectedTask();

@@ -85,6 +85,9 @@ Setup / plans
   atf plan checkpoint "<where the plan stands, what you wait for, what is next>"
                                         (coordinator) handoff to the next coordinator session
   atf plan ask "<question>"             (coordinator) a question for the human about the whole plan
+  atf plan reply "<answer or result>"   (coordinator) your answer to the human, in a sentence or
+                                        two: under "needs you" until they read it (every turn
+                                        the human started that ends without a question)
   atf plan note "<text>" [--kind K] [--for human]   a plan-level note
   atf plan session <ref> [--kind K]     record the coordinator's session (launchers)
   atf whoami                            who ATF thinks you are: identity, role and why, plan
@@ -770,7 +773,7 @@ function renderBrief(b) {
     return L.join('\n');
   }
   const t = b.task;
-  const label = { question: 'question', review: 'review', 'your-review': 'review for you', failed: 'failed', 'plan-question': 'plan question', finished: 'finished', task: t.status }[b.kind] ?? b.kind;
+  const label = { question: 'question', review: 'review', 'your-review': 'review for you', failed: 'failed', 'plan-question': 'plan question', 'plan-reply': 'the coordinator answered', finished: 'finished', task: t.status }[b.kind] ?? b.kind;
   L.push(`${t.path.length ? dim(t.path.join(' › ') + ' › ') : ''}${bold(t.id)} ${bold(t.title)}  ${magenta(label)}${b.for ? dim(' for ' + b.for) : ''}`);
   if (b.question) {
     const q = b.question;
@@ -1024,19 +1027,20 @@ const commands = {
       const toReview = state.order.filter((id) => state.tasks[id].children.length && state.tasks[id].status === 'review' && before.tasks[id].status !== 'review');
       return out({ ok: true, review: toReview, ...(data.harness ? { harness: state.harness } : {}) }, `plan updated${data.harness ? ` · harness: ${harnessText(state.harness) || 'none (the launcher’s default)'}` : ''}${toReview.length ? `; in review now (their subtasks are done): ${toReview.join(', ')}` : ''}`);
     }
-    if (sub === 'note' || sub === 'ask' || sub === 'checkpoint') {
+    if (sub === 'note' || sub === 'ask' || sub === 'reply' || sub === 'checkpoint') {
       // plan-level notes: `ask` = a question for the human about the whole plan;
       // `checkpoint` = where the plan stands (the coordinator's handoff to its next session)
       const { root, planId, actor } = ctx();
+      if (sub === 'reply' && actor.role !== 'coordinator') die('atf plan reply is for the coordinator');
       const relay = sub === 'note' ? relayed(actor) : FLAGS.relay !== undefined ? die('--relay applies to plan note') : null;
       const message = pos.join(' ') || FLAGS.message || relay?.quote;
       if (!message) die(`usage: atf plan ${sub} "<text>"${sub === 'note' ? ' [--kind info|question|decision|warning|checkpoint] [--for human] [--relay "<the human\'s words>"]' : ''}`);
-      const kind = sub === 'ask' ? 'question' : sub === 'checkpoint' ? 'checkpoint' : FLAGS.kind || (relay ? 'decision' : 'info');
+      const kind = sub === 'ask' ? 'question' : sub === 'reply' ? 'reply' : sub === 'checkpoint' ? 'checkpoint' : FLAGS.kind || (relay ? 'decision' : 'info');
       if (!NOTE_KINDS.includes(kind)) die(`--kind must be one of ${NOTE_KINDS.join(', ')}`);
-      const forWho = sub === 'ask' ? 'human' : FLAGS.for;
+      const forWho = sub === 'ask' || sub === 'reply' ? 'human' : FLAGS.for;
       if (forWho && !BLOCK_FOR.includes(forWho)) die(`--for must be one of ${BLOCK_FOR.join(', ')}`);
       transact(root, planId, actor, () => [{ type: 'plan.note', data: { kind, message, ...(forWho ? { for: forWho } : {}), ...(relay ? { relayed: relay } : {}) } }]);
-      return out({ ok: true }, sub === 'ask' ? `asked the human ${dim('(shown under "needs you"; their answer wakes the coordinator)')}` : dim('ok'));
+      return out({ ok: true }, sub === 'ask' ? `asked the human ${dim('(shown under "needs you"; their answer wakes the coordinator)')}` : sub === 'reply' ? `told the human ${dim('(shown under "needs you" until they read it)')}` : dim('ok'));
     }
     if (sub === 'session') {
       // the coordinator's session, so the plan can be resumed with it (launchers record it)
@@ -1569,7 +1573,7 @@ const commands = {
         for (const it of [...driverInbox(st), ...humanTasks(st)]) if (!FLAGS.for || it.for === FLAGS.for) items.push({ project: projectName(root), root, plan: id, plan_title: st.title, title: it.task ? st.tasks[it.task].title : null, ...it });
       }
     items.sort((a, b) => (a.kind === 'your-task') - (b.kind === 'your-task') || (a.ts || '').localeCompare(b.ts || ''));
-    const color = { review: magenta, 'your-review': magenta, question: red, 'plan-question': red, failed: red, finished: green, 'your-task': cyan };
+    const color = { review: magenta, 'your-review': magenta, question: red, 'plan-question': red, 'plan-reply': cyan, failed: red, finished: green, 'your-task': cyan };
     const line = (i) => `${(color[i.kind] || String)(i.kind.padEnd(13))} ${(i.for === 'coordinator' ? dim : magenta)(('for ' + i.for).padEnd(16))} ${dim(i.project + ' / ' + i.plan_title)}  ${i.task ? bold(i.task) + ' ' + i.title : ''}${i.kind === 'your-task' ? (i.waiting.length ? dim(` — ${i.waiting.join(', ')} wait${i.waiting.length === 1 ? 's' : ''} on it`) : '') : i.message ? dim(' — ' + i.message) : ''} ${dim(ago(i.ts))}`;
     out(items, items.map(line).join('\n') || 'inbox empty');
   },
@@ -1754,6 +1758,19 @@ const commands = {
     const leaves = (st) => st.order.map((id) => st.tasks[id]).filter((t) => !t.children.length);
 
     const keyOf = (a) => `${a.task ?? 'plan'}:${a.reason}`;
+    // The human spoke to the coordinator (relayed from its chat, or written on the board) and
+    // the coordinator has not answered through ATF since: remind it, so the answer shows
+    // under "needs you" and does not wait in a chat the human may not be watching.
+    const replyReminder = (() => {
+      if (actor.role !== 'coordinator' || explicit) return null;
+      let spoke = 0, answered = 0;
+      for (const e of readEvents(root, planId)) {
+        const human = e.actor?.id === HUMAN || e.data?.relayed?.from === HUMAN;
+        if (human && ['task.note', 'plan.note', 'task.status', 'plan.status'].includes(e.type) && e.data?.kind !== 'seen') spoke = e.seq;
+        else if (e.actor?.id === actor.id && ((e.type === 'plan.note' && ['reply', 'question'].includes(e.data?.kind)) || (e.type === 'task.status' && e.data?.status === 'blocked' && e.data?.for === 'human'))) answered = e.seq;
+      }
+      return spoke > answered ? 'the human spoke to you and has no answer through ATF yet: before you end your turn, `atf plan reply "<your answer or result, in a sentence or two>"`, or ask (`atf block <task> --for human` / `atf plan ask`), so it shows under "needs you"' : null;
+    })();
     const finish = (st, attention, events, note) => {
       fs.unwatchFile(p);
       if (!explicit) {
@@ -1762,6 +1779,7 @@ const commands = {
       }
       if (wake && !explicit) armWake();
       const human = [
+        replyReminder && yellow(`reminder: ${replyReminder}`),
         note,
         ...attention.map((a) =>
           a.reason === 'human' && !a.task
@@ -1770,7 +1788,7 @@ const commands = {
         ),
         ...events.map(renderEvent),
       ].filter(Boolean);
-      out({ ok: true, attention, events, cursor: st.last_seq, ...(note ? { note } : {}) }, human.join('\n'));
+      out({ ok: true, attention, events, cursor: st.last_seq, ...(note ? { note } : {}), ...(replyReminder ? { reminder: replyReminder } : {}) }, human.join('\n'));
       process.exit(0);
     };
 
@@ -1805,7 +1823,7 @@ const commands = {
             (isCoord && e.type === 'task.status' && e.data?.status === 'blocked' && !e.data?.on?.length && e.data?.for !== 'human') ||
             (isCoord && e.type === 'plan.review') ||
             // the human talks to the coordinator: answers, change requests, remarks (§12.5)
-            (isCoord && e.actor?.id === HUMAN && ['task.note', 'plan.note'].includes(e.type)) ||
+            (isCoord && e.actor?.id === HUMAN && ['task.note', 'plan.note'].includes(e.type) && e.data?.kind !== 'seen') ||
             // events on tasks this actor owns; an approval (done by someone else) leaves it
             // nothing to do, so it is not reported (cancel/fail by others are: stop working)
             (e.task && st.tasks[e.task]?.owner === actor.id && ['task.status', 'task.note', 'task.assigned', 'task.updated'].includes(e.type) && !(e.type === 'task.status' && e.data?.status === 'done'))),
@@ -1831,7 +1849,7 @@ const commands = {
     if (wake) {
       // nothing right now: do not block the agent (it stays promptable and shows as idle)
       armWake();
-      out({ ok: true, armed: true, attention: [], events: [] }, 'nothing needs you right now. End your turn: you will be woken with the report when something does (the human can still prompt you meanwhile).');
+      out({ ok: true, armed: true, attention: [], events: [], ...(replyReminder ? { reminder: replyReminder } : {}) }, (replyReminder ? yellow(`reminder: ${replyReminder}`) + '\n' : '') + 'nothing needs you right now. End your turn: you will be woken with the report when something does (the human can still prompt you meanwhile).');
       process.exit(0);
     }
     fs.watchFile(p, { interval: 300 }, evaluate);
@@ -1842,7 +1860,7 @@ const commands = {
         if (!explicit) writeCursor(root, planId, actor.id, st.last_seq); // nothing relevant up to here
         const mine = leaves(st).filter((t) => t.owner === actor.id && !TERMINAL.has(t.status));
         const why = mine.map((t) => `${t.id} ${t.status}${t.waiting_on.length ? ` (waits on ${t.waiting_on.join(',')})` : t.blocked_on.length ? ` (blocked on ${t.blocked_on.join(',')})` : ''}`);
-        out({ ok: false, timeout: true, open: why }, `timeout: nothing needs you yet${why.length ? '. Your open tasks: ' + why.join('; ') : ''}. Run atf wait again.`);
+        out({ ok: false, timeout: true, open: why, ...(replyReminder ? { reminder: replyReminder } : {}) }, (replyReminder ? yellow(`reminder: ${replyReminder}`) + '\n' : '') + `timeout: nothing needs you yet${why.length ? '. Your open tasks: ' + why.join('; ') : ''}. Run atf wait again.`);
         process.exit(2);
       }, timeout);
   },

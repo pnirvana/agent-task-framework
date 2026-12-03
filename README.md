@@ -153,6 +153,7 @@ atf wait --timeout 600000     # what needs you: dispatch/start agents, reviews, 
 atf status                    # board + "needs attention" + active agents
 atf block T2 --for human -m "Provider: GitHub only, or Google too? I'd start with GitHub."
 atf plan ask "Ship behind a feature flag?"          # a question about the whole plan
+atf plan reply "Done: the export runs nightly now"    # an answer for the human: under "needs you" until read
 atf plan checkpoint "T1 done, T2 waits for the human; next: the login button"
 ```
 
