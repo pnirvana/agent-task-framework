@@ -100,7 +100,7 @@ function composer(t) {
     if (c.sending) return; // once: a second press waits for the first
     c.sending = true;
     ctx.refreshTab(t);
-    ctx.act(c.action, c.p, c.task, text, c.status).then((ok) => ((c.sending = false), ok && ((t.rt.compose = null), (t.rt.draft = '')), ctx.refreshTab(t)));
+    ctx.act(c.action, c.p, c.task, c.context ? `${c.context}\n\n${text}` : text, c.status).then((ok) => ((c.sending = false), ok && ((t.rt.compose = null), (t.rt.draft = '')), ctx.refreshTab(t)));
   };
   const ta = h('textarea', {
     placeholder: c.placeholder ?? '',

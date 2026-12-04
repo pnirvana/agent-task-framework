@@ -508,6 +508,8 @@ function headOf(v) {
     ];
   const agent = p && t ? agentOf(p, t.owner) : null;
   const tools = agent && agent.role !== 'coordinator' ? [h('button', { class: 'btn', title: 'its agent’s terminal (g)', onclick: () => showTerminal(agent.handle, true) }, h('span', { class: `dot ${agent.status}` }), ` ${agent.name}`)] : [];
+  // the other tabs of a task or plan (live, changes, log): ask from here (m); its overview has it among its actions
+  if (p?.st && p.open && (taskKinds(v) || planKinds(v)) && !['task', 'plan'].includes(v.kind)) tools.unshift(h('button', { class: 'btn', title: 'ask the coordinator about what you look at here (m)', onclick: () => askFrom(p, v) }, 'Ask the coordinator'));
   if (p?.st && p.open) {
     const c = coordState(p);
     tools.push(h('button', { class: `btn coord-btn${c.cls === 'blocked' ? ' waits' : ''}`, title: `${c.tip} (C)`, onclick: () => openCoordinator(p) }, h('span', { class: `dot ${c.cls}` }), c.ca ? ` Coordinator` : ' Coordinator…'));
@@ -545,7 +547,7 @@ const editedFrom = new Map(); // an editor's session -> the session shown before
 const wsPanels = [];
 const wsSettingsFns = []; // {ws, fn}: atf.on('settings', fn) // panels workspaces declared, for the rail: {ws, id, label, svg|icon, shown(), toggle(), badge?()}
 // the frame's own keys: a workspace cannot take them
-const FRAME_KEYS = new Set(['n', 'F', 'f', 'C', 'g', ',', '?', '>', 's', 'S', 'N', 'c', 'a', 'x', 'r', 'L', 'd', 'o', '[', ']', 'Escape']);
+const FRAME_KEYS = new Set(['n', 'F', 'f', 'C', 'g', ',', '?', '>', 's', 'S', 'N', 'm', 'c', 'a', 'x', 'r', 'L', 'd', 'o', '[', ']', 'Escape']);
 const ws = createWorkspaces({
   onSwitch: () => (render(), terms.refit()),
   onNeeds: () => (ws.needsOpen() || peek.close(), store.set('needsOpen', ws.needsOpen()), renderRail()),
@@ -770,7 +772,9 @@ function actionsFor({ p, task, tab }) {
     } else if (t.status === 'review') out.push({ key: 'x', label: 'Comment for the coordinator', run: c('changes', `Your view on ${t.id}, for the coordinator`) });
     if (t.owner === human && !['done', 'failed', 'cancelled', 'review'].includes(t.status)) out.push({ key: 'a', label: 'Mark done', primary: true, run: c('finish', `${t.id} done: anything to say? (optional)`, { button: 'Mark done' }) });
     const question = t.status === 'blocked' && !t.blocked_on.length;
-    out.push({ key: question ? 'r' : null, label: question ? 'Answer' : 'Message', primary: question, run: c('note', question ? `Your answer on ${t.id}` : `A message on ${t.id}, for the coordinator`, { button: question ? 'Send answer' : 'Send' }) });
+    // a question waits: answer it; else ask the coordinator about the task (the answer comes under Needs you)
+    if (question) out.push({ key: 'r', label: 'Answer', primary: true, run: c('note', `Your answer on ${t.id}`, { button: 'Send answer' }) });
+    else out.push({ key: 'm', label: 'Ask the coordinator', run: c('note', `Ask the coordinator about ${t.id}`, ASK) });
     const agent = agentOf(p, t.owner);
     if (agent) out.push({ key: 'g', label: `Terminal: ${agent.name}`, run: () => showTerminal(agent.handle, true) });
     return dedupe(out);
@@ -785,11 +789,29 @@ function actionsFor({ p, task, tab }) {
     if (agent) out.push({ key: 'g', label: 'Coordinator terminal', run: () => showTerminal(agent.handle, true) });
     if (paused(p)) out.unshift({ label: 'Resume plan', primary: true, run: () => act('resume-plan', p), tip: 'back in the lists; its coordinator is woken to go on' });
     else out.push({ label: 'Pause plan', run: c('pause-plan', `Pause "${planTitle(p)}": why? (optional, shown with it)`, { button: 'Pause plan' }), tip: 'set it aside: off Needs you and the lists, no notifications, its coordinator stops until you resume it' });
-    out.push({ key: 'N', label: 'Note for the coordinator', run: c('plan-note', `A note on "${planTitle(p)}", for the coordinator`) });
+    out.push({ key: 'm', label: 'Ask the coordinator', run: c('plan-note', `Ask the coordinator about “${planTitle(p)}”`, ASK) });
     const finished = !!p.attention?.mine.some((i) => i.kind === 'finished');
     out.push({ key: 'c', label: 'Close plan', primary: finished, danger: !finished, run: c('close-plan', `Close "${planTitle(p)}": a closing note (optional)`, { button: 'Close plan' }) });
   } else out.push({ label: 'Reopen plan', primary: true, run: c('reopen-plan', `Reopen "${planTitle(p)}": why? (optional, for its coordinator)`, { button: 'Reopen plan' }), tip: 'active again, its tasks as they were; then start its coordinator' });
   return dedupe(out);
+}
+/** The composer of "Ask the coordinator": what it says, where the answer comes. */
+const ASK = { button: 'Ask', placeholder: 'Your question or what you want. The coordinator is woken; its answer comes under Needs you.' };
+/**
+ * Ask the coordinator from where you are (a run's live view, the changes, the plan's log):
+ * the task's (or plan's) overview with the composer open; what you were looking at goes
+ * with the question.
+ */
+function askFrom(p, v) {
+  const t = v.task ? p.st.tasks[v.task] : null;
+  const about =
+    v.kind === 'live' ? `${v.task}’s run${v.ref ? ` ${String(v.ref).split('/').pop()}` : ''}, in its live view`
+    : v.kind === 'diff' ? `${t ? `${t.id}’s` : 'the plan’s'} changes${v.file ? ` to ${v.file}` : ''}`
+    : v.kind === 'planlog' ? 'the plan’s log'
+    : v.kind === 'planchanges' ? 'the plan’s changes'
+    : null;
+  const page = t ? openTask(p, t.id) : openPlan(p, 'plan');
+  compose(page, t ? 'note' : 'plan-note', p, t?.id ?? null, `Ask the coordinator about ${t ? t.id : `“${planTitle(p)}”`}${about ? `: ${about}` : ''}`, { ...ASK, context: about ? `About ${about}:` : null });
 }
 const dedupe = (list) => {
   const seen = new Set();
@@ -1133,7 +1155,7 @@ function actionsOfNeed(it, p, { inDetails = false } = {}) {
     case 'finished':
       return [b('Close plan', inline(it, p, 'close-plan', `Close "${planTitle(p)}": a closing note (optional)`, 'Close plan', true), true), b('Open the plan', open)];
     case 'failed':
-      return [b('Message', inline(it, p, 'note', `A message on ${it.task}, for the coordinator`, 'Send')), b('Open', open)];
+      return [b('Ask the coordinator', inline(it, p, 'note', `Ask the coordinator about ${it.task}`, 'Ask')), b('Open', open)];
     case 'approval': {
       const a = agentOf(p, it.actor);
       return [...(a ? [b('Terminal', () => showTerminal(a.handle, true), true)] : []), b('Live', () => openLive(p, it.task)), b('Open', open)];
@@ -1583,7 +1605,7 @@ function taskCard(p, t) {
       { class: 'th' },
       h('span', { class: 'tid', onclick: () => openTask(p, t.id) }, t.id),
       h('span', { class: 'tt', title: `${t.title}: open the task`, onclick: () => openTask(p, t.id) }, t.title),
-      h('span', { class: 'tools' }, tool('Live', () => openLive(p, t.id)), tool('Message', () => compose(openTask(p, t.id), 'note', p, t.id, `A message on ${t.id}, for the coordinator`, { button: 'Send' })), tool('Changes', () => openDiff(p, t.id))),
+      h('span', { class: 'tools' }, tool('Live', () => openLive(p, t.id)), tool('Ask', () => compose(openTask(p, t.id), 'note', p, t.id, `Ask the coordinator about ${t.id}`, ASK)), tool('Changes', () => openDiff(p, t.id))),
       h('span', { class: `who${hv === 'orphan' ? ' c-red' : ''}`, title: agent ? 'its terminal' : '', onclick: () => agent && showTerminal(agent.handle, true) }, h('span', { class: `dot ${agent?.status ?? 'off'}` }), h('b', {}, who), ` ${state}`),
     ),
     h(
@@ -1742,7 +1764,7 @@ function paletteItems(wide = false) {
   }
   for (const p of openPlans().filter(inFocus)) {
     const shownHere = v?.kind === 'plan' && v.pk === p.key;
-    for (const a of actionsFor({ p, tab: shownHere ? v : undefined }).filter((x) => shownHere || !['N', 'c'].includes(x.key))) cmd(`${a.label}: ${planTitle(p)}`, p.project.name, a.run, shownHere ? a.key : null, shownHere ? 0 : p === here ? 1 : 2);
+    for (const a of actionsFor({ p, tab: shownHere ? v : undefined }).filter((x) => shownHere || !['m', 'c'].includes(x.key))) cmd(`${a.label}: ${planTitle(p)}`, p.project.name, a.run, shownHere ? a.key : null, shownHere ? 0 : p === here ? 1 : 2);
     const c = coordState(p);
     cmd(`Coordinator of ${planTitle(p)}`, c.tip, () => openCoordinator(p), here?.key === p.key ? 'C' : null, here?.key === p.key ? 1 : 2, h('span', { class: `dot ${c.cls}` }), 'open go to jump switch show terminal chat talk');
   }
@@ -1817,7 +1839,7 @@ const WORDS = (label) =>
     [/^Start coordinator|^Replace coordinator/, 'run launch begin restart new session'],
     [/^Approve|^Mark done/, 'accept ok lgtm confirm finish complete'],
     [/^Request changes|^Comment/, 'reject decline send back rework fix'],
-    [/^Answer|^Message|^Note/, 'reply respond write tell send chat'],
+    [/^Answer|^Ask|^Message|^Note/, 'reply respond write tell send chat'],
     [/terminal|Terminal/, 'open go to jump switch show chat talk console'],
     [/^Focus on|^Show all plans/, 'filter only one plan hide others isolate concentrate'],
     [/^Details /, 'wide wider expand enlarge maximize fullscreen full width bigger more room'],
@@ -2185,7 +2207,7 @@ const HELP = [
   ]],
   ['The details of a plan', [
     ['s · S', 'Start · replace the coordinator', 'run launch begin restart new session'],
-    ['N', 'Write a note for the coordinator', 'message tell send comment'],
+    ['m', 'Ask the coordinator (the answer comes under Needs you)', 'message note tell send comment question ask'],
     ['c', 'Close the plan', 'finish complete end done archive'],
     ['g', 'Open the coordinator’s terminal', 'go to jump switch show coordinator chat talk'],
   ]],
@@ -2286,12 +2308,13 @@ document.addEventListener('keydown', (e) => {
     if (e.key === ']') return v.rt.step?.(1);
     if (e.key === 'o') return v.rt.toggleRaw?.();
   }
+  if (e.key === 'm' && p.open && (taskKinds(v) || planKinds(v)) && !['task', 'plan'].includes(v.kind)) return e.preventDefault(), askFrom(p, v);
   if (v.task && taskKinds(v)) {
     if (e.key === 'L') return openLive(p, v.task);
     if (e.key === 'd') return openDiff(p, v.task);
   }
   const acts = v.kind === 'task' ? actionsFor({ p, task: v.task, tab: v }) : v.kind === 'plan' ? actionsFor({ p, tab: v }) : [];
-  const a = acts.find((x) => x.key === e.key);
+  const a = acts.find((x) => x.key === (e.key === 'N' ? 'm' : e.key)); // (N: what it was, a note for the coordinator)
   if (a) (e.preventDefault(), a.run());
 });
 

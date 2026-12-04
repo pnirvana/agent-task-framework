@@ -184,9 +184,10 @@ the terminal panel stay the same in each.
 | `ctrl+]` | leave a terminal |
 | `esc` | close the details · cancel what you write |
 | `?` | the keys |
-| details of a task | `a` approve / mark done · `x` request changes · `r` answer · `n` message · `L` live · `d` changes · `g` its agent's terminal |
-| details of a plan | `s` / `S` start / replace the coordinator · `N` note · `c` close · `g` the coordinator's terminal |
-| a live view | `[` `]` other runs · `o` raw output / view |
+| details of a task | `a` approve / mark done · `x` request changes · `r` answer · `m` ask the coordinator · `L` live · `d` changes · `g` its agent's terminal |
+| details of a plan | `s` / `S` start / replace the coordinator · `m` ask the coordinator · `c` close · `g` the coordinator's terminal |
+| a live view | `[` `]` other runs · `o` raw output / view · `m` ask the coordinator about it |
+| changes, the plan's log | `m` ask the coordinator about them |
 | writing | `⌘/ctrl+⏎` sends · `esc` cancels |
 
 Everything you do is written as the human (`human`) through the same functions as the
