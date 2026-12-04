@@ -38,7 +38,10 @@ const NODE = 'node'; // (process.execPath is opencode's own binary)
 /** The coordinator's wake: {event} hooks, or null (not an ATF coordinator, no client to prompt with). */
 function wakeOf(ctx) {
   const E = process.env;
-  if (E.ATF_ROLE !== 'coordinator' || !E.ATF_DIR || !E.ATF_PLAN || !E.ATF_ACTOR || !E.ATF_WAKE || !ctx.client?.session?.promptAsync) return null;
+  if (E.ATF_ROLE !== 'coordinator' || !E.ATF_DIR || !E.ATF_PLAN || !E.ATF_ACTOR || !E.ATF_WAKE) return null;
+  // an opencode too old to prompt a session from a plugin: nobody would wake the coordinator,
+  // so its own atf wait must block again (as without the plugin): ATF_WAKE away for its commands
+  if (!ctx.client?.session?.promptAsync) return delete process.env.ATF_WAKE, null;
   const armFile = E.ATF_WAKE;
   const envArm = { root: E.ATF_DIR, plan: E.ATF_PLAN, actor: E.ATF_ACTOR, role: 'coordinator' };
   const readArm = () => {
