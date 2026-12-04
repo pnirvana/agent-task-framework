@@ -161,6 +161,9 @@ export default function mount(host, atf) {
     diff: new Map(), // path -> {key, task, title, text}: a task's diff shown in place of the file
     editing: new Set(), // files opened in your editor (read again while shown)
     cursor: new Map(), // path -> the line the cursor is on (1-based; the coordinator will be told it)
+    anchor: new Map(), // path -> where a range of lines began (shift+j/k, shift+click), while there is one
+    block: new Map(), // path -> the block the cursor is on in rendered Markdown (its index)
+    banchor: new Map(), // path -> where a range of blocks began
     marks: new Map(), // path -> [{key, task, title}] (what changed it)
     docs: new Map(), // path -> [{key, title}] (a plan's documents)
   };
@@ -872,12 +875,15 @@ export default function mount(host, atf) {
     code.prepend(bar);
     const lh = () => parseFloat(getComputedStyle(src).lineHeight) || 18;
     const top0 = () => src.offsetTop + (parseFloat(getComputedStyle(src).paddingTop) || 0);
-    const place = (line, scroll = true) => {
+    const place = (line, scroll = true, extend = false) => {
       line = Math.max(1, Math.min(count, line));
+      if (extend && !S.anchor.has(path)) S.anchor.set(path, S.cursor.get(path) || 1);
+      if (!extend) S.anchor.delete(path);
       S.cursor.set(path, line);
-      bar.style.top = `${top0() + (line - 1) * lh()}px`;
-      bar.style.height = `${lh()}px`;
-      if (posEl) posEl.textContent = `Ln ${line} / ${count}`;
+      const [a, b] = lineRange(path);
+      bar.style.top = `${top0() + (a - 1) * lh()}px`;
+      bar.style.height = `${(b - a + 1) * lh()}px`;
+      if (posEl) posEl.textContent = a === b ? `Ln ${line} / ${count}` : `Ln ${a}–${b} (${b - a + 1} lines) / ${count}`;
       if (scroll) {
         const y = top0() + (line - 1) * lh();
         if (y < view.scrollTop + lh()) view.scrollTop = Math.max(0, y - lh() * 2);
@@ -885,10 +891,12 @@ export default function mount(host, atf) {
       }
       keep();
     };
-    requestAnimationFrame(() => place(S.cursor.get(path) || 1, !!S.cursor.get(path)));
+    requestAnimationFrame(() => place(S.cursor.get(path) || 1, !!S.cursor.get(path), S.anchor.has(path)));
     code.addEventListener('click', (e) => {
+      if (!getSelection().isCollapsed && !e.shiftKey) return; // a selection made: it is the marker
       const y = e.clientY - code.getBoundingClientRect().top - top0();
-      place(Math.floor(y / lh()) + 1, false);
+      if (e.shiftKey) getSelection().removeAllRanges();
+      place(Math.floor(y / lh()) + 1, false, e.shiftKey);
     });
     let gTimer = null;
     view.addEventListener('keydown', (e) => {
@@ -905,12 +913,103 @@ export default function mount(host, atf) {
         else gTimer = setTimeout(() => ((gTimer = null), atf.goCoordinator()), 400);
         return;
       }
+      if (e.key === 'Escape' && S.anchor.has(path)) return e.preventDefault(), e.stopPropagation(), place(cur, false);
+      // J K, shift+↓ ↑: a range of lines (from where the cursor was)
+      const ext = { J: cur + 1, K: cur - 1 }[e.key] ?? (e.shiftKey ? { ArrowDown: cur + 1, ArrowUp: cur - 1 }[e.key] : undefined);
+      if (ext != null) return e.preventDefault(), e.stopPropagation(), place(ext, true, true);
       const to = { ArrowDown: cur + 1, j: cur + 1, ArrowUp: cur - 1, k: cur - 1, PageDown: cur + page, PageUp: cur - page, Home: 1, End: count, G: count }[e.key];
       if (to == null) return;
       e.preventDefault();
       e.stopPropagation();
       place(to);
     });
+  }
+  /** The lines marked in the source view: [first, last] (one line: the cursor's). */
+  function lineRange(path) {
+    const c = S.cursor.get(path) || 1;
+    const a = S.anchor.get(path) ?? c;
+    return [Math.min(a, c), Math.max(a, c)];
+  }
+
+  // the blocks of rendered Markdown the cursor moves over: headings, paragraphs, items, code, rows
+  const BLOCKS = 'h1,h2,h3,h4,h5,h6,p,li,pre,blockquote,tr';
+  const blocksOf = (body) => [...body.querySelectorAll(BLOCKS)].filter((x) => !x.querySelector(BLOCKS) || (x.tagName === 'LI' && [...x.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())));
+  /**
+   * The cursor in rendered Markdown: a block (a paragraph, a heading, an item …) marked, moved
+   * with j k / ↓ ↑, gg G, a click; J K, shift+click: a range of blocks. Ask (a) tells the
+   * coordinator its text and its section.
+   */
+  function blockCursor(view, body, path, posEl) {
+    const bs = blocksOf(body);
+    if (!bs.length) return;
+    const range = () => {
+      const c = S.block.get(path) ?? 0;
+      const a = S.banchor.get(path) ?? c;
+      return [Math.min(a, c), Math.max(a, c)];
+    };
+    const place = (i, scroll = true, extend = false) => {
+      i = Math.max(0, Math.min(bs.length - 1, i));
+      if (extend && !S.banchor.has(path)) S.banchor.set(path, S.block.get(path) ?? 0);
+      if (!extend) S.banchor.delete(path);
+      S.block.set(path, i);
+      const [a, b] = range();
+      bs.forEach((x, j) => x.classList.toggle('fx-bcur', j >= a && j <= b));
+      if (posEl) posEl.textContent = `${chapter(body, bs[a]) || 'the start'}${a === b ? '' : ` · ${b - a + 1} blocks`}`;
+      if (scroll) bs[i].scrollIntoView({ block: 'nearest' });
+    };
+    requestAnimationFrame(() => place(S.block.get(path) ?? 0, S.block.has(path), S.banchor.has(path)));
+    body.addEventListener('click', (e) => {
+      if (!getSelection().isCollapsed && !e.shiftKey) return;
+      const b = e.target.closest?.(BLOCKS);
+      let i = bs.indexOf(b);
+      for (let x = b; i < 0 && x && x !== body; x = x.parentElement) i = bs.indexOf(x);
+      if (i < 0) i = bs.findIndex((x) => b?.contains(x));
+      if (i < 0) return;
+      if (e.shiftKey) getSelection().removeAllRanges();
+      place(i, false, e.shiftKey);
+    });
+    let gTimer = null;
+    view.addEventListener('keydown', (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const cur = S.block.get(path) ?? 0;
+      if (e.key === 'a') return e.preventDefault(), e.stopPropagation(), ask(path);
+      if (e.key === 'E') return e.preventDefault(), e.stopPropagation(), editFile(path);
+      if (e.key === 'g') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (gTimer) (clearTimeout(gTimer), (gTimer = null), place(0));
+        else gTimer = setTimeout(() => ((gTimer = null), atf.goCoordinator()), 400);
+        return;
+      }
+      if (e.key === 'Escape' && S.banchor.has(path)) return e.preventDefault(), e.stopPropagation(), place(cur, false);
+      const ext = { J: cur + 1, K: cur - 1 }[e.key] ?? (e.shiftKey ? { ArrowDown: cur + 1, ArrowUp: cur - 1 }[e.key] : undefined);
+      if (ext != null) return e.preventDefault(), e.stopPropagation(), place(ext, true, true);
+      const to = { ArrowDown: cur + 1, j: cur + 1, ArrowUp: cur - 1, k: cur - 1, Home: 0, End: bs.length - 1, G: bs.length - 1 }[e.key];
+      if (to == null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      place(to);
+    });
+  }
+  /** The section a node of rendered Markdown is in: its headings, "Install › On macOS" (a heading: itself). */
+  function chapter(body, node) {
+    if (!node) return '';
+    const path = [];
+    for (const hd of body.querySelectorAll('h1,h2,h3,h4,h5,h6')) {
+      if (hd !== node && !(hd.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)) break;
+      const lv = Number(hd.tagName[1]);
+      while (path.length && path.at(-1).lv >= lv) path.pop();
+      path.push({ lv, t: hd.textContent.trim() });
+    }
+    return path.map((x) => x.t).join(' › ');
+  }
+  /** Where a text of rendered Markdown is in the source: the line its first words are on (or null). */
+  function sourceLine(lines, text) {
+    const norm = (x) => x.replace(/[^\p{L}\p{N}]+/gu, ' ').trim().toLowerCase();
+    const key = norm(text.split('\n').find((l) => norm(l)) ?? '').split(' ').slice(0, 6).join(' ');
+    if (!key) return null;
+    const i = lines.findIndex((l) => norm(l).includes(key));
+    return i < 0 ? null : i + 1;
   }
 
   /**
@@ -931,12 +1030,14 @@ export default function mount(host, atf) {
     const dv = S.diff.get(path);
     const drow = dv?.rows?.[dv.cur ?? 0];
     const line = dv ? (drow ? drow.nw ?? drow.old ?? null : null) : source && text ? S.cursor.get(path) || 1 : null;
+    const at = marked(path, lines, source, !!dv); // a selection, a range of lines, blocks of rendered Markdown
     const box = el('textarea', { class: 'fx-field', rows: '3', placeholder: 'your question…' });
     const send = () => {
       const q = box.value.trim();
       if (!q) return;
       let msg = `About the file ${path} (in ${S.root})`;
-      if (dv && drow) {
+      if (at) msg += at.msg;
+      else if (dv && drow) {
         // in a task's diff: the diff lines around the cursor (new | old line numbers)
         const i = dv.cur ?? 0;
         const snip = dv.rows.slice(Math.max(0, i - 3), i + 4).map((r) => `${r === drow ? '>' : ' '} ${String(r.old ?? '').padStart(4)} ${String(r.nw ?? '').padStart(4)}  ${r.text}`).join('\n');
@@ -960,11 +1061,70 @@ export default function mount(host, atf) {
     const wrap = el(
       'div',
       { class: 'fx-ask' },
-      el('div', { class: 'fx-meta' }, `Ask ${to.coordinator} (${to.title}) about ${path}${line ? `, line ${line}` : ''}`, el('span', { class: 'grow' }), '⏎ send · shift+⏎ new line · esc cancel'),
+      el('div', { class: 'fx-meta' }, `Ask ${to.coordinator} (${to.title}) about ${path}${at ? `, ${at.label}` : line ? `, line ${line}` : ''}`, el('span', { class: 'grow' }), '⏎ send · shift+⏎ new line · esc cancel'),
       box,
     );
     main.querySelector('.fx-head').after(wrap);
     box.focus();
+  }
+
+  /**
+   * What is marked in the file shown, for the coordinator: {label, msg}, or null (then the
+   * cursor line). The selection first (in any view), then a range of lines (Source), then the
+   * blocks under the cursor (rendered Markdown), with their section and line in the source.
+   */
+  function marked(path, lines, source, inDiff) {
+    const view = main.querySelector('.fx-body');
+    if (!view) return null;
+    const quote = (t) => (t.length > 4000 ? `${t.slice(0, 4000)}…` : t).split('\n').map((l) => `> ${l}`).join('\n');
+    const numbered = (a, b) => {
+      const w = String(b + 2).length;
+      const last = Math.min(b, a + 79);
+      const from = Math.max(1, a - 2);
+      const to = Math.min(lines.length, last + 2);
+      const snip = lines.slice(from - 1, to).map((l, i) => `${from + i >= a && from + i <= last ? '>' : ' '} ${String(from + i).padStart(w)}  ${l}`).join('\n');
+      return `${snip}${last < b ? `\n  … (${b - last} more lines marked, to line ${b})` : ''}`;
+    };
+    const sel = getSelection();
+    const r = !sel.isCollapsed && sel.rangeCount ? sel.getRangeAt(0) : null;
+    if (r && view.contains(r.commonAncestorContainer) && sel.toString().trim()) {
+      const raw = sel.toString();
+      const lead = raw.match(/^\s*/)[0].split('\n').length - 1; // (whole lines of nothing before it: not part of it)
+      const t = raw.replace(/\s+$/, '').replace(/^\s*\n/, '');
+      const src = view.querySelector('pre.src');
+      if (src && src.contains(r.startContainer)) {
+        // the lines it covers, from where it starts and ends in the code
+        const lineAt = (node, off) => {
+          const x = document.createRange();
+          x.setStart(src, 0);
+          x.setEnd(node, off);
+          return x.toString().split('\n').length;
+        };
+        const a = lineAt(r.startContainer, r.startOffset) + lead;
+        const b = a + t.split('\n').length - 1; // (to its last character that is not a blank)
+        return { label: a === b ? `line ${a} (selected)` : `lines ${a}–${b} (selected)`, msg: `, ${a === b ? `line ${a}` : `lines ${a}–${b}`} (marked >); what is selected:\n\n${quote(t)}\n\nThe lines:\n\n${numbered(a, b)}\n\n` };
+      }
+      if (inDiff) return { label: 'the selection', msg: ", in a task's changes (a diff); what is selected:\n\n" + `${quote(t)}\n\n` };
+      const node = r.startContainer.nodeType === 1 ? r.startContainer : r.startContainer.parentElement;
+      const ch = chapter(view, node);
+      const ln = sourceLine(lines, t);
+      return { label: `${ch ? `“${ch}”, ` : ''}the selection`, msg: `${ch ? `, in the section “${ch}”` : ''}${ln ? ` (near line ${ln} of the source)` : ''}; what is selected (as rendered):\n\n${quote(t)}\n\n` };
+    }
+    if (inDiff) return null;
+    if (source) {
+      const [a, b] = lineRange(path);
+      return a === b ? null : { label: `lines ${a}–${b}`, msg: `, lines ${a}–${b} (marked >):\n\n${numbered(a, b)}\n\n` };
+    }
+    const bs = blocksOf(view);
+    if (!bs.length || !S.block.has(path)) return null;
+    const c = S.block.get(path);
+    const a = Math.min(c, S.banchor.get(path) ?? c);
+    const b = Math.max(c, S.banchor.get(path) ?? c);
+    const t = bs.slice(a, b + 1).map((x) => x.innerText.trim()).join('\n\n');
+    const ch = chapter(view, bs[a]);
+    const ln = sourceLine(lines, t);
+    const what = a === b ? `the ${{ P: 'paragraph', LI: 'item', PRE: 'code block', TR: 'table row', BLOCKQUOTE: 'quote' }[bs[a].tagName] ?? 'heading'}` : `${b - a + 1} blocks`;
+    return { label: `${ch ? `“${ch}”, ` : ''}${what}`, msg: `${ch ? `, in the section “${ch}”` : ''}${ln ? ` (near line ${ln} of the source)` : ''}; ${what} meant (as rendered):\n\n${quote(t)}\n\n` };
   }
 
   /** Tasks in progress that changed this file (an agent may be editing it). */
@@ -1175,7 +1335,7 @@ export default function mount(host, atf) {
       md ? el('button', { class: 'btn', onclick: () => (S.mode.set(path, S.mode.get(path) === 'rendered' ? 'source' : 'rendered'), drawMain()) }, S.mode.get(path) === 'rendered' ? 'Source' : 'Rendered') : '',
       busy(path).length ? el('span', { class: 'tag busy', title: `${busy(path).map((m) => `${m.task} (${m.title})`).join(', ')}: in progress, it changed this file; an agent may be editing it` }, `${busy(path).map((m) => m.task).join(', ')} working`) : '',
       el('button', { class: 'btn', title: 'edit it in your editor ($EDITOR), at the cursor line, in the terminal panel (E)', onclick: () => editFile(path) }, 'Edit'),
-      isFolder(S.root) ? '' : el('button', { class: 'btn', title: 'ask the coordinator about this file, at the cursor line (a)', onclick: () => ask(path) }, 'Ask the coordinator'),
+      isFolder(S.root) ? '' : el('button', { class: 'btn', title: 'ask the coordinator about this file: what is selected, else the lines or blocks marked (J K, shift+click), else the cursor line (a)', onmousedown: (e) => e.preventDefault(), onclick: () => ask(path) }, 'Ask the coordinator'),
       el('button', { class: 'btn', title: 'download it (to this computer)', onclick: () => download(path) }, '⤓ Download'),
       el('button', { class: 'btn', title: 'delete it (asks first)', onclick: () => deleteFile(path) }, '🗑 Delete'),
       el('button', { class: 'btn', title: 'copy its full path', onclick: () => copyPath(path) }, 'Copy path'),
@@ -1208,6 +1368,7 @@ export default function mount(host, atf) {
     main.replaceChildren(tabs, head, view);
     if (keepFocus) view.focus({ preventScroll: true });
     if (dv) diffCursor(view, dv, path, head.querySelector('.fx-pos'));
+    else if (md && S.mode.get(path) === 'rendered' && f?.text != null) blockCursor(view, body, path, head.querySelector('.fx-pos'));
     else cursorOn(view, codeEl, path, lineCount, head.querySelector('.fx-pos'));
   }
 

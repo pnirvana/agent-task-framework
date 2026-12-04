@@ -129,3 +129,5 @@ body.fx-resizing, body.fx-resizing * { cursor: col-resize !important; user-selec
 .fx-row .ic.dir { color: color-mix(in srgb, var(--blue) 75%, var(--overlay1)); }
 .fx-row.on .ic, .fx-row.sel .ic { color: var(--subtext0); }
 .fx-row.on .ic.dir, .fx-row.sel .ic.dir { color: var(--blue); }
+.fx-bcur { background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: -6px 0 0 color-mix(in srgb, var(--accent) 12%, transparent), -8px 0 0 var(--accent); }
+.fx-main:not(:focus-within) .fx-bcur { background: color-mix(in srgb, var(--overlay1) 10%, transparent); box-shadow: -8px 0 0 var(--surface2); }

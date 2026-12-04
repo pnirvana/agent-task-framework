@@ -147,9 +147,13 @@ or `?ws=<name>` in the URL); the top bar, the rail on the left, Needs you, the d
 the terminal panel stay the same in each.
 
 - **Files:** a project's files as a tree (`/` find a file by name, `e` the tree, `j k h l`),
-  the file with a line cursor (`j k`, `gg G`); what tasks changed it marked; `a` asks the
-  plan's coordinator about the file at the cursor line, `E` edits it in your `$EDITOR` in
-  the terminal panel, `g` its plan's coordinator.
+  the file with a line cursor (`j k`, `gg G`; in rendered Markdown it moves over paragraphs,
+  headings, items); what tasks changed it marked; `a` asks the plan's coordinator about the
+  part of the file you point at: what you selected, else the lines or blocks marked (`J K`,
+  shift+↓ ↑, shift+click; `esc` ends the range), else the cursor line. It is told the lines
+  (numbered, the marked ones with `>`), in rendered Markdown the text, its section and the
+  line in the source. `E` edits it in your `$EDITOR` in the terminal panel, `g` its plan's
+  coordinator.
   Two modes: **Projects** (the plans' projects) and **Folders** (any folder: a path to click
   up or type with ✎; it starts in your start folder, then where you left it; Settings ›
   Workspace: Files): the same tree, viewer, download, upload, delete, editor and shells,
