@@ -950,12 +950,13 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       // a workspace's request may carry files (an upload, base64 in JSON): up to 70 MB
       const body = req.method === 'POST' ? await readBody(req, 70 << 20) : null;
       const out = await fn(q, body);
-      // a route may answer with a file: {$file: its path, name} (a download)
+      // a route may answer with a file: {$file: its path, name} (a download; inline: shown in
+      // the page, e.g. an image, with its type)
       if (out && typeof out.$file === 'string') {
         const st = fs.statSync(out.$file, { throwIfNoEntry: false });
         if (!st?.isFile()) return json(res, 404, { error: 'no such file' });
         const name = String(out.name || path.basename(out.$file)).replace(/["\\\r\n]/g, '_');
-        res.writeHead(200, { 'Content-Type': out.type || 'application/octet-stream', 'Content-Length': st.size, 'Content-Disposition': `attachment; filename="${name.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name)}`, 'Cache-Control': 'no-store' });
+        res.writeHead(200, { 'Content-Type': out.type || 'application/octet-stream', 'Content-Length': st.size, 'Content-Disposition': `${out.inline ? 'inline' : 'attachment'}; filename="${name.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name)}`, 'Cache-Control': out.inline ? 'private, max-age=300' : 'no-store', 'X-Content-Type-Options': 'nosniff' });
         return fs.createReadStream(out.$file).pipe(res);
       }
       return json(res, 200, out);

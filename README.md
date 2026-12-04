@@ -187,79 +187,131 @@ Tasks that need the human to test something: `atf add … --reviewer human`, or 
 
 ## Using it with pi + herdr
 
-Start the coordinator with `atf-herdr coordinate` (or `s` on the board): a tab with pi as
-the plan's coordinator (right identity, kickoff prompt), resuming its last session;
-`--fresh` (`S`) starts a new session after the running one wrote its checkpoint. You can
-also start pi yourself (then `atf` must be on its PATH, see Install); it writes as
-`$ATF_ACTOR`, else your user name, and the adapter finds its pane by that name or by the
-pane its ATF commands come from, to nudge it when something needs it.
-
-**pi extension** (`adapters/pi/atf.ts`): the coordinator does not block in `atf wait`.
-It ends its turn, so pi is idle (and shown as idle in herdr) and you can prompt it any
-time; the extension waits for the plan in the background and wakes it with the report as
-soon as something new needs it. You work with the coordinator in its chat (SPEC §13):
-what you decide there it records as yours (`--relay`). Above the input, a widget lists
-what waits for you in the plan (questions, reviews), one line each; type a request's id
-at the start of the input (`T5`) to expand it in place, press `alt+1…9` (or `/atf T5`)
-for a read-only peek with its full brief, the diff (`d`) and the files (`o`); `r` there
-puts `T5: ` into the input to answer. The coordinator's own questions about the plan are
-the entry `plan` (`/atf plan`, answer with `plan: …`). `/atf tasks` (or `t` in the peek)
-lists all tasks of the plan; `⏎` opens one. `/atf todo` (or `m` there) lists only your own
-tasks (things only you can do, with what waits on each); tell the coordinator in the chat
-when one is done. Nothing of this goes into the chat or the model's
-context. If pi's screen flickers, `/atf render` records what pi redraws for 60 s and
-prints a summary: full redraws (a cleared screen) with the size changes behind them, and
-the rows rewritten most often. `atf-herdr coordinate` loads the extension; for a pi you start yourself use
-`pi -e <repo>/adapters/pi/atf.ts`, or install the repo as a pi package
-(`pi install git:github.com/pnirvana/agent-task-framework`).
+### Starting the coordinator
 
 ```sh
 # inside herdr, in the project dir
-atf-herdr coordinate                         # the plan's coordinator (resumes its session)
-# the coordinator then starts subagents:
-atf-herdr spawn T1 --name worker-1           # pane + pi + kickoff prompt for task T1
-atf-herdr spawn T2 --name backend            # T2 is a parent task: a whole work package
-atf-herdr spawn T3 --agent reviewer           # run it as a named agent definition
-atf-herdr spawn T5 --early                    # before its dependencies are done (then blocks --on them)
-atf-herdr spawn T4 --name worker-2 --kind claude
+atf-herdr coordinate           # the plan's coordinator (resumes its last session)
+atf-herdr coordinate --fresh   # a new session, after the running one wrote its checkpoint
 ```
 
-`spawn` places a pane in the workspace's `agents` tab, so the tab you work in keeps its
-layout (`"agent_placement": "split"` in the plugin config: beside the coordinator),
-starts the agent with `ATF_DIR/ATF_PLAN/ATF_ACTOR/ATF_ROLE` and `atf` on PATH, assigns the
-task or package and sends the kickoff prompt. With `atf skill install` agents discover the
-skill themselves; otherwise pi gets `--skill` and other kinds are told to read
-`skill/atf/SKILL.md`. `--agent NAME` (or `atf add … --agent NAME` on the task) runs it as one
-of your agent definitions: Copilot, Claude Code and opencode get `--agent NAME` and resolve
-it themselves (`NAME.agent.md` in `.github/agents`, `~/.copilot/agents`; `.claude/agents`;
-`.opencode/agent`), pi's are converted by ATF (`~/.pi/agent/agents/*.md`, `.pi/agents/*.md`,
-`agents.json`). `atf agents` lists what the plan's harness offers. Subagents start fresh by default (`--resume` resumes the
-session that worked on the task before) and their panes are closed once they finished.
-They are never relaunched: the coordinator starts a new agent when a task comes back.
+On the board, `s` and `S` do the same. The coordinator gets a tab of its own, with pi
+under the right identity and a kickoff prompt.
+
+You can also start pi yourself:
+
+- `atf` must be on its PATH (see Install).
+- It writes as `$ATF_ACTOR`, else your user name.
+- Load the extension with `pi -e <repo>/adapters/pi/atf.ts`, or install the repo as a pi
+  package: `pi install git:github.com/pnirvana/agent-task-framework`.
+
+### The pi extension
+
+`adapters/pi/atf.ts`, loaded by `atf-herdr coordinate`.
+
+**Waking.** The coordinator doesn't block in `atf wait`: it ends its turn, so pi is idle
+and you can prompt it any time. The extension waits for the plan in the background and
+wakes the coordinator with the report as soon as something new needs it.
+
+**Working with the coordinator in its chat** (SPEC §13). What you decide there, it records
+as yours (`--relay`).
+
+**What waits for you**, above the input, one line per question or review:
+
+- Type a request's id at the start of the input (`T5`) to expand it in place.
+- `alt+1…9` or `/atf T5`: a read-only peek with its full brief. In the peek, `d` shows
+  the diff, `o` the files, and `r` puts `T5: ` into the input to answer.
+- The coordinator's questions about the whole plan are the entry `plan`: `/atf plan`,
+  answer with `plan: …`.
+- `/atf tasks` (or `t` in the peek): all tasks of the plan; `⏎` opens one.
+- `/atf todo` (or `m`): only your own tasks. Tell the coordinator in the chat when one is
+  done.
+
+None of this goes into the chat or the model's context.
+
+**If pi's screen flickers:** `/atf render` records what pi redraws for 60 s, then prints a
+summary: full redraws with the size changes behind them, and the rows rewritten most often.
+
+### Starting agents
+
+The coordinator starts its agents with `spawn`:
+
+```sh
+atf-herdr spawn T1 --name worker-1   # pane + pi + kickoff prompt for task T1
+atf-herdr spawn T2 --name backend    # T2 is a parent task: a whole work package
+atf-herdr spawn T3 --agent reviewer  # run it as one of your agent definitions
+atf-herdr spawn T5 --early           # before its dependencies are done (then blocks --on them)
+atf-herdr spawn T4 --kind claude     # another harness
+```
+
+What `spawn` does:
+
+- It places a pane in the workspace's `agents` tab, so the tab you work in keeps its
+  layout. With `"agent_placement": "split"` in the plugin config, the pane goes beside the
+  coordinator instead.
+- It starts the agent with `ATF_DIR`, `ATF_PLAN`, `ATF_ACTOR`, `ATF_ROLE` set and `atf`
+  on its PATH.
+- It assigns the task or package and sends the kickoff prompt.
+
+**The skill:** with `atf skill install`, agents find it themselves. Otherwise pi gets
+`--skill`, and other harnesses are told to read `skill/atf/SKILL.md`.
+
+**An agent's life:**
+
+- It starts fresh; `--resume` resumes the session that worked on the task before.
+- Its pane is closed once it has finished.
+- It is never started again: when a task comes back, the coordinator starts a new agent.
+
+### Agent definitions
+
+`--agent NAME` (or `atf add … --agent NAME` on the task) runs a task as one of your agent
+definitions. `atf agents` lists what the plan's harness offers.
+
+- **Copilot, Claude Code, opencode** get `--agent NAME` and find the definition themselves:
+  `NAME.agent.md` in `.github/agents` or `~/.copilot/agents`; `.claude/agents`;
+  `.opencode/agent`.
+- **pi** has no such option, so ATF converts the definition: from `~/.pi/agent/agents/*.md`,
+  `.pi/agents/*.md` or `agents.json`.
+
+### What agents run and wait for
+
+(SPEC §14.) Agents report the commands they run, without changing them. This works for:
+
+- pi agents (`adapters/pi/atf-live.ts`) and opencode agents (`adapters/opencode/`) started
+  by `spawn`;
+- Copilot sessions with the ATF extension, including the coordinator's background
+  subagents.
+
+The board then shows:
+
+- what an agent runs right now, e.g. `⚙ 2/5 core · 40 tests`;
+- what it waits for, e.g. `⧖ pipeline #555 running`;
+- the result of each build, test run and pipeline watch: exit code, summary, failing tests.
+
+`L` opens a live view of a run in the board: foldable sections, a failed test's stack
+trace on `⏎`, the raw output on `t`.
+
+- Files the agent's commands don't show can be registered by hand:
+  `atf artifact T3 server.log --live`.
+- Plugins add kinds of commands, e.g. your CI's pipeline jobs: one `.mjs` file in
+  `~/.config/atf/live/`. See [docs/live-plugins.md](docs/live-plugins.md);
+  `atf live-kinds` lists what is loaded.
+
+### The herdr plugin
+
+Install it with `herdr plugin link <repo>/adapters/herdr`. It adds:
+
+- a task board: `prefix+t` as a full-height side column, `prefix+alt+t` as a popup. One
+  scope for all tabs: all projects › project › plan;
+- an Overview of what needs you and what is being worked on, where you can approve,
+  request changes, answer, and open the review;
+- agent panes labelled with their task, plan progress in the sidebar, notifications;
+- detection of stalled agents, and the agents' lifecycle.
+
+Events written from herdr panes carry `actor.ctx.herdr_pane`; that's how the plugin maps
+tasks to panes. In other harnesses, any `ATF_CTX_<KEY>` variable is recorded the same way.
+
 Details: [adapters/herdr/README.md](adapters/herdr/README.md).
-
-**What agents run and wait for** (SPEC §14): agents observe their own shell commands
-without changing them: pi (`adapters/pi/atf-live.ts`) and opencode (`adapters/opencode/`)
-agents started by `spawn`, and Copilot sessions with the ATF extension, also the
-coordinator's background subagents.
-The board shows what an agent runs right now (`⚙ 2/5 core · 40 tests`), what it waits for
-(`⧖ pipeline #555 running`), and the result of each build, test run and pipeline watch
-(exit code, summary, failing tests; `L` opens a live view of it in the board: the full
-view with foldable sections, a failed test's stack trace on ⏎, the raw output on `t`). Agents can register
-files the hook cannot see: `atf artifact T3 server.log --live`. Plugins add kinds of
-commands (e.g. your CI's pipeline jobs): one `.mjs` file in `~/.config/atf/live/`, see
-[docs/live-plugins.md](docs/live-plugins.md); `atf live-kinds` lists what is loaded.
-
-**herdr plugin** (`herdr plugin link <repo>/adapters/herdr`): a task board (`prefix+t`, a
-full-height side column; `prefix+alt+t`, a popup) with one scope for all tabs
-(all projects › project › plan), an Overview of what needs you and what is being worked on
-(approve, request changes, answer and open the review artifact right there),
-agent panes labelled with their task, plan progress in the sidebar, notifications, stalled-agent
-detection and the agent lifecycle. See [adapters/herdr/README.md](adapters/herdr/README.md).
-
-Events written from herdr panes automatically carry `actor.ctx.herdr_pane`, which is how
-the plugin maps tasks to panes. Any `ATF_CTX_<KEY>` env var gets recorded the same way
-in other harnesses.
 
 ## Using it with GitHub Copilot CLI
 
@@ -271,29 +323,108 @@ atf-copilot                    # the current plan's coordinator, in this termina
 atf-copilot --plan P --fresh   # another plan; a new Copilot session
 ```
 
-The coordinator is Copilot with the atf skill. How it starts subagents depends on where it
-runs. Where ATF can start agents (atf-web, herdr, or ATF's session daemon running), it uses
-`atf spawn`: each agent is a new Copilot in a terminal session of its own, shown in
-atf-web or herdr (`atf dispatch` refuses there). In a plain terminal without any of them,
-it uses Copilot's own background subagents: `atf dispatch T2 --name backend` assigns the
-task and prints the prompt it gives the subagent, which records its work as `backend`
-(`--as backend`). The extension wakes the idle coordinator when something needs it, prints one line after each
-turn with what waits for you (`for you: T5 question · T1 review`) and adds `/peek` (list),
-`/peek T5` or `/peek plan` (the full request) and `/peek tasks` (all tasks). Answer in
-the chat (`T5: yes, SQLite`); the coordinator records it as your decision. Copilot's experimental mode is required (`atf-copilot`
-passes `--experimental`). Without herdr, `atf-herdr tui` in a second terminal shows the
-board. In herdr, use the agent kind `copilot` (`atf-herdr coordinate
---kind copilot`, or `"agent_kind": "copilot"` in the plugin config). Details:
-[adapters/copilot/README.md](adapters/copilot/README.md).
+The coordinator is Copilot with the atf skill. Copilot's experimental mode is required;
+`atf-copilot` passes `--experimental`.
+
+**How it starts its agents** depends on where it runs:
+
+- **Where ATF can start agents** (atf-web, herdr, or ATF's session daemon running): with
+  `atf spawn`. Each agent is a new Copilot in a terminal session of its own, which you see
+  in atf-web or herdr.
+- **In a plain terminal without any of these:** with Copilot's own background subagents.
+  `atf dispatch T2 --name backend` assigns the task and prints the prompt for the
+  subagent, which records its work as `backend` (`--as backend`).
+
+**What the ATF extension adds** to the coordinator's Copilot:
+
+- It wakes the idle coordinator when something needs it.
+- After each turn it prints one line with what waits for you, e.g.
+  `for you: T5 question · T1 review`.
+- `/peek` lists those items; `/peek T5` or `/peek plan` shows one in full; `/peek tasks`
+  shows all tasks.
+
+Answer in the chat (`T5: yes, SQLite`): the coordinator records it as your decision.
+
+**Seeing the board:** without herdr, run `atf-herdr tui` in a second terminal, or use
+atf-web. In herdr, use the agent kind `copilot` (`atf-herdr coordinate --kind copilot`, or
+`"agent_kind": "copilot"` in the plugin config).
+
+Details: [adapters/copilot/README.md](adapters/copilot/README.md).
+
+## Using it with opencode
+
+Nothing to install: ATF hands its plugin (`adapters/opencode/atf.mjs`) to every opencode it
+starts. Pick opencode as the harness: for a plan in atf-web (Start coordinator), with
+`--kind opencode`, or as your default harness in the settings.
+
+**As the coordinator**, the plugin wakes it as pi's and Copilot's extensions do:
+
+- Its own `atf wait` doesn't block: it ends its turn and stays promptable.
+- While it is idle, the plugin waits for the plan in the background and sends it the
+  report when something needs it.
+
+**As an agent**, the plugin reports the commands it runs (builds, tests, pipeline watches)
+to the board and atf-web.
+
+opencode's own subagents are not used for plan tasks: where ATF can start agents, the
+coordinator uses `atf spawn`, so each agent gets a terminal session of its own.
+
+Details: [adapters/opencode/README.md](adapters/opencode/README.md).
 
 ## In the browser
 
-`atf-web` serves ATF as a cockpit in the browser: what needs you, what is in flight, every
-plan's tasks, the details of any task or run, and every agent's terminal; new plans,
-settings and themes. Agents run in ATF's session daemon (no herdr needed; plans running in herdr
-show too): the coordinator (pi, Copilot, opencode, Claude Code, …) and every agent it starts
-with `atf spawn` each in a terminal session of their own. On a remote dev machine, tunnel one port over SSH. Install: [INSTALL.md](INSTALL.md);
-use: [adapters/web/README.md](adapters/web/README.md).
+`atf-web` is a cockpit for all your plans in the browser. It shows what needs you, what
+is being worked on, and every agent's terminal, and you can act on all of it right there.
+
+```sh
+atf-web            # starts it and prints the address to open (with its sign-in token)
+atf-web url        # the address again
+```
+
+![The cockpit: plans, what needs you, what is in flight, and the coordinator's terminal](docs/images/web-cockpit.jpg)
+
+**At a glance:**
+
+- **Plans:** every plan with its tasks and who works on them.
+- **Needs you:** questions, reviews and approvals, with the buttons to answer them.
+- **Your tasks:** what only you can do, apart from what needs you now.
+- **In flight:** what each agent is doing right now, its progress and its last run.
+- **Terminals:** the coordinator and every agent in a terminal of their own. Type into
+  them as into any terminal.
+
+### Questions come to you
+
+When an agent or the coordinator needs a decision, it shows under Needs you, with a
+notification. Open it to read it in full, with the coordinator's recommendation, and
+answer right there.
+
+![A question for you, with the coordinator's recommendation](docs/images/web-question.jpg)
+
+### New plans start with you and the coordinator
+
+**New plan** makes a project folder for the plan and starts its coordinator on a first
+task: shaping the plan with you (requirements, design, implementation plan). Its
+questions reach you under Needs you from the first minute.
+
+![New plan: start by shaping it, in a new project of its own](docs/images/web-new-plan.jpg)
+
+### Made to stay open all day
+
+- **Keyboard first:** `⌘K` searches everything, `j k` moves through the lists, `?` shows
+  every key. Text fields can have vi keys.
+- **News from the coordinators:** when one ends its turn, the top bar says so, in every
+  workspace, unless you're already in its terminal.
+- **Workspaces:** besides the cockpit, e.g. Files, to browse a project and ask the
+  coordinator about the lines you point at.
+- **Themes:** a dozen dark and light ones.
+
+![The cockpit in a light theme](docs/images/web-cockpit-light.jpg)
+
+Agents run in ATF's session daemon, so no herdr is needed; plans running in herdr show
+too. On a remote dev machine, tunnel one port over SSH.
+
+- Install: [INSTALL.md](INSTALL.md)
+- Use: [adapters/web/README.md](adapters/web/README.md)
 
 ## Building a frontend
 
@@ -329,9 +460,9 @@ stalled agents, and jumps into any plan, task or agent (see `adapters/herdr/READ
 | `ATF_HARNESS` | harness label (auto: `herdr` / `tmux` / `shell`) |
 | `ATF_CTX_*` | extra harness context recorded on every event |
 | `ATF_REGISTRY` | project registry file (default `~/.config/atf/roots.json`); `ATF_NO_REGISTRY=1` disables updates |
-| `ATF_WAKE` | set for a coordinator whose harness wakes it when idle (pi's and Copilot's ATF extensions, the opencode plugin): its `atf wait` does not block (SPEC §9) |
+| `ATF_WAKE` | set for a coordinator whose harness wakes it (pi, Copilot, opencode): its `atf wait` does not block (SPEC §9) |
 | `ATF_HARNESS` | set by launchers (`herdr`, `sessions`, `copilot`) |
-| `ATF_BACKEND` | where `atf spawn` starts agents (`herdr`, `sessions`: ATF's session daemon, e.g. from atf-web); without one (nor herdr, nor a running daemon) the coordinator uses its harness's own subagents with `atf dispatch` |
+| `ATF_BACKEND` | where `atf spawn` starts agents: `herdr`, or `sessions` (ATF's session daemon, e.g. from atf-web). Without one: `atf dispatch` |
 | `ATF_LIFECYCLE` | set by launchers: `ephemeral` makes `atf wait` tell idle agents to end their turn |
 
 ## License

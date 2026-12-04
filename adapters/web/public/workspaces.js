@@ -88,6 +88,7 @@ export function createWorkspaces(ctx) {
           el.replaceChildren();
           mounted.get(name).inst = (await mod.default(el, ctx.api(name))) || null;
         } catch (e) {
+          console.error(`atf: workspace ${w.name} did not load`, e); // (its stack, for whoever fixes it)
           el.replaceChildren(h('p', { class: 'meta err', style: 'padding:16px' }, `This workspace did not load: ${e.message}`));
         }
       }

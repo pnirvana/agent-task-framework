@@ -785,3 +785,6 @@ textarea.vi-normal::selection, input.vi-normal::selection { background: var(--fg
 
 /* a reply opened from the top bar outside the cockpit: the same floating pane, on its own (no Needs you beside it) */
 #needs-peek.alone { left: 0; }
+
+/* a document's own images (Files: the project's png, jpg, gif, webp) */
+.md img { max-width: 100%; height: auto; border-radius: 6px; border: 1px solid var(--line); }

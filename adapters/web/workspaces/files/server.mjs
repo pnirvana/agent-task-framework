@@ -80,6 +80,25 @@ export default function routes(atf) {
       }
     },
     /**
+     * GET image?root|folder&path: an image of the project, to show in a rendered document.
+     * Raster images only (an SVG opened on its own could run script in the page).
+     */
+    'GET image': (q) => {
+      const { dir: proj } = place(q);
+      const real = inside(proj, q.path);
+      const type = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' }[path.extname(real).slice(1).toLowerCase()];
+      if (!type) throw Object.assign(new Error('not an image (png, jpg, gif, webp)'), { status: 415 });
+      if (!fs.statSync(real, { throwIfNoEntry: false })?.isFile()) throw Object.assign(new Error(`no file ${q.path}`), { status: 404 });
+      return { $file: real, name: path.basename(real), type, inline: true };
+    },
+    /** GET stat?root|folder&path: {mtime, size} of a file (the viewer reads a shown file again when it changed). */
+    'GET stat': (q) => {
+      const { dir } = place(q);
+      const st = fs.statSync(inside(dir, q.path), { throwIfNoEntry: false });
+      if (!st?.isFile()) throw Object.assign(new Error(`no file ${q.path}`), { status: 404 });
+      return { mtime: st.mtimeMs, size: st.size };
+    },
+    /**
      * GET files?root[&ignored=1]: every file of the project (git's: tracked and untracked, not
      * ignored; elsewhere a walk), for finding one by name. ignored=1: what git ignores too
      * (node_modules included; never .git, .atf), listed in `ignored`. Kept 5 s.

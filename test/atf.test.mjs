@@ -3362,6 +3362,15 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     assert.ok(fs.existsSync(path.join(elsewhere, 'keep.txt')));
     fs.unlinkSync(path.join(dir, 'linked'));
     fs.rmSync(elsewhere, { recursive: true });
+    // a file's time (the viewer reads a shown file again when it changed); its images, raster only
+    fs.writeFileSync(path.join(dir, 'pic.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    fs.writeFileSync(path.join(dir, 'pic.svg'), '<svg/>');
+    const st1 = await get(`/api/ws/files/stat?root=${encodeURIComponent(plan.root)}&path=pic.png`);
+    assert.equal(typeof st1.mtime, 'number');
+    const img = await fetch(`${base}/api/ws/files/image?root=${encodeURIComponent(plan.root)}&path=pic.png`, { headers: H });
+    assert.deepEqual([img.status, img.headers.get('content-type'), img.headers.get('content-disposition')?.split(';')[0]], [200, 'image/png', 'inline']);
+    assert.equal((await fetch(`${base}/api/ws/files/image?root=${encodeURIComponent(plan.root)}&path=pic.svg`, { headers: H })).status, 415, 'no SVG (it could run script)');
+    assert.equal((await fetch(`${base}/api/ws/files/image?root=${encodeURIComponent(plan.root)}&path=../x.png`, { headers: H })).status, 403);
     // a folder outside projects (browse_anywhere, on by default): the same routes by absolute path
     const loose = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-loose-'));
     fs.mkdirSync(path.join(loose, 'sub'));

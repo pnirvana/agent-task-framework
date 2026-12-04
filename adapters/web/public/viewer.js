@@ -56,7 +56,7 @@ const ATTRS = { A: ['href', 'title'], CODE: ['class'], SPAN: ['class'], PRE: ['c
 const safeHref = (h) => /^(https?:|mailto:|#)/i.test(h) || (!/^[a-z][a-z0-9+.-]*:/i.test(h) && !h.startsWith('//'));
 
 /** Markdown as sanitized DOM nodes. `onLink(href)` gets clicks on relative links (other files). */
-export function renderMarkdown(text, { onLink, breaks = false } = {}) {
+export function renderMarkdown(text, { onLink, breaks = false, image = null } = {}) {
   const html = marked.parse(text, { breaks });
   const doc = new DOMParser().parseFromString(`<div>${html}</div>`, 'text/html'); // inert: nothing runs or loads
   const clean = (node) => {
@@ -76,7 +76,19 @@ export function renderMarkdown(text, { onLink, breaks = false } = {}) {
         continue;
       }
       if (el.tagName === 'IMG') {
-        // images are not fetched (no external requests, no file serving): their text instead
+        // images are not fetched (no external requests): their text instead; a page that can
+        // serve the document's own images says where (image(src): a URL, or null)
+        const src = el.getAttribute('src') || '';
+        let url = null;
+        try {
+          url = image && src && !/^[a-z][a-z0-9+.-]*:|^\/\//i.test(src) ? image(src) : null;
+        } catch {} // (an image the page cannot place: its text, as below)
+        if (url) {
+          el.setAttribute('src', url);
+          el.setAttribute('loading', 'lazy');
+          for (const a of [...el.attributes]) if (!['src', 'alt', 'title', 'loading'].includes(a.name)) el.removeAttribute(a.name);
+          continue;
+        }
         el.replaceWith(doc.createTextNode(`[${el.getAttribute('alt') || 'image'}: ${el.getAttribute('src') || ''}]`));
         continue;
       }

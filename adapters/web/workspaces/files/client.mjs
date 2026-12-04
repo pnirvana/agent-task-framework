@@ -272,10 +272,16 @@ export default function mount(host, atf) {
       } catch {}
     }
     if (root !== S.root) return;
+    // drawn again only when they changed (a plan changes all the time; a redraw of the file
+    // shown would move it)
+    const sig = JSON.stringify([[...marks], [...docs]]);
+    if (sig === marksSig) return;
+    marksSig = sig;
     S.marks = marks;
     S.docs = docs;
     draw();
   }
+  let marksSig = '';
   // folders holding changed files: a dot
   const changedUnder = (dir) => [...S.marks.keys()].some((p) => p.startsWith(dir + '/'));
 
@@ -1190,7 +1196,8 @@ export default function mount(host, atf) {
       if (changed) {
         lists.delete(`${root}\0false`), lists.delete(`${root}\0true`); // finding by name: the new list
         drawTree();
-        drawMain();
+        // the file shown: drawn again only if it is gone (its tab says so); else it stays as it is
+        if (S.tab && goneFromDisk(S.tab)) drawMain();
       }
     } finally {
       rereading = false;
@@ -1202,12 +1209,28 @@ export default function mount(host, atf) {
     return !!d?.entries && !d.more && !d.entries.some((e) => e.path === p);
   };
 
+  // the file shown, changed on disk (an agent, your editor, git): read again. Opened in your
+  // editor: read every 2 s; else when its time changed (a stat, cheap). Not while you select
+  // text in it (a redraw would take the selection away): after
+  const stats = new Map(); // path -> mtime seen
+  const readLater = new Set(); // changed while you selected in it: read when you are done
   setInterval(async () => {
     const path = S.tab;
-    if (!path || !S.editing.has(path) || document.hidden || !host.offsetParent) return;
-    const before = S.files.get(path);
+    if (!path || !S.root || document.hidden || !host.offsetParent) return;
+    const f = S.files.get(path);
+    if (!f || f === 'loading' || f.error || f.binary) return;
+    if (!S.editing.has(path)) {
+      const st = await atf.fetch(`stat?${placeQ(S.root)}&path=${encodeURIComponent(path)}`).catch(() => null);
+      if (!st || S.tab !== path) return;
+      const seen = stats.get(path);
+      stats.set(path, st.mtime);
+      if (!readLater.has(path) && (seen == null || seen === st.mtime)) return;
+    }
+    const sel = getSelection();
+    if (sel && !sel.isCollapsed && main.contains(sel.anchorNode)) return void readLater.add(path);
+    readLater.delete(path);
     const now = await readFile(path).catch(() => null);
-    if (!now || S.tab !== path || typeof now.text !== 'string' || now.text === before?.text) return;
+    if (!now || S.tab !== path || typeof now.text !== 'string' || now.text === f.text) return;
     S.files.set(path, now);
     drawMain();
   }, 2000);
@@ -1373,6 +1396,12 @@ export default function mount(host, atf) {
     else if (f.binary) body = el('p', { class: 'fx-meta' }, 'A binary file: not shown.');
     else if (md && S.mode.get(path) === 'rendered')
       body = atf.render.markdown(f.text, {
+        // the document's own images (relative paths in the project): shown
+        image: (src) => {
+          const parts = path.split('/').slice(0, -1);
+          for (const x of decodeURIComponent(src.split(/[?#]/)[0]).split('/')) x === '..' ? parts.pop() : x && x !== '.' && parts.push(x);
+          return /\.(png|jpe?g|gif|webp)$/i.test(parts.at(-1) || '') ? `/api/ws/files/image?${placeQ(S.root)}&path=${encodeURIComponent(parts.join('/'))}` : null;
+        },
         onLink: (href) => {
           if (/^[a-z]+:/i.test(href)) return window.open(href, '_blank', 'noopener');
           const parts = path.split('/').slice(0, -1);
@@ -1390,11 +1419,24 @@ export default function mount(host, atf) {
     // focusable: a click into it gives it the focus (marked), the keys scroll it
     const keepFocus = main.contains(document.activeElement);
     const view = el('div', { class: 'fx-body', tabindex: '0' }, body);
+    // the same file, in the same way, drawn again (it changed on disk, the tree changed): where
+    // you were reading stays
+    const was = main.querySelector('.fx-body');
+    const same = was && main.dataset.shown === `${path}|${S.mode.get(path) ?? ''}|${S.diff.has(path)}`;
+    const top = same ? was.scrollTop : 0;
+    main.dataset.shown = `${path}|${S.mode.get(path) ?? ''}|${S.diff.has(path)}`;
     main.replaceChildren(tabs, head, view);
+    if (top) view.scrollTop = top;
     if (keepFocus) view.focus({ preventScroll: true });
     if (dv) diffCursor(view, dv, path, head.querySelector('.fx-pos'));
     else if (md && S.mode.get(path) === 'rendered' && f?.text != null) blockCursor(view, body, path, head.querySelector('.fx-pos'));
     else cursorOn(view, codeEl, path, lineCount, head.querySelector('.fx-pos'));
+    // (the cursor shows its line in the next frame: then back to where you were reading; an
+    // image that loads later makes the page longer: there again, if not reached yet)
+    if (top) {
+      requestAnimationFrame(() => view.isConnected && (view.scrollTop = top));
+      for (const img of view.querySelectorAll('img')) if (!img.complete) img.addEventListener('load', () => view.isConnected && view.scrollTop < top && (view.scrollTop = top), { once: true });
+    }
   }
 
   // ---- the plans changed: the focus may pick another project; what tasks changed, again (at most every 5 s)

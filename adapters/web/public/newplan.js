@@ -144,7 +144,8 @@ function showWhere(v) {
   const input = page?.querySelector('.np-name');
   if (!input) return;
   if (document.activeElement !== input) input.value = f.name;
-  const base = f.place ? d.places.find((p) => p.name === f.place)?.dir : d.projectsDir.dir;
+  // as you wrote it in the settings (~/atf/projects), not the absolute path
+  const base = f.place ? d.places.find((p) => p.name === f.place)?.shown : d.projectsDir.shown;
   page.querySelector('.np-path').textContent = `${base}/${f.name || '…'}`;
   page.querySelector('.np-warn').textContent = !f.place && f.name && d.projectsDir.taken.includes(f.name) ? ' exists already: another name' : '';
 }
