@@ -147,14 +147,18 @@ show it, or they ask you). Two rules make that work:
   and do nothing for it, end your turn; you are woken when they resume it (then go on
   from where it stands). Pause or resume it only when they ask (`atf plan status paused
   --relay "<their words>"`, `atf plan status active`).
-- **Every answer also goes through ATF.** The human is often not watching your chat
-  (another plan, other work): only what is under "needs you" reaches them. So whenever a
-  turn the human started (a prompt, or their input from `atf wait`) ends:
-  - **with a question for them**: ask it through ATF as well, on its task (`atf block T4
-    --for human -m "…" --recommend "…"`) or, when it belongs to no task, `atf plan ask`;
+- **What needs the human goes through ATF.** The human is often not watching your chat
+  (another plan, other work); their tools show when your turn ends, but only ATF carries
+  what you need from them. So when a turn the human started (a prompt, or their input from
+  `atf wait`) ends:
+  - **with a question for them**: ask it through ATF, always, on its task (`atf block T4
+    --for human -m "…" --recommend "…"`) or, when it belongs to no task, `atf plan ask`.
+    A question only in your chat is easily missed; never put a question in a reply;
   - **with an answer or a result** (you did what they asked, found something out,
-    decided): `atf plan reply "<the answer or result in a sentence or two>"`. It stays
-    under "needs you" until they read it or write again; a newer reply replaces it.
+    decided): `atf plan reply "<the answer or result in a sentence or two>"`, so they can
+    read it without your terminal. It is for their information (no action), shown with the
+    plan until they read it; a newer reply replaces it. A turn that only acknowledges or
+    changes nothing for them needs none.
   A turn you were woken for, that ends with nothing for them, adds nothing. `atf wait`
   reminds you when the human spoke and got no answer through ATF.
   What you write there (replies, questions, notes, instructions) is shown as Markdown:

@@ -774,3 +774,14 @@ textarea.vi-normal::selection, input.vi-normal::selection { background: var(--fg
 /* the keyboard's cursor in the lists (nav.js): the row, and the list it is in */
 .kcur { box-shadow: inset 3px 0 0 var(--accent), inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); background: color-mix(in srgb, var(--accent) 9%, transparent); }
 .panel.kpanel > header { color: var(--accent); }
+
+/* news from a coordinator (it answered you, or ended a turn) since you looked at the plan */
+.pill.news { color: var(--crust); background: var(--accent); border-color: var(--accent); cursor: pointer; }
+#flight .grp-h.news::before { content: ''; position: absolute; left: -5px; top: -1px; bottom: 0; width: 5px; border-radius: 7px 0 0 0; background: var(--accent); }
+.cchip.cnews { color: var(--crust); background: var(--accent); font-weight: 600; }
+.cchip.cnews:hover { filter: brightness(1.1); background: var(--accent); color: var(--crust); }
+.grp-h .cchip.cnews { flex: none; max-width: none; }
+.summary .pill.news b { color: inherit; }
+
+/* a reply opened from the top bar outside the cockpit: the same floating pane, on its own (no Needs you beside it) */
+#needs-peek.alone { left: 0; }

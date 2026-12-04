@@ -86,8 +86,9 @@ Setup / plans
                                         (coordinator) handoff to the next coordinator session
   atf plan ask "<question>"             (coordinator) a question for the human about the whole plan
   atf plan reply "<answer or result>"   (coordinator) your answer to the human, in a sentence or
-                                        two: under "needs you" until they read it (every turn
-                                        the human started that ends without a question)
+                                        two: for their information, shown with the plan until
+                                        they read it (a turn the human started that ends with
+                                        a result; a question: atf plan ask / atf block)
   atf plan note "<text>" [--kind K] [--for human]   a plan-level note
   atf plan session <ref> [--kind K]     record the coordinator's session (launchers)
   atf whoami                            who ATF thinks you are: identity, role and why, plan
@@ -217,8 +218,9 @@ Viewing
                                         With $ATF_WAKE set (a harness wakes the agent, e.g. the
                                         pi extension), it does not block: it reports what needs
                                         you now, else tells you to end your turn.
-  atf wait --new                        (harness) block until something not reported yet needs
-                                        the actor: wakes an idle agent once per item
+  atf wait --new                        (harness only) block until something not reported yet
+                                        needs the actor: wakes an idle agent once per item. An
+                                        agent under a waking harness ($ATF_WAKE) gets a plain wait
   atf wait --task T1,T2 [--status S,..] wait for specific tasks to reach a status
   atf validate
 
@@ -1040,7 +1042,7 @@ const commands = {
       const forWho = sub === 'ask' || sub === 'reply' ? 'human' : FLAGS.for;
       if (forWho && !BLOCK_FOR.includes(forWho)) die(`--for must be one of ${BLOCK_FOR.join(', ')}`);
       transact(root, planId, actor, () => [{ type: 'plan.note', data: { kind, message, ...(forWho ? { for: forWho } : {}), ...(relay ? { relayed: relay } : {}) } }]);
-      return out({ ok: true }, sub === 'ask' ? `asked the human ${dim('(shown under "needs you"; their answer wakes the coordinator)')}` : sub === 'reply' ? `told the human ${dim('(shown under "needs you" until they read it)')}` : dim('ok'));
+      return out({ ok: true }, sub === 'ask' ? `asked the human ${dim('(shown under "needs you"; their answer wakes the coordinator)')}` : sub === 'reply' ? `told the human ${dim('(for their information, shown with the plan until they read it)')}` : dim('ok'));
     }
     if (sub === 'session') {
       // the coordinator's session, so the plan can be resumed with it (launchers record it)
@@ -1735,7 +1737,10 @@ const commands = {
     const timeout = FLAGS.timeout ? Number(FLAGS.timeout) : 0;
     // --new: a harness waits for the agent while it is idle and wakes it with the report;
     // only what the last report did not contain counts (no wake loop on an item left open)
-    const onlyNew = !!FLAGS.new && !explicit;
+    // (the harness's own: it runs it with ATF_WAKE taken away. An agent in a waking harness
+    // that runs it itself would block its turn, shown as working: it is a plain wait then,
+    // which reports, arms the harness and tells it to end its turn)
+    const onlyNew = !!FLAGS.new && !explicit && !process.env.ATF_WAKE;
     // $ATF_WAKE (set by such a harness, naming its arm file): the agent's own wait does not
     // block; it reports what is there and arms the harness, which wakes the agent later
     const wake = !onlyNew && !FLAGS.since && process.env.ATF_WAKE && actor.role === 'coordinator' ? process.env.ATF_WAKE : null;
@@ -1769,7 +1774,7 @@ const commands = {
         if (human && ['task.note', 'plan.note', 'task.status', 'plan.status'].includes(e.type) && e.data?.kind !== 'seen') spoke = e.seq;
         else if (e.actor?.id === actor.id && ((e.type === 'plan.note' && ['reply', 'question'].includes(e.data?.kind)) || (e.type === 'task.status' && e.data?.status === 'blocked' && e.data?.for === 'human'))) answered = e.seq;
       }
-      return spoke > answered ? 'the human spoke to you and has no answer through ATF yet: before you end your turn, `atf plan reply "<your answer or result, in a sentence or two>"`, or ask (`atf block <task> --for human` / `atf plan ask`), so it shows under "needs you"' : null;
+      return spoke > answered ? 'the human spoke to you and has no answer through ATF yet: before you end your turn, `atf plan reply "<your answer or result, in a sentence or two>"`, or, for a question, ask (`atf block <task> --for human` / `atf plan ask`): your chat alone is easily missed' : null;
     })();
     const finish = (st, attention, events, note) => {
       fs.unwatchFile(p);

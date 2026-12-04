@@ -1553,7 +1553,14 @@ test('wait with a waking harness: does not block, arms it; --new wakes once per 
   assert.deepEqual(r.attention.map((x) => x.task), ['T1', 'T2']);
   // the waiter registration is gone when the wait ends
   const cursors = fs.readdirSync(path.join(dir, '.atf', 'plans', a.plan, 'cursors'));
-  assert.ok(!cursors.some((f) => f.endsWith('.waiter')), cursors.join(','));
+  assert.ok(!cursors.some((f) => f.endsWith('.waiter')), cursors.join(','));  // the agent itself running --new under the waking harness: a plain wait (reports, arms),
+  // never a block that keeps its turn going
+  fs.rmSync(arm);
+  const t0 = Date.now();
+  r = run(['wait', '--new', '--timeout', '600000'], wake);
+  assert.ok(Date.now() - t0 < 5000, 'returned at once');
+  assert.ok(r.armed || r.attention?.length, JSON.stringify(r));
+  assert.ok(fs.existsSync(arm), 'the harness armed');
 });
 
 test('§13: relayed human decisions, --recommend, brief, inbox --for', () => {

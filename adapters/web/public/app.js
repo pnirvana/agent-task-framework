@@ -533,10 +533,16 @@ function renderView(v, el) {
   }
   renderTab(v, el);
 }
-const drawer = createDrawer({ host: $('#drawer'), render: renderView, head: headOf, onChange: () => markOpen() });
+const drawer = createDrawer({ host: $('#drawer'), render: renderView, head: headOf, onChange: () => (markOpen(), sawCurrent()) });
 // outside the cockpit, an item of Needs you opens beside the slide-in, over the workspace (its
 // own details stay as they are)
-const peek = createDrawer({ host: $('#needs-peek'), render: renderView, head: headOf, nav: false, onChange: () => markOpen() });
+const peek = createDrawer({ host: $('#needs-peek'), render: renderView, head: headOf, nav: false, onChange: () => (markOpen(), sawCurrent()) });
+/** The plan of what the details show now: looked at (its news read). */
+function sawCurrent() {
+  if (!S.ov) return;
+  const v = (peek.isOpen() && peek.current()) || (drawer.isOpen() && drawer.current());
+  if (v?.pk) sawPlan(planByKey(v.pk));
+}
 const refreshTab = (v) => (drawer.refresh((x) => x.key === v.key), peek.refresh((x) => x.key === v.key));
 
 // ---------------------------------------------------------------- workspaces
@@ -551,7 +557,7 @@ const wsSettingsFns = []; // {ws, fn}: atf.on('settings', fn) // panels workspac
 const FRAME_KEYS = new Set(['n', 'F', 'f', 'C', 'g', ',', '?', '>', 's', 'S', 'N', 'm', 'c', 'a', 'x', 'r', 'L', 'd', 'o', '[', ']', 'Escape']);
 const ws = createWorkspaces({
   onSwitch: () => (render(), terms.refit()),
-  onNeeds: () => (ws.needsOpen() || peek.close(), store.set('needsOpen', ws.needsOpen()), renderRail()),
+  onNeeds: () => (ws.needsOpen() || peek.close(), $('#needs-peek').classList.remove('alone'), store.set('needsOpen', ws.needsOpen()), renderRail()),
   // a workspace switched off: its keys, commands, panels and context go
   forget: (n) => {
     for (const arr of [wsKeys, wsCommands, wsPanels, wsSettingsFns]) for (let i = arr.length - 1; i >= 0; i--) if (arr[i].ws === n) arr.splice(i, 1);
@@ -976,6 +982,9 @@ function showTerminal(id, focus = false) {
   if (document.body.classList.contains('terms-hidden')) toggleTerminals(true);
   S.pane = id;
   renderTerminals();
+  // a coordinator's terminal: its plan looked at
+  const p = S.ov ? openPlans().find((x) => coordAgentOf(x)?.handle === id) : null;
+  if (p) sawPlan(p);
   if (focus && !id.startsWith('ph#')) requestAnimationFrame(() => terms.focus(id));
 }
 function toggleTerminals(show = document.body.classList.contains('terms-hidden')) {
@@ -1006,9 +1015,93 @@ function render() {
  * The top bar: what needs you (in front, in colour), what is in progress, the plans; in focus
  * the focused plan, and what needs you in the others (a click: which, and go there).
  */
+// ---------------------------------------------------------------- news from the coordinators
+// A plan has news when its coordinator answered you (atf plan reply) or ended a turn (busy at
+// least NEWS_TURN_MS, then idle) since you last looked at the plan: its details, its
+// coordinator's terminal, the reply. Shown in the top bar (every workspace) and on its head
+// in In flight; nothing to switch on or off.
+const NEWS_TURN_MS = 10_000;
+const seenAt = new Map(Object.entries(store.get('planSeen', {}))); // plan key -> when you last looked (ms)
+const turnEnd = new Map(Object.entries(store.get('turnEnded', {}))); // plan key -> when its coordinator last ended a turn
+const busy = new Map(); // plan key -> since when its coordinator works (this page saw it)
+const toldNews = new Set(); // news already toasted (key|ts)
+function newsOf(p) {
+  const r = repliesOf(p)[0];
+  const rts = r ? Date.parse(r.ts) : 0;
+  const tts = turnEnd.get(p.key) || 0;
+  const ts = Math.max(rts, tts);
+  if (!ts || ts <= (seenAt.get(p.key) || 0)) return null;
+  return { kind: rts >= tts ? 'reply' : 'turn', ts, reply: r ?? null };
+}
+/** You looked at the plan: its news are read. */
+function sawPlan(p) {
+  if (!p?.key) return;
+  const had = newsOf(p);
+  seenAt.set(p.key, Date.now());
+  store.set('planSeen', Object.fromEntries(seenAt));
+  if (had) renderSummary(), renderFlight();
+}
+/**
+ * You look at the plan right now: its details open in this page, the page in front. (Not its
+ * coordinator's terminal merely shown in the terminal panel: that is there in every workspace.)
+ */
+const lookingAt = (p) => !document.hidden && document.hasFocus() && ((drawer.isOpen() && drawer.current()?.pk === p.key) || (peek.isOpen() && peek.current()?.pk === p.key));
+/** The coordinators' turns, from their live status (working, then not): a turn ended. */
+function trackTurns() {
+  const now = Date.now();
+  for (const p of openPlans()) {
+    const st = coordAgentOf(p)?.status ?? 'off';
+    if (st === 'working') {
+      if (!busy.has(p.key)) busy.set(p.key, now);
+      continue;
+    }
+    const since = busy.get(p.key);
+    busy.delete(p.key);
+    if (since && now - since >= NEWS_TURN_MS) {
+      turnEnd.set(p.key, now);
+      store.set('turnEnded', Object.fromEntries(turnEnd));
+    }
+    // news as it comes: seen if you are looking at the plan then, else said; after that it
+    // stays until you look (open its details, its reply, its coordinator's terminal)
+    const n = newsOf(p);
+    const k = n && `${p.key}|${n.ts}`;
+    if (n && !toldNews.has(k)) {
+      toldNews.add(k);
+      if (S.ovLoaded && lookingAt(p)) seenAt.set(p.key, now), store.set('planSeen', Object.fromEntries(seenAt));
+      else if (S.ovLoaded) toast(`${planTitle(p)}: its coordinator ${n.kind === 'reply' ? 'answered you' : 'ended its turn'}`);
+    }
+  }
+  S.ovLoaded = true;
+}
+/** A plan's news shown: the reply, else its coordinator's terminal. */
+function openNews(p) {
+  const n = newsOf(p);
+  if (n?.reply && n.kind === 'reply') openItem(n.reply, p, { float: true });
+  else openCoordinator(p);
+  sawPlan(p);
+}
+/** The top bar: ↩ N while coordinators have news; a click lists them. */
+function newsButton() {
+  const ps = openPlans().filter(inFocus).map((p) => ({ p, n: newsOf(p) })).filter((x) => x.n).sort((a, b) => b.n.ts - a.n.ts);
+  if (!ps.length) return '';
+  return h(
+    'button',
+    { class: 'pill news', title: 'coordinators that answered you or ended a turn since you last looked at their plan: click for the list' },
+    h('b', {}, '↩ ', String(ps.length)),
+    ` new from coordinator${ps.length === 1 ? '' : 's'}`,
+    // (onclick below: the menu needs the event)
+  );
+}
+addEventListener('click', (e) => {
+  if (!e.target.closest?.('.pill.news')) return;
+  const ps = openPlans().filter(inFocus).map((p) => ({ p, n: newsOf(p) })).filter((x) => x.n).sort((a, b) => b.n.ts - a.n.ts);
+  if (ps.length === 1) return openNews(ps[0].p); // one: straight to it
+  menu(e, [...ps.map(({ p, n }) => ({ label: `${planTitle(p)} · ${n.kind === 'reply' ? 'answered you' : 'ended its turn'} ${ago(n.ts)} ago`, run: () => openNews(p) })), null, { label: 'Mark all as seen', run: () => ps.forEach(({ p }) => sawPlan(p)) }]);
+});
 function renderSummary() {
+  trackTurns();
   const all = openPlans();
-  const needsOf = (p) => p.attention.mine.length + orphansOf(p).length;
+  const needsOf = (p) => actOf(p).length + orphansOf(p).length; // (replies: apart, below)
   const n = all.reduce((a, p) => a + needsOf(p), 0);
   document.title = n ? `(${n}) ATF` : 'ATF';
   const fp = S.focus ? all.find((p) => p.id === S.focus) ?? null : null;
@@ -1021,7 +1114,8 @@ function renderSummary() {
     S.focus
       ? h('span', { class: 'focus', style: fp ? `--pc:${colourOf(fp)}` : '', title: 'only this plan shows: click for the focus menu (F): all plans, a new tab, a window', onclick: (e) => fp && focusMenu(fp, e.currentTarget) }, h('span', { class: 'mk' }), h('span', { class: 'fl' }, 'Focus'), h('b', {}, fp ? planTitle(fp) : `${S.focus} (not open)`), h('button', { class: 'icon', title: 'show all plans (F F)', onclick: (e) => (e.stopPropagation(), setFocus(null)) }, '×'))
       : '',
-    h('button', { class: `pill needs${here ? ' hot' : ''}`, title: here ? 'what needs you: Needs you' : 'nothing waits for you', onclick: showNeeds }, h('b', {}, here || '✓'), here ? ` need${here === 1 ? 's' : ''} you${S.focus ? ' here' : ''}` : S.focus ? ' nothing needs you here' : ' nothing needs you'),
+    h('button', { class: `pill needs${here ? ' hot' : ''}`, title: here ? 'what needs you: Needs you' : 'nothing waits for you', onclick: showNeeds }, h('b', {}, here || '✓'), here ? ` need${here === 1 ? 's' : ''} you${S.focus ? ' here' : ''}` : S.focus ? ' nothing needs you here' : ' nothing needs you', ),
+    newsButton(),
     others.length
       ? h('button', { class: 'pill other', title: 'what needs you in the plans out of focus: go there', onclick: (e) => menu(e, [...others.map((p) => ({ label: `${planTitle(p)}: ${needsOf(p)} need${needsOf(p) === 1 ? 's' : ''} you`, run: () => setFocus(p) })), null, { label: 'Show all plans', key: 'F', run: () => setFocus(null) }]) }, h('b', {}, others.reduce((a, p) => a + needsOf(p), 0)), ' in other plans')
       : '',
@@ -1051,6 +1145,16 @@ function planHead(p, extra = []) {
     h('span', { class: 'right' }, coordChip(p), extra, focusButton(p)),
   );
 }
+/** In flight's plan head: with news from its coordinator, its part of the border lit and the chip saying what. */
+function flightHead(p, extra) {
+  const head = planHead(p, extra);
+  const n = newsOf(p);
+  if (n) {
+    head.classList.add('news');
+    head.querySelector('.cchip')?.replaceWith(newsChip(p, n));
+  }
+  return head;
+}
 /** ◎ on a plan's header: only this plan (again: all of them). */
 const focusButton = (p) =>
   h('button', { class: `icon focusb${S.focus === p.id ? ' on' : ''}`, title: `${S.focus === p.id ? 'show all plans again' : 'focus on this plan: the others out of sight'} · shift+click: the focus menu (a new tab, a window) · F`, onclick: (e) => (e.stopPropagation(), e.shiftKey ? focusMenu(p, e.currentTarget) : setFocus(S.focus === p.id ? null : p)) }, '◎');
@@ -1074,6 +1178,11 @@ function coordChip(p) {
   const c = coordState(p);
   // none running: the dot alone (the plan's name keeps the room; the tooltip says it)
   return h('span', { class: `cchip${c.ca ? '' : ' off'}${c.cls === 'blocked' ? ' waits' : ''}`, title: `${c.tip} (C)`, onclick: (e) => (e.stopPropagation(), openCoordinator(p)) }, h('span', { class: `dot ${c.cls}` }), c.ca ? c.text : '');
+}
+/** In flight's chip while the coordinator has news for you: what it is, in place of its name; a click shows it. */
+function newsChip(p, n) {
+  const what = n.kind === 'reply' ? 'answered you' : 'ended its turn';
+  return h('span', { class: 'cchip cnews', title: `its coordinator ${what} ${ago(n.ts)} ago, since you last looked at this plan: click to see${n.reply ? ` (${first(mdPlain(n.reply.message), 120)})` : ''}`, onclick: (e) => (e.stopPropagation(), openNews(p)) }, '↩ ', what);
 }
 /** The plan you are at: the details', else the one in focus, else the shown terminal's, else the first that needs you. */
 function currentPlan() {
@@ -1115,6 +1224,8 @@ function needLabel(it, p) {
   // a question: who asks you (the question itself below, in full: needItem); the task it is on after it
   if (it.kind === 'question') return [h('b', {}, it.task), h('span', { class: 'asks' }, 'asks you'), t ? h('span', { class: 'dim' }, ` · ${t.title}`) : ''];
   if (it.kind === 'plan-question') return [h('span', { class: 'asks' }, 'The coordinator asks you')];
+  // a reply (in the replies, below what needs you): whose
+  if (it.kind === 'plan-reply') return [h('b', {}, it.actor ?? 'the coordinator'), h('span', { class: 'dim' }, `answered you · coordinator of ${planTitle(p)}`)];
   if (t) return [h('b', {}, t.id), parentPath(p, t), t.title];
   return [NEED[it.kind]?.[1] ?? it.kind];
 }
@@ -1175,10 +1286,13 @@ function actionsOfNeed(it, p, { inDetails = false } = {}) {
   }
 }
 /** What a Needs-you item opens: the item itself in the details, or the waiting agent's terminal. */
-function openItem(it, p) {
+function openItem(it, p, { float = false } = {}) {
   if (it.kind === 'coordinator' || it.kind === 'prompt') return showTerminal(it.pane, true);
   const { st, root, plan, key, ...snap } = it; // a copy, shown greyed once it no longer needs you
-  const d = ws.current() !== 'cockpit' && ws.needsOpen() ? peek : drawer;
+  // outside the cockpit: over the workspace, beside Needs you (or on its own: float, a reply from the top bar)
+  const over = ws.current() !== 'cockpit' && (ws.needsOpen() || float);
+  $('#needs-peek').classList.toggle('alone', over && !ws.needsOpen());
+  const d = over ? peek : drawer;
   return d.open({ key: `need#${it.nkey}`, kind: 'need', pk: p.key, nkey: it.nkey, task: it.task ?? null, snap }, { replace: d.current()?.kind === 'need' });
 }
 /** The items of a plan that a details view of an item looks up (they change with the plan). */
@@ -1325,12 +1439,19 @@ function orphansOf(p) {
     if (g.active && g.approval) out.push({ kind: 'approval', task: tid, actor: p.st.tasks[tid]?.owner, ts: g.since ? new Date(g.since).toISOString() : null, nkey: `approval|${p.key}|${tid}|${g.ref}`, message: `$ ${String(g.cmd ?? '').split('\n')[0]}` });
   return out;
 }
+/**
+ * What only informs you (a coordinator's reply): not in Needs you, not counted; a ↩ on the
+ * plan's coordinator chip (every plan head) opens it, until you mark it seen.
+ */
+const isInfo = (it) => it.kind === 'plan-reply';
+const actOf = (p) => p.attention.mine.filter((it) => !isInfo(it));
+const repliesOf = (p) => p.attention.mine.filter(isInfo);
 function renderNeeds() {
   const kids = [];
   const plans = planOrder();
   let n = 0;
   for (const p of plans) {
-    const items = [...p.attention.mine, ...orphansOf(p)].sort((a, b) => RANK[a.kind] - RANK[b.kind] || (a.ts || '').localeCompare(b.ts || ''));
+    const items = [...actOf(p), ...orphansOf(p)].sort((a, b) => RANK[a.kind] - RANK[b.kind] || (a.ts || '').localeCompare(b.ts || ''));
     n += items.length;
     if (!items.length) continue;
     kids.push(h('section', { class: 'pgrp', style: `--pc:${colourOf(p)}` }, planHead(p, [h('span', { class: 'n c-red' }, String(items.length))]), h('div', { class: 'grp-body' }, items.map((it) => needItem(it, p)))));
@@ -1674,7 +1795,7 @@ function renderFlight() {
       h(
         'section',
         { class: 'pgrp', style: `--pc:${colourOf(p)}` },
-        planHead(p, [h('span', { class: 'bar', title: `${pct}%` }, h('i', { style: `width:${pct}%` })), `${fin}/${leaves.length} done`]),
+        flightHead(p, [h('span', { class: 'bar', title: `${pct}%` }, h('i', { style: `width:${pct}%` })), `${fin}/${leaves.length} done`]),
         h(
           'div',
           { class: 'pfacts' },
@@ -2086,9 +2207,11 @@ function notifyCheck() {
   if (later) notifyTimer = setTimeout(notifyCheck, SETTLE_MS);
   if (!due.length) return;
   const plans = new Set(due.map((d) => planTitle(d.p)));
-  const head = due.length === 1 ? `ATF · ${planTitle(due[0].p)}` : `ATF · ${due.length} things need you${plans.size === 1 ? ` · ${[...plans][0]}` : ''}`;
+  const head = due.length === 1 ? `ATF · ${planTitle(due[0].p)}` : `ATF · ${due.length} new${plans.size === 1 ? ` · ${[...plans][0]}` : ''}`;
   const body = due.map((d) => (plans.size > 1 ? `${planTitle(d.p)}: ` : '') + d.it.text).join(' · ');
-  if (notifyOn() && (document.hidden || !document.hasFocus())) {
+  // only replies (for your information): said in the page, no system notification
+  const quiet = due.every((d) => isInfo(d.it));
+  if (!quiet && notifyOn() && (document.hidden || !document.hasFocus())) {
     const n = new Notification(head, { body, tag: due.length === 1 ? due[0].it.nkey : 'atf' });
     n.onclick = () => (window.focus(), openItem(due[0].it, due[0].p), n.close());
   } else toast(body);
@@ -2248,7 +2371,10 @@ $('#newplan-open').onclick = () => openNewPlan();
 addEventListener(
   'pointerdown',
   (e) => {
-    if (!ws.needsOpen() || e.button !== 0) return;
+    if (e.button !== 0) return;
+    // a reply floated on its own over a workspace (from the top bar): a click elsewhere closes it
+    if (!ws.needsOpen() && peek.isOpen() && $('#needs-peek').classList.contains('alone') && !e.target.closest?.('#needs-peek, #summary, .menu, dialog, #palette, #toast')) return peek.close();
+    if (!ws.needsOpen()) return;
     if (e.target.closest?.('#needs-slide, #needs-peek, #rail, #summary, .menu, dialog, #palette, #toast')) return;
     ws.toggleNeeds(false);
   },
