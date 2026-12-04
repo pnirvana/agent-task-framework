@@ -84,9 +84,10 @@ export const AGENT_KINDS = {
   // ATF_WAKE from the environment (wakeEnv): an extension cannot set the agent's env.
   copilot: { agentDef: ['--agent', '{agent}'], start: ['--experimental', '--session-id', '{newsession}'], resume: ['--experimental', '--resume', '{session}'], prompt: ['-i', '{prompt}'], wakeEnv: true, nativeSkill: true, model: ['--model', '{model}'], thinking: ['--reasoning-effort', '{thinking}'], levels: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] },
   codex: { start: [], resume: ['resume', '{session}'], prompt: ['{prompt}'], model: ['-m', '{model}'], thinking: ['-c', 'model_reasoning_effort={thinking}'], levels: ['minimal', 'low', 'medium', 'high'] },
-  // opencode: the ATF plugin (live view) through its config env; sessions are opencode's
-  // own ids (not known at start): agents start fresh from the task's checkpoint
-  opencode: { agentDef: ['--agent', '{agent}'], start: [], env: { OPENCODE_CONFIG_CONTENT: '{opencodeConfig}' }, prompt: ['--prompt', '{prompt}'], nativeSkill: true, model: ['--model', '{model}'] },
+  // opencode: the ATF plugin (live view; the coordinator's wake, which reads ATF_WAKE from
+  // the environment: wakeEnv) through its config env; sessions are opencode's own ids (not
+  // known at start): agents start fresh from the task's checkpoint
+  opencode: { agentDef: ['--agent', '{agent}'], start: [], env: { OPENCODE_CONFIG_CONTENT: '{opencodeConfig}' }, prompt: ['--prompt', '{prompt}'], wakeEnv: true, nativeSkill: true, model: ['--model', '{model}'] },
 };
 
 export function agentKinds(backend) {

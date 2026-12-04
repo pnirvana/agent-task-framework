@@ -18,11 +18,99 @@
 //                                                  its screen (sessions)
 // It does nothing outside an ATF plan (ATF_DIR, ATF_PLAN), and for a coordinator only its
 // subagents' commands count (its own have no task).
+//
+// The coordinator's wake (as pi's and Copilot's extensions): with $ATF_WAKE set (the
+// launcher sets it for an opencode coordinator), its own `atf wait` does not block: it
+// reports what needs it now or tells it to end its turn. While its session is idle, this
+// plugin runs `atf wait --new` in the background and sends the report as a prompt: the
+// coordinator idles (promptable, shown as idle) instead of blocking in `atf wait`. Your
+// own prompt cancels the background wait; it starts again when the session is idle.
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createObserver } from '../../src/live-observer.mjs';
 import { writeAgentStatus } from '../../src/live.mjs';
 
+const ATF_CLI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../bin/atf.mjs');
+const NODE = 'node'; // (process.execPath is opencode's own binary)
+
+/** The coordinator's wake: {event} hooks, or null (not an ATF coordinator, no client to prompt with). */
+function wakeOf(ctx) {
+  const E = process.env;
+  if (E.ATF_ROLE !== 'coordinator' || !E.ATF_DIR || !E.ATF_PLAN || !E.ATF_ACTOR || !E.ATF_WAKE || !ctx.client?.session?.promptAsync) return null;
+  const armFile = E.ATF_WAKE;
+  const envArm = { root: E.ATF_DIR, plan: E.ATF_PLAN, actor: E.ATF_ACTOR, role: 'coordinator' };
+  const readArm = () => {
+    try {
+      const a = JSON.parse(fs.readFileSync(armFile, 'utf8'));
+      return a?.root && a?.plan && a?.actor ? a : envArm;
+    } catch {
+      return envArm;
+    }
+  };
+  let child = null;
+  let main = null; // the coordinator's session (not a subagent's)
+  let idle = false;
+  const children = new Set();
+  const stop = () => {
+    if (child) child.removeAllListeners('close'), child.kill('SIGTERM');
+    child = null;
+  };
+  const start = () => {
+    if (child || !idle || !main) return;
+    const arm = readArm();
+    const env = { ...process.env, ATF_DIR: arm.root, ATF_PLAN: arm.plan, ATF_ACTOR: arm.actor, ATF_ROLE: arm.role || 'coordinator', NO_COLOR: '1' };
+    delete env.ATF_WAKE; // this one blocks
+    let out = '';
+    const c = spawn(NODE, [ATF_CLI, 'wait', '--new', '--plan', arm.plan], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    child = c;
+    c.stdout?.on('data', (d) => (out += d));
+    c.stderr?.on('data', (d) => (out += d));
+    c.on('error', () => child === c && (child = null));
+    c.on('close', (code) => {
+      if (child !== c) return;
+      child = null;
+      const report = out.trim();
+      if (code !== 0 || !report || !idle || !main) return; // e.g. the plan is gone: again on the next idle
+      ctx.client.session
+        .promptAsync({ path: { id: main }, body: { parts: [{ type: 'text', text: `[ATF] Something needs you in plan ${arm.plan}:\n\n${report}\n\nHandle it (atf skill, coordinator part). When you are done, run \`atf wait\`, then end your turn with your message for the human (what you did, what waits for them).` }] } })
+        .catch(() => {});
+    });
+  };
+  process.once('exit', stop);
+  return {
+    event: ({ event }) => {
+      const p = event?.properties ?? {};
+      if ((event.type === 'session.created' || event.type === 'session.updated') && p.info?.parentID) children.add(p.info.id);
+      const sid = p.sessionID;
+      if (!sid || children.has(sid)) return;
+      const nowIdle = event.type === 'session.idle' || (event.type === 'session.status' && p.status?.type === 'idle');
+      const busy = event.type === 'session.status' && p.status?.type && p.status.type !== 'idle';
+      if (nowIdle) (main = sid), (idle = true), start();
+      else if (busy) (main = sid), (idle = false), stop();
+    },
+  };
+}
+
 export const AtfLivePlugin = async (ctx = {}) => {
   if (!process.env.ATF_DIR || !process.env.ATF_PLAN) return {};
+  const live = await livePlugin(ctx);
+  const wake = wakeOf(ctx);
+  if (!wake) return live;
+  return {
+    ...live,
+    event: async (x) => {
+      try {
+        wake.event(x);
+      } catch {}
+      return live.event?.(x);
+    },
+  };
+};
+
+/** The live view (above): what the agent runs, its status. */
+async function livePlugin(ctx) {
   const obs = createObserver({ actor: process.env.ATF_ROLE === 'coordinator' ? null : process.env.ATF_ACTOR || null });
   if (!obs) return {};
   const children = new Set(); // child sessions (subagents)

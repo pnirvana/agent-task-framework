@@ -1529,7 +1529,7 @@ test('herdr board: a plan note goes to the plan in scope; N writes one from ever
 });
 
 test('wait with a waking harness: does not block, arms it; --new wakes once per new item', () => {
-  const { dir, run, runFail } = sandbox();
+  const { dir, run, runFail, env } = sandbox();
   const arm = path.join(dir, 'arm.json');
   const wake = { ATF_WAKE: arm };
   // nothing needs the coordinator: it is told to end its turn, the harness is armed
@@ -1561,6 +1561,17 @@ test('wait with a waking harness: does not block, arms it; --new wakes once per 
   assert.ok(Date.now() - t0 < 5000, 'returned at once');
   assert.ok(r.armed || r.attention?.length, JSON.stringify(r));
   assert.ok(fs.existsSync(arm), 'the harness armed');
+  // all tasks finished: said once, then nothing needs it (the plan may stay open): each
+  // report under the harness ends by telling it to end its turn, never to wait itself
+  run(['cancel', 'T1', '-m', 'not needed']);
+  run(['cancel', 'T2', '-m', 'not needed']);
+  const say = (extra) => execFileSync('node', [ATF, 'wait', ...extra], { cwd: dir, env: { ...env, ...wake, NO_COLOR: '1' } }).toString();
+  const first = say([]);
+  assert.match(first, /all tasks are finished/);
+  assert.match(first, /end your turn/i);
+  const again = say([]);
+  assert.doesNotMatch(again, /all tasks are finished/, 'not repeated');
+  assert.match(again, /End your turn/);
 });
 
 test('§13: relayed human decisions, --recommend, brief, inbox --for', () => {
@@ -1653,6 +1664,9 @@ test('§13.7: atf dispatch for subagents in the coordinator\'s harness (--as)', 
   run(['add', 'Docs', '--dep', 'T1']);
   assert.match(runFail(['dispatch', 'T2']).error, /not ready/);
   assert.match(runFail(['dispatch', 'T1'], { ATF_ACTOR: 'w1', ATF_ROLE: 'subagent' }).error, /only the coordinator/);
+  // where ATF starts agents itself, spawn (an agent the coordinator does not wait for)
+  assert.match(runFail(['dispatch', 'T1', '--name', 'Backend'], { ATF_BACKEND: 'sessions' }).error, /atf spawn T1 --name Backend is available here \(sessions\)/);
+  assert.equal(run(['show', 'T1']).assignee, null, 'nothing assigned');
   const d = run(['dispatch', 'T1', '--name', 'Backend']);
   assert.equal(d.name, 'backend');
   assert.equal(run(['show', 'T1']).assignee, 'backend');
@@ -2078,6 +2092,41 @@ test('§14 live: Copilot adapter (background subagent, command moved to the back
   assert.equal(runs.length, 1);
   assert.deepEqual([runs[0].kind, runs[0].exit, runs[0].actor], ['maven', 1, 'backend']);
   assert.match(fs.readFileSync(runs[0].ref, 'utf8'), /Building core[\s\S]*BUILD FAILURE/);
+});
+
+test('opencode coordinator: the plugin wakes it (idle: atf wait --new in the background, the report as a prompt)', async () => {
+  const { run, dir, env } = sandbox();
+  const root = path.join(dir, '.atf');
+  const plan = fs.readdirSync(path.join(root, 'plans'))[0];
+  const prompts = [];
+  const client = { session: { promptAsync: async (o) => (prompts.push(o), {}) } };
+  const until = async (f, ms = 8000) => {
+    for (const t0 = Date.now(); Date.now() - t0 < ms; await new Promise((r) => setTimeout(r, 100))) if (f()) return true;
+    return false;
+  };
+  await withEnv({ ATF_DIR: root, ATF_PLAN: plan, ATF_ACTOR: 'lead', ATF_ROLE: 'coordinator', ATF_WAKE: path.join(dir, 'wake.json'), ATF_REGISTRY: env.ATF_REGISTRY, ATF_SESSIOND_SOCKET: env.ATF_SESSIOND_SOCKET }, async () => {
+    const { AtfLivePlugin } = await import('../adapters/opencode/atf.mjs');
+    const hooks = await AtfLivePlugin({ directory: dir, client });
+    // its turn, then idle: the plugin waits in the background
+    await hooks.event({ event: { type: 'session.status', properties: { sessionID: 'ses1', status: { type: 'busy' } } } });
+    await hooks.event({ event: { type: 'session.idle', properties: { sessionID: 'ses1' } } });
+    await new Promise((r) => setTimeout(r, 800));
+    assert.equal(prompts.length, 0, 'nothing needs it yet');
+    // something needs the coordinator: it is prompted, in its own session, with the report
+    run(['add', 'Build it']);
+    assert.ok(await until(() => prompts.length === 1), 'woken');
+    assert.equal(prompts[0].path.id, 'ses1');
+    assert.match(prompts[0].body.parts[0].text, /T1/);
+    // a subagent's session never counts as the coordinator's
+    await hooks.event({ event: { type: 'session.created', properties: { info: { id: 'kid', parentID: 'ses1' } } } });
+    await hooks.event({ event: { type: 'session.idle', properties: { sessionID: 'kid' } } });
+    // its turn (handles it), idle again: T1 was reported already, no wake loop
+    await hooks.event({ event: { type: 'session.status', properties: { sessionID: 'ses1', status: { type: 'busy' } } } });
+    await hooks.event({ event: { type: 'session.idle', properties: { sessionID: 'ses1' } } });
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.equal(prompts.length, 1, 'not again for the same item');
+    await hooks.event({ event: { type: 'session.status', properties: { sessionID: 'ses1', status: { type: 'busy' } } } }); // (the background wait ends)
+  });
 });
 
 test('§14 live: opencode plugin (bash parts, exit code, child sessions)', async () => {

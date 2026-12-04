@@ -129,7 +129,8 @@ on the plan while it is active: wait with `atf wait`; never end your turn to ask
 human something (ask through ATF, step 6, and keep waiting). **If `atf wait` says "End
 your turn: you will be woken"**, your harness waits for you (e.g. the pi extension): end
 your turn right away; you are woken with the report when something needs you, and the
-human can prompt you meanwhile. Otherwise `atf wait` blocks: run it in a loop.
+human can prompt you meanwhile. Do not try to wait anyway (`atf wait --new` is the
+harness's own). Otherwise `atf wait` blocks: run it in a loop.
 
 **Your chat is where the human works with you.** They answer your questions, review and
 give directions here, and see what waits for them next to the chat (their harness may

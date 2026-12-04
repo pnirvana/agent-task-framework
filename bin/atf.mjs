@@ -218,9 +218,10 @@ Viewing
                                         With $ATF_WAKE set (a harness wakes the agent, e.g. the
                                         pi extension), it does not block: it reports what needs
                                         you now, else tells you to end your turn.
-  atf wait --new                        (harness only) block until something not reported yet
-                                        needs the actor: wakes an idle agent once per item. An
-                                        agent under a waking harness ($ATF_WAKE) gets a plain wait
+  atf wait --new                        (harness only: the pi, Copilot and opencode extensions
+                                        run it for an idle coordinator) block until something
+                                        not reported yet needs the actor. Never run it yourself:
+                                        when atf wait says to end your turn, end it
   atf wait --task T1,T2 [--status S,..] wait for specific tasks to reach a status
   atf validate
 
@@ -1521,6 +1522,12 @@ const commands = {
     if (actor.role !== 'coordinator' && !FLAGS.force) die('only the coordinator dispatches tasks (use --force)');
     const s = loadPlan(root, planId);
     const t = requireTask(s, pos[0]);
+    // where ATF starts agents itself (herdr, its session daemon), spawn: a fresh agent in its
+    // own session that the coordinator does not wait for. A harness's own subagent runs
+    // inside the coordinator's turn (opencode's task tool: in the foreground, the
+    // coordinator busy until it is done) and is not shown as an agent of the plan
+    const backend = backendName(process.env, sessionsDaemonUp);
+    if (backend && !FLAGS.force) die(`atf spawn ${t.id}${FLAGS.name ? ` --name ${FLAGS.name}` : ''} is available here (${backend}): use it. It starts a fresh agent in its own session, and you do not wait for it. atf dispatch is only for where atf spawn is not (--force to dispatch anyway)`);
     const eff = t.rollup_status ?? t.status;
     if (['done', 'cancelled'].includes(eff)) die(`${t.id} is already ${eff}`);
     if (!t.children.length && t.status === 'todo' && !t.ready && !FLAGS.early)
@@ -1749,7 +1756,8 @@ const commands = {
         fs.writeFileSync(wake, JSON.stringify({ root, plan: planId, actor: actor.id, role: actor.role, at: new Date().toISOString() }));
       } catch {}
     };
-    const seen = onlyNew ? readSeen(root, planId, actor.id) : null;
+    const seen = onlyNew || wake ? readSeen(root, planId, actor.id) : null;
+    const ALL_DONE = 'all tasks are finished: ask the human whether to close the plan (closing is their decision)';
     if (onlyNew) registerWaiter(root, planId, actor.id);
     const now0 = loadPlan(root, planId);
     // Where to report from. Explicit --since wins. Otherwise (default mode) from this
@@ -1783,6 +1791,9 @@ const commands = {
         writeSeen(root, planId, actor.id, [...attention.map(keyOf), ...(note ? [`note:${note}`] : [])]);
       }
       if (wake && !explicit) armWake();
+      // under a waking harness the report ends by saying what to do next: handle it, then end
+      // the turn (an agent told only "all tasks are finished" went looking for a blocking wait)
+      const next = wake && !explicit ? dim('Handle what is above, then end your turn: you will be woken when something new needs you. Do not wait yourself.') : null;
       const human = [
         replyReminder && yellow(`reminder: ${replyReminder}`),
         note,
@@ -1792,8 +1803,9 @@ const commands = {
             : `${bold(a.task)} ${['ready', 'unblocked', 'dispatch'].includes(a.reason) ? green(a.reason) : magenta(a.reason)}${a.reason === 'changes' ? dim(' (see atf show: feedback)') : ''}  ${st.tasks[a.task]?.title ?? ''}${a.reason === 'unblocked' ? dim(` (was blocked on ${st.tasks[a.task].blocked_on.join(',')}: start a new agent for it)`) : ''}${a.reason === 'human' ? dim(` (the human wrote: ${st.tasks[a.task].human_input.map((n) => n.message).join(' | ').slice(0, 200)}; decide and act, then reply or note on the task)`) : ''}`,
         ),
         ...events.map(renderEvent),
+        next,
       ].filter(Boolean);
-      out({ ok: true, attention, events, cursor: st.last_seq, ...(note ? { note } : {}), ...(replyReminder ? { reminder: replyReminder } : {}) }, human.join('\n'));
+      out({ ok: true, attention, events, cursor: st.last_seq, ...(note ? { note } : {}), ...(replyReminder ? { reminder: replyReminder } : {}), ...(wake && !explicit ? { armed: true } : {}) }, human.join('\n'));
       process.exit(0);
     };
 
@@ -1846,11 +1858,13 @@ const commands = {
         // then lists everything that needs the actor, old and new
         const fresh = attention.filter((a) => !seen.has(keyOf(a)));
         if (news.length || fresh.length) return finish(st, attention, news);
-        if (allDone && !seen.has('note:all tasks are finished: ask the human whether to close the plan (closing is their decision)')) return finish(st, attention, [], 'all tasks are finished: ask the human whether to close the plan (closing is their decision)');
+        if (allDone && !seen.has(`note:${ALL_DONE}`)) return finish(st, attention, [], ALL_DONE);
         return;
       }
       if (attention.length || news.length) return finish(st, attention, news);
-      if (allDone) return finish(st, [], [], 'all tasks are finished: ask the human whether to close the plan (closing is their decision)');
+      // said once under a waking harness (it was asked; the plan may stay open): after that,
+      // nothing needs the agent, which ends its turn (repeated, it kept the agent busy)
+      if (allDone && !(wake && seen.has(`note:${ALL_DONE}`))) return finish(st, [], [], ALL_DONE);
     };
 
     evaluate(); // return at once if something already needs you

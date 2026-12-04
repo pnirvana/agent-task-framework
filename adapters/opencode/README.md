@@ -28,7 +28,16 @@ It does nothing outside an ATF plan (`ATF_DIR`, `ATF_PLAN` in the environment). 
 coordinator session, the commands of opencode subagents (child sessions) count for the
 ATF name they use in `atf … --as NAME`; the coordinator's own commands have no task.
 
-## Not yet
+## As the coordinator
 
-opencode as the coordinator (waking it when something needs it, a peek at what waits for
-you) has no adapter yet: use pi or Copilot for the coordinator.
+The same plugin wakes an opencode coordinator, as pi's and Copilot's extensions do. ATF
+starts it with `ATF_WAKE` set (atf-web's Start coordinator, `atf coordinate`), so the
+coordinator's own `atf wait` does not block: it reports what needs it now, or tells it to
+end its turn. While its session is idle, the plugin runs `atf wait --new` in the
+background and sends the report to the session as a prompt. The coordinator therefore
+idles between rounds (you can prompt it; atf-web sees its turns end) instead of sitting
+in `atf wait`. Your own prompt stops the background wait; it starts again when the
+session is idle.
+
+Not yet: a peek at what waits for you next to the chat (pi has one); use atf-web or the
+board for that.
