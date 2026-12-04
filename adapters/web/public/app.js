@@ -8,7 +8,7 @@
 // Data: /api/overview (projects, open plans with their state, what needs you, live
 // glances, health, agents), loaded again when /api/stream says something changed. Writes:
 // /api/action as the human, /api/coordinator.
-import { $, h, ago, first, store, toast, api, q, menu, closeMenu, pressing, afterPress } from './util.js';
+import { $, h, ago, first, mdPlain, store, toast, api, q, menu, closeMenu, pressing, afterPress } from './util.js';
 import { createTerms } from './terms.js';
 import { createDrawer } from './drawer.js';
 import { initPages, renderTab, compose, STATUS_ICON, runGlyph, runClass } from './pages.js';
@@ -16,7 +16,7 @@ import { initSettings, settingsPage, SCOPE_TABS } from './settings.js';
 import { initNewPlan, newPlanPage } from './newplan.js';
 import { createWorkspaces } from './workspaces.js';
 import { setVi } from './vi.js';
-import { renderMarkdown, codeBlock, langOf, diffBlock } from './viewer.js';
+import { renderMarkdown, codeBlock, langOf, diffBlock, prose } from './viewer.js';
 
 // ---------------------------------------------------------------- what the board says
 const NEED = {
@@ -1197,11 +1197,11 @@ function needPage(v, el) {
   // what it is about, in full
   const q = b?.question;
   if ((it.kind === 'question' || it.kind === 'plan-question') && (q || it.message))
-    out.push(h('div', { class: 'card ask' }, h('p', { class: 'big' }, q?.message ?? it.message), q?.recommend ? h('p', {}, h('b', {}, 'Recommended: '), q.recommend) : '', q?.original ? h('p', { class: 'meta' }, `originally from ${q.original.actor}: ${q.original.message}`) : '', q ? h('p', { class: 'meta' }, `asked by ${q.asked_by ?? '?'} · ${ago(q.ts)} ago`) : ''));
+    out.push(h('div', { class: 'card ask' }, prose(q?.message ?? it.message, 'big'), q?.recommend ? h('p', {}, h('b', {}, 'Recommended: '), q.recommend) : '', q?.original ? h('p', { class: 'meta' }, `originally from ${q.original.actor}: ${q.original.message}`) : '', q ? h('p', { class: 'meta' }, `asked by ${q.asked_by ?? '?'} · ${ago(q.ts)} ago`) : ''));
   else if ((it.kind === 'your-review' || it.kind === 'review') && b?.review)
-    out.push(h('div', { class: 'card review' }, h('p', { class: 'big' }, b.review.submitted?.message ?? it.message ?? ''), h('p', { class: 'meta' }, b.review.submitted ? `submitted by ${b.review.submitted.actor} · ${ago(b.review.submitted.ts)} ago${b.review.round > 1 ? ` · round ${b.review.round}` : ''}` : ''), ...b.review.notes.map((n) => h('p', {}, h('span', { class: 'dim' }, `${n.kind}: `), n.message)), b.review.assessment ? h('p', {}, h('b', {}, 'Coordinator: '), b.review.assessment) : '', h('p', {}, h('a', { onclick: () => openDiff(p, t.id) }, 'its changes'))));
-  else if (it.kind === 'failed') out.push(h('div', { class: 'card fail' }, h('p', { class: 'big' }, b?.failure?.message ?? it.message ?? '')));
-  else if (it.message && !(it.kind === 'your-task' && it.message === t?.description)) out.push(h('div', { class: `card k-${it.kind}` }, h('p', { class: 'big' }, it.message)));
+    out.push(h('div', { class: 'card review' }, prose(b.review.submitted?.message ?? it.message, 'big'), h('p', { class: 'meta' }, b.review.submitted ? `submitted by ${b.review.submitted.actor} · ${ago(b.review.submitted.ts)} ago${b.review.round > 1 ? ` · round ${b.review.round}` : ''}` : ''), ...b.review.notes.map((n) => h('p', {}, h('span', { class: 'dim' }, `${n.kind}: `), n.message)), b.review.assessment ? h('p', {}, h('b', {}, 'Coordinator: '), b.review.assessment) : '', h('p', {}, h('a', { onclick: () => openDiff(p, t.id) }, 'its changes'))));
+  else if (it.kind === 'failed') out.push(h('div', { class: 'card fail' }, prose(b?.failure?.message ?? it.message, 'big')));
+  else if (it.message && !(it.kind === 'your-task' && it.message === t?.description)) out.push(h('div', { class: `card k-${it.kind}` }, prose(it.message, 'big')));
   // its context
   if (t) {
     const g = p.glance?.[t.id];
@@ -1210,11 +1210,11 @@ function needPage(v, el) {
       if (g) out.push(sec(it.kind === 'approval' ? 'The command' : 'Its last run', glanceOf(p, t)));
       if (t.owner) {
         const a = agentOf(p, t.owner);
-        out.push(sec('Its agent', h('p', {}, h('b', {}, t.owner), a ? ` · ${a.status} ${ago(a.since)}` : ' · no session here', t.last_message ? h('span', { class: 'dim' }, ` · last: ${first(t.last_message, 160)}`) : ''), a ? h('p', {}, h('a', { onclick: () => showTerminal(a.handle, true) }, 'its terminal')) : ''));
+        out.push(sec('Its agent', h('p', {}, h('b', {}, t.owner), a ? ` · ${a.status} ${ago(a.since)}` : ' · no session here', t.last_message ? h('span', { class: 'dim' }, ` · last: ${first(mdPlain(t.last_message), 160)}`) : ''), a ? h('p', {}, h('a', { onclick: () => showTerminal(a.handle, true) }, 'its terminal')) : ''));
       }
     }
     if (it.kind === 'your-task') {
-      if (t.description && t.description !== t.title) out.push(sec('Description', h('pre', {}, t.description)));
+      if (t.description && t.description !== t.title) out.push(sec('Description', prose(t.description)));
       if (t.acceptance?.length) out.push(sec('Done when', h('ul', {}, t.acceptance.map((a) => h('li', {}, a)))));
       const waiting = p.st.order.filter((x) => p.st.tasks[x].waiting_on?.includes(t.id));
       if (waiting.length) out.push(sec('Waiting on it', h('div', { class: 'rows' }, waiting.map((x) => h('div', { class: 'r click', onclick: () => openTask(p, x) }, h('span', { class: 'mono' }, x), h('span', { class: 'm' }, p.st.tasks[x].title), h('span', { class: 'dim' }, p.st.tasks[x].owner ?? ''))))));
@@ -1223,12 +1223,12 @@ function needPage(v, el) {
   if (it.kind === 'no-coordinator' || it.kind === 'finished' || it.kind === 'plan-question' || it.kind === 'plan-reply') {
     const leaves = p.st.order.filter((x) => !p.st.tasks[x].children.length);
     const fin = leaves.filter((x) => ['done', 'cancelled'].includes(p.st.tasks[x].status)).length;
-    out.push(sec('The plan', h('p', {}, `${fin} of ${leaves.length} tasks done`), p.st.checkpoint?.message ? h('pre', {}, p.st.checkpoint.message) : '', h('p', {}, h('a', { onclick: () => openPlan(p) }, 'the plan’s overview'))));
+    out.push(sec('The plan', h('p', {}, `${fin} of ${leaves.length} tasks done`), p.st.checkpoint?.message ? prose(p.st.checkpoint.message) : '', h('p', {}, h('a', { onclick: () => openPlan(p) }, 'the plan’s overview'))));
   }
   el.replaceChildren(h('div', { class: 'page' }, out));
 }
 function needItem(it, p) {
-  const msg = ['your-review', 'question', 'failed', 'review', 'plan-question', 'plan-reply', 'stale', 'orphan', 'approval'].includes(it.kind) ? it.message : it.kind === 'your-task' && it.waiting?.length ? `${it.waiting.join(', ')} wait${it.waiting.length === 1 ? 's' : ''} on it` : '';
+  const msg = ['your-review', 'question', 'failed', 'review', 'plan-question', 'plan-reply', 'stale', 'orphan', 'approval'].includes(it.kind) ? mdPlain(it.message) : it.kind === 'your-task' && it.waiting?.length ? `${it.waiting.join(', ')} wait${it.waiting.length === 1 ? 's' : ''} on it` : '';
   const target = it.kind === 'coordinator' || it.kind === 'prompt' ? null : `need#${it.nkey}`;
   const c = S.compose?.nkey === it.nkey && !drawer.shows(`need#${it.nkey}`) && !peek.shows(`need#${it.nkey}`) ? S.compose : null;
   return h(
@@ -1657,7 +1657,7 @@ function renderFlight() {
           h('span', { title: 'the plan’s last change' }, `changed ${ago(st.updated_at)} ago`),
         ),
         partsOf(p) ?? '',
-        st.checkpoint?.message ? h('div', { class: 'stand', title: `${st.checkpoint.message}\n— ${st.checkpoint.actor}, ${ago(st.checkpoint.ts)} ago` }, h('span', { class: 'lbl' }, 'Where it stands'), first(st.checkpoint.message, 240)) : '',
+        st.checkpoint?.message ? h('div', { class: 'stand', title: `${st.checkpoint.message}\n— ${st.checkpoint.actor}, ${ago(st.checkpoint.ts)} ago` }, h('span', { class: 'lbl' }, 'Where it stands'), first(mdPlain(st.checkpoint.message), 240)) : '',
         work.length ? workGroups(p, work) : h('div', { class: 'why' }, idleReason(st)),
       ),
     );
@@ -1690,7 +1690,7 @@ function logList(p) {
       h('span', { class: `ic ${status ? `s-${d.status}` : 'dim'}` }, status ? STATUS_ICON[d.status] ?? '·' : '·'),
       h('span', { class: 't' }, h('b', {}, e.actor?.id ?? ''), e.task ? `${e.task} ` : '', h('span', { class: 'dim' }, e.type.replace(/^(task|plan)\./, ''))),
       h('span', { class: 'side' }, new Date(e.ts).toLocaleTimeString()),
-      what ? h('span', { class: `sub${status ? ` s-${d.status}` : ''}` }, first(what, 300)) : '',
+      what ? h('span', { class: `sub${status ? ` s-${d.status}` : ''}` }, first(mdPlain(what), 300)) : '',
     );
   });
 }

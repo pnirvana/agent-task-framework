@@ -15,11 +15,12 @@ import { notifyTick } from './notify.mjs';
 import { leftoverPane } from './launch.mjs';
 import { humanAction, humanActor } from '../../../src/actions.mjs';
 import { liveAgent as liveAgentOf, agentFor as agentForOf, coordinatorOf as coordinatorOfPlan, inboxOf as inboxOfPlan, attentionOf as attentionOfPlan, elsewhere } from './attention.mjs';
+import { mdRows, mdPlain, MD_STYLE } from './md.mjs';
 const ATF_CLI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../bin/atf.mjs');
 
 const ESC = '\x1b[';
-const STYLE = { reset: 0, bold: 1, dim: 2, inverse: 7, selected: '44;97', match: '22;30;43', matchcur: '22;30;46', red: 31, green: 32, yellow: 33, blue: 34, magenta: 35, cyan: 36, gray: 90 };
-const sty = (names) => (names ? names.split(' ').map((n) => `${ESC}${STYLE[n]}m`).join('') : '');
+const STYLE = { ...MD_STYLE, reset: 0, bold: 1, dim: 2, inverse: 7, selected: '44;97', match: '22;30;43', matchcur: '22;30;46', red: 31, green: 32, yellow: 33, blue: 34, magenta: 35, cyan: 36, gray: 90 };
+const sty = (names) => (names ? names.split(' ').filter((n) => STYLE[n] !== undefined).map((n) => `${ESC}${STYLE[n]}m`).join('') : '');
 const STATUS = {
   todo: ['○', 'gray'],
   in_progress: ['◐', 'blue'],
@@ -577,7 +578,7 @@ function runMain({ root: initialRoot, popup = false, targetPane = null, spawnCmd
     const sel = ui.rows.tasks[ui.sel.tasks];
     if (t.human_input?.length) {
       L.push([['✎ your input, waiting for the coordinator to act on it', 'magenta bold']]);
-      for (const n of t.human_input) for (const l of wrap(n.message, W - 4)) L.push([['  ' + l, '']]);
+      for (const n of t.human_input) L.push(...mdRows(n.message, W - 2, { indent: '  ' }));
       L.push([]);
     }
     // which plan this is, always: a header band like the plan rows in the Tasks list
@@ -602,11 +603,11 @@ function runMain({ root: initialRoot, popup = false, targetPane = null, spawnCmd
     meta.push([`updated ${ago(t.updated_at)} ago`, 'dim']);
     L.push(meta);
     if (a?.stale) L.push([['⚠ agent is idle but the task is still in progress: it may have stopped without reporting', 'red']]);
-    if (t.last_message && !TERMINAL.has(t.status)) for (const l of wrap('» ' + t.last_message, W - 2)) L.push([[l, t.status === 'blocked' ? 'red' : 'yellow']]);
+    if (t.last_message && !TERMINAL.has(t.status)) for (const l of wrap('» ' + mdPlain(t.last_message), W - 2)) L.push([[l, t.status === 'blocked' ? 'red' : 'yellow']]);
     L.push(...liveDetail(st, t, W));
     if (t.description) {
       L.push([]);
-      for (const l of wrap(t.description, W - 2)) L.push([[l, '']]);
+      L.push(...mdRows(t.description, W - 2));
     }
     if (t.children.length) {
       L.push([], [['subtasks', 'bold'], t.rollup_percent != null ? [`  ${t.rollup_percent}%`, 'dim'] : ['', '']]);
@@ -632,7 +633,7 @@ function runMain({ root: initialRoot, popup = false, targetPane = null, spawnCmd
         const cur = a === t.attempts[t.attempts.length - 1];
         if (a.instructions) {
           L.push([[`  ${a.n}. `, 'bold'], [`instructions from ${a.by ?? '?'}`, 'dim']]);
-          for (const l of wrap(a.instructions, W - 6)) L.push([['     ', ''], [l, cur && t.changes_requested ? 'magenta' : '']]);
+          L.push(...mdRows(a.instructions, W - 1, { indent: '     ', style: cur && t.changes_requested ? 'magenta' : '' }));
         }
         const end = a.ended ? (a.ended.stopped ? `stopped while ${a.ended.status}` : a.ended.status) : a.started_at ? 'in progress' : 'not started';
         const head = a.instructions ? '     ' : `  ${a.n}. `;
@@ -646,11 +647,11 @@ function runMain({ root: initialRoot, popup = false, targetPane = null, spawnCmd
     if (t.followups?.length) L.push([[`follow-ups: ${t.followups.join(', ')}`, 'dim']]);
     if (t.checkpoint && !TERMINAL.has(t.status)) {
       L.push([], [['checkpoint', 'bold'], [`  ${t.checkpoint.actor ?? ''} ${ago(t.checkpoint.ts)} ago`, 'dim']]);
-      for (const l of wrap(t.checkpoint.message, W - 2)) L.push([[l, '']]);
+      L.push(...mdRows(t.checkpoint.message, W - 2));
     }
     if (t.result) {
       L.push([], [['result', 'bold']]);
-      for (const l of wrap(t.result, W - 2)) L.push([[l, 'green']]);
+      L.push(...mdRows(t.result, W - 2, { style: 'green' }));
     }
     const outputs = t.artifacts.filter((x) => !x.live && !x.cmd); // live files and runs: under live
     if (outputs.length) {
@@ -672,7 +673,7 @@ function runMain({ root: initialRoot, popup = false, targetPane = null, spawnCmd
       L.push([], [['notes', 'bold']]);
       for (const n of t.notes.slice(-6)) {
         L.push([[`  ${n.actor || ''}`, 'cyan'], [`  ${n.kind !== 'info' ? n.kind + ' · ' : ''}${ago(n.ts)} ago`, 'dim']]);
-        for (const l of wrap(n.message, W - 5)) L.push([['    ' + l, n.kind === 'question' || n.kind === 'warning' ? 'yellow' : '']]);
+        L.push(...mdRows(n.message, W - 1, { indent: '    ', style: n.kind === 'question' || n.kind === 'warning' ? 'yellow' : '' }));
       }
     }
     const hist = t.history.slice(-8);
@@ -769,16 +770,16 @@ function runMain({ root: initialRoot, popup = false, targetPane = null, spawnCmd
     ]) {
       if (!text) continue;
       L.push([], [[` ${label}`, 'bold']]);
-      for (const l of wrap(text, W - 3)) L.push([['  ' + l, color]]);
+      L.push(...mdRows(text, W - 1, { indent: '  ', style: color }));
     }
     if (s.docs?.length) L.push([], [[' documents', 'bold'], ['  o opens the first', 'dim']], ...s.docs.map((d) => [['  ' + d, 'cyan']]));
     if (s.questions?.length) {
       L.push([], [[' questions for you', 'bold red'], ['  r answers', 'dim']]);
-      for (const q of s.questions) for (const l of wrap(q.message, W - 3)) L.push([['  ' + l, 'yellow']]);
+      for (const q of s.questions) L.push(...mdRows(q.message, W - 1, { indent: '  ', style: 'yellow' }));
     }
     if (s.checkpoint) {
       L.push([], [[' plan checkpoint', 'bold'], [`  ${s.checkpoint.actor ?? ''} ${ago(s.checkpoint.ts)} ago`, 'dim']]);
-      for (const l of wrap(s.checkpoint.message, W - 3)) L.push([['  ' + l, '']]);
+      L.push(...mdRows(s.checkpoint.message, W - 1, { indent: '  ' }));
     }
     const coord = coordinatorOf(s);
     L.push([], [[' coordinator  ', 'bold'], [coord.id ?? '?', 'cyan'], [coord.live ? `  ${coord.live.agent_status} in ${coord.live.pane_id}` : coord.away ? '  in another herdr session' : '  not running', coord.live ? 'dim' : 'red'], [s.session ? `  · session ${path.basename(s.session.ref)}` : '', 'dim'], [coord.live ? '   s go to it · S fresh' : '   s start (resume) · S fresh', 'dim']]);
@@ -805,7 +806,7 @@ function runMain({ root: initialRoot, popup = false, targetPane = null, spawnCmd
       const ns = notes.filter((n) => n.kind === kind);
       if (!ns.length) continue;
       L.push([], [[` ${title}`, 'bold']]);
-      for (const n of ns) for (const [i, l] of wrap(n.message, W - 18).entries()) L.push([[i ? ' '.repeat(16) : `  ${n.task.padEnd(4)} ${(n.actor ?? '').slice(0, 9).padEnd(10)}`, 'cyan'], [l, color]]);
+      for (const n of ns) for (const [i, l] of wrap(mdPlain(n.message), W - 18).entries()) L.push([[i ? ' '.repeat(16) : `  ${n.task.padEnd(4)} ${(n.actor ?? '').slice(0, 9).padEnd(10)}`, 'cyan'], [l, color]]);
     }
     const blocked = s.order.map((id) => s.tasks[id]).filter((t) => t.status === 'blocked');
     if (blocked.length) {
@@ -1398,8 +1399,8 @@ function runMain({ root: initialRoot, popup = false, targetPane = null, spawnCmd
     const L = [];
     const st = r.st;
     const para = (text, style = '', max = 6, ind = ' ') => {
-      const ls = wrap(String(text), W - ind.length - 1);
-      ls.slice(0, max).forEach((l, i) => L.push([[ind + (i === max - 1 && ls.length > max ? l.replace(/\s*\S*$/, ' …') : l), style]]));
+      const ls = mdRows(String(text), W - 1, { indent: ind, style });
+      L.push(...ls.slice(0, ls.length > max ? max - 1 : max));
       if (ls.length > max) L.push([[`${ind}(${ls.length - max + 1} more lines: ⏎ details)`, 'dim']]);
     };
     const label = (txt, extra = '') => L.push([[` ${txt}`, 'bold'], [extra ? '  ' + extra : '', 'dim']]);
@@ -1516,7 +1517,7 @@ function runMain({ root: initialRoot, popup = false, targetPane = null, spawnCmd
       L.push([]);
       label('latest');
       for (const h of trail)
-        wrap(h.message.replace(/\s+/g, ' '), W - 9)
+        wrap(mdPlain(h.message).replace(/\s+/g, ' '), W - 9)
           .slice(0, 3)
           .forEach((l, i) => L.push([[i ? '        ' : `   ${ago(h.ts).padStart(3)} `, 'dim'], [l, h === trail[trail.length - 1] ? '' : 'dim']]));
     }

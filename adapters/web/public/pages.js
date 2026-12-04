@@ -2,7 +2,7 @@
 // into the inspector's body from the page's state (ctx, from app.js) and keeps its own
 // runtime state in view.rt (a draft being written, the live view's data, …).
 import { h, ago, first, api, q, toast } from './util.js';
-import { renderMarkdown, codeBlock, diffBlock, langOf } from './viewer.js';
+import { renderMarkdown, codeBlock, diffBlock, langOf, prose } from './viewer.js';
 
 export const STATUS_ICON = { todo: '○', in_progress: '◐', blocked: '⊘', review: '◎', done: '●', failed: '✗', cancelled: '–' };
 const RUN_STATE = { ok: ['✓', 'c-green'], failed: ['✗', 'c-red'], waiting: ['⧖', 'c-yellow'], running: ['⚙', 'c-cyan'], gone: ['–', 'dim'], unknown: ['·', ''] };
@@ -86,7 +86,7 @@ const notes = (list, max = 12) =>
   [...list]
     .reverse()
     .slice(0, max)
-    .map((n) => h('div', { class: 'note' }, h('div', { class: 'who' }, `${n.actor} · ${n.kind} · ${ago(n.ts)} ago`), h('div', { class: `msg kind-${n.kind}` }, n.message)));
+    .map((n) => h('div', { class: 'note' }, h('div', { class: 'who' }, `${n.actor} · ${n.kind} · ${ago(n.ts)} ago`), prose(n.message, `msg kind-${n.kind}`)));
 
 /** The composer for a tab's pending action (answer, change request, note, …). */
 function composer(t) {
@@ -157,14 +157,14 @@ function taskPage(tab, p) {
   out.push(h('div', { class: 'toolbar' }, ctx.actionsFor({ p, task: t.id, tab }).map(btn)));
   out.push(composer(tab));
   if (b?.question)
-    out.push(h('div', { class: 'card ask' }, h('h3', {}, b.question.for === ctx.human ? 'Question for you' : 'Question for the coordinator'), h('p', {}, b.question.message ?? ''), h('p', { class: 'meta' }, `asked by ${b.question.asked_by ?? '?'} · ${ago(b.question.ts)} ago`), b.question.recommend ? h('p', {}, h('b', {}, 'Recommended: '), b.question.recommend) : '', b.question.original ? h('p', { class: 'meta' }, `originally from ${b.question.original.actor}: ${b.question.original.message}`) : ''));
+    out.push(h('div', { class: 'card ask' }, h('h3', {}, b.question.for === ctx.human ? 'Question for you' : 'Question for the coordinator'), prose(b.question.message), h('p', { class: 'meta' }, `asked by ${b.question.asked_by ?? '?'} · ${ago(b.question.ts)} ago`), b.question.recommend ? h('p', {}, h('b', {}, 'Recommended: '), b.question.recommend) : '', b.question.original ? h('p', { class: 'meta' }, `originally from ${b.question.original.actor}: ${b.question.original.message}`) : ''));
   if (b?.review)
-    out.push(h('div', { class: 'card review' }, h('h3', {}, `Submitted for review${b.review.round > 1 ? ` · round ${b.review.round}` : ''}`), h('p', {}, b.review.submitted?.message ?? ''), h('p', { class: 'meta' }, b.review.submitted ? `by ${b.review.submitted.actor} · ${ago(b.review.submitted.ts)} ago` : ''), ...b.review.notes.map((n) => h('p', {}, h('span', { class: 'dim' }, `${n.kind}: `), n.message)), b.review.assessment ? h('p', {}, h('b', {}, 'Coordinator: '), b.review.assessment) : ''));
-  if (b?.failure) out.push(h('div', { class: 'card fail' }, h('h3', {}, 'Failed'), h('p', {}, b.failure.message ?? '')));
-  if (t.description && t.description !== t.title) out.push(sec('Description', h('pre', {}, t.description)));
+    out.push(h('div', { class: 'card review' }, h('h3', {}, `Submitted for review${b.review.round > 1 ? ` · round ${b.review.round}` : ''}`), prose(b.review.submitted?.message), h('p', { class: 'meta' }, b.review.submitted ? `by ${b.review.submitted.actor} · ${ago(b.review.submitted.ts)} ago` : ''), ...b.review.notes.map((n) => h('p', {}, h('span', { class: 'dim' }, `${n.kind}: `), n.message)), b.review.assessment ? h('p', {}, h('b', {}, 'Coordinator: '), b.review.assessment) : ''));
+  if (b?.failure) out.push(h('div', { class: 'card fail' }, h('h3', {}, 'Failed'), prose(b.failure.message)));
+  if (t.description && t.description !== t.title) out.push(sec('Description', prose(t.description)));
   if (t.acceptance?.length) out.push(sec('Acceptance', h('ul', {}, t.acceptance.map((a) => h('li', {}, a)))));
-  if (b?.latest) out.push(sec(t.status === 'in_progress' ? 'Latest' : 'Result', h('pre', {}, b.latest.message)));
-  if (b?.checkpoint) out.push(sec('Checkpoint', h('pre', {}, b.checkpoint.message)));
+  if (b?.latest) out.push(sec(t.status === 'in_progress' ? 'Latest' : 'Result', prose(b.latest.message)));
+  if (b?.checkpoint) out.push(sec('Checkpoint', prose(b.checkpoint.message)));
   if (t.steps?.length) out.push(sec('Steps', h('ul', {}, t.steps.map((s) => h('li', { class: `step s-${s.status}` }, h('span', { class: 'si' }, STATUS_ICON[s.status] ?? ''), ` ${s.title}`)))));
   if (t.waiting_on?.length) out.push(sec('Waits on', h('div', { class: 'rows' }, t.waiting_on.map((id) => h('div', { class: 'r click', onclick: () => ctx.openTask(p, id) }, h('span', { class: `s-${st.tasks[id]?.status}` }, STATUS_ICON[st.tasks[id]?.status] ?? ''), h('span', { class: 'm' }, `${id} ${st.tasks[id]?.title ?? ''}`), '')))));
   // live runs
@@ -237,8 +237,8 @@ function planPage(tab, p) {
   out.push(composer(tab));
   if (st.status === 'paused') out.push(h('div', { class: 'card' }, h('h3', {}, '⏸ Paused'), h('p', {}, st.status_message && st.status_message !== 'paused by the human' ? st.status_message : 'Set aside: nothing of it shows under Needs you, no notifications, its coordinator starts nothing.'), h('p', { class: 'meta' }, 'Resume it (above) to go on.')));
   for (const it of p.attention?.mine ?? []) {
-    if (it.kind === 'plan-question') out.push(h('div', { class: 'card ask' }, h('h3', {}, 'Question for you'), h('p', {}, it.message), h('p', { class: 'meta' }, `${it.actor} · ${ago(it.ts)} ago`), h('div', { class: 'toolbar' }, btn({ label: 'Answer', primary: true, run: () => compose(tab, 'plan-note', p, null, 'Your answer, for the coordinator', { button: 'Send answer' }) }))));
-    if (it.kind === 'plan-reply') out.push(h('div', { class: 'card review' }, h('h3', {}, 'The coordinator answered'), h('p', {}, it.message), h('p', { class: 'meta' }, `${it.actor} · ${ago(it.ts)} ago`), h('div', { class: 'toolbar' }, btn({ label: 'Seen', primary: true, run: () => ctx.act('plan-seen', p).then((ok) => ok && ctx.refreshTab(tab)) }), btn({ label: 'Reply', run: () => compose(tab, 'plan-note', p, null, 'Your message, for the coordinator', { button: 'Send' }) }))));
+    if (it.kind === 'plan-question') out.push(h('div', { class: 'card ask' }, h('h3', {}, 'Question for you'), prose(it.message), h('p', { class: 'meta' }, `${it.actor} · ${ago(it.ts)} ago`), h('div', { class: 'toolbar' }, btn({ label: 'Answer', primary: true, run: () => compose(tab, 'plan-note', p, null, 'Your answer, for the coordinator', { button: 'Send answer' }) }))));
+    if (it.kind === 'plan-reply') out.push(h('div', { class: 'card review' }, h('h3', {}, 'The coordinator answered'), prose(it.message), h('p', { class: 'meta' }, `${it.actor} · ${ago(it.ts)} ago`), h('div', { class: 'toolbar' }, btn({ label: 'Seen', primary: true, run: () => ctx.act('plan-seen', p).then((ok) => ok && ctx.refreshTab(tab)) }), btn({ label: 'Reply', run: () => compose(tab, 'plan-note', p, null, 'Your message, for the coordinator', { button: 'Send' }) }))));
     if (it.kind === 'finished') out.push(h('div', { class: 'card review' }, h('h3', {}, 'All tasks finished'), h('p', {}, 'Every task is done, failed or cancelled. Close the plan when you are satisfied.')));
     if (it.kind === 'no-coordinator') out.push(h('div', { class: 'card fail' }, h('h3', {}, 'No coordinator runs'), h('p', {}, 'Nobody decides or starts anything for this plan. Start its coordinator: it resumes its last session, or starts fresh from the plan checkpoint.')));
   }
@@ -250,9 +250,9 @@ function planPage(tab, p) {
         p.attention?.queued.length ? h('p', { class: 'meta' }, `waiting on it: ${p.attention.queued.map((i) => `${i.task ?? 'plan'} ${i.kind}`).join(', ')}`) : '',
       ),
     );
-  if (st.checkpoint) out.push(sec('Where it stands', h('pre', {}, st.checkpoint.message), h('p', { class: 'meta' }, `${st.checkpoint.actor} · ${ago(st.checkpoint.ts)} ago`)));
+  if (st.checkpoint) out.push(sec('Where it stands', prose(st.checkpoint.message), h('p', { class: 'meta' }, `${st.checkpoint.actor} · ${ago(st.checkpoint.ts)} ago`)));
   if (st.goal) out.push(sec('Goal', h('p', {}, st.goal)));
-  if (st.description) out.push(sec('Description', h('pre', {}, st.description)));
+  if (st.description) out.push(sec('Description', prose(st.description)));
   if (st.docs?.length) out.push(sec('Documents', h('div', { class: 'rows' }, st.docs.map((d) => h('div', { class: 'r click', onclick: () => ctx.openFile(p, d) }, h('span', {}, '📄'), h('span', { class: 'm' }, d), h('span', { class: 'dim' }, 'open'))))));
   out.push(
     sec(

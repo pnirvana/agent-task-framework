@@ -3583,3 +3583,18 @@ test('every command of the package runs on its own (npm link: a #!/usr/bin/env n
     assert.ok(text.startsWith('#!/usr/bin/env node\n'), `${name} (${file}) starts with #!/usr/bin/env node`);
   }
 });
+
+test('board: messages as Markdown (lists, code, line breaks kept), never wider than the pane', async () => {
+  const { mdRows } = await import('../adapters/herdr/lib/md.mjs');
+  const text = 'Done: the parser.\nSecond line stays.\n\n- one **bold**\n- two `code`\n\n```js\nconst x = 1;\n```\n\n' + 'a long word '.repeat(20);
+  const rows = mdRows(text, 30, { indent: '  ', style: 'yellow' });
+  const lines = rows.map((r) => r.map(([t]) => t).join(''));
+  assert.equal(lines[0].trim(), 'Done: the parser.');
+  assert.equal(lines[1].trim(), 'Second line stays.');
+  assert.ok(lines.some((l) => l.includes('• one bold')), 'a list item, the marks gone');
+  assert.ok(!lines.some((l) => /\*\*|```/.test(l)), 'no Markdown marks left');
+  assert.ok(lines.some((l) => l.includes('const x = 1;')));
+  const { strWidth } = await import('../adapters/herdr/lib/md/term.mjs');
+  for (const l of lines) assert.ok(strWidth(l) <= 30, `wider than 30: ${JSON.stringify(l)}`);
+  assert.ok(rows.every((r) => r.slice(1).every(([, s]) => s.startsWith('yellow'))), 'the message colour under the segments');
+});

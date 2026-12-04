@@ -741,3 +741,21 @@ textarea.vi-normal::selection, input.vi-normal::selection { background: var(--fg
 #vi-mode { position: fixed; z-index: 1000; pointer-events: none; font: 600 10px/1.4 var(--mono, monospace); padding: 0 5px; border-radius: 3px; background: var(--surface0, #363a4f); color: var(--green, #a6da95); opacity: .9; }
 #vi-mode[data-mode="normal"] { color: var(--blue, #8aadf4); }
 #vi-mode[data-mode="visual"] { color: var(--mauve, #c6a0f6); }
+
+/* a message as Markdown (prose() in viewer.js): compact, as the text it was */
+.md.prose { max-width: none; font-size: inherit; line-height: 1.55; white-space: normal; overflow-wrap: anywhere; }
+.md.prose > :first-child { margin-top: 0; }
+.md.prose > :last-child { margin-bottom: 0; }
+.md.prose p, .md.prose ul, .md.prose ol, .md.prose blockquote, .md.prose table, .md.prose pre { margin: .45em 0; }
+.md.prose h1, .md.prose h2, .md.prose h3, .md.prose h4 { font-size: 1em; border: 0; padding: 0; margin: .8em 0 .3em; }
+.md.prose pre { white-space: pre; font-size: 12.5px; }
+.card .big.prose { font-size: 14.5px; margin: 2px 0 6px; }
+.sec .md.prose pre { font-family: var(--mono); font-size: 12.5px; white-space: pre; word-break: normal; margin: .45em 0; }
+
+/* a long message folded (prose(…, {fold})): its first lines, a fade, "more" */
+:root { --fold-h: 220px; }
+.mfold > .prose { max-height: var(--fold-h); overflow: hidden; }
+.mfold.long:not(.open) > .prose { -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent); }
+.mfold.open > .prose { max-height: none; }
+.mfold > .more { display: none; background: none; border: 0; padding: 2px 0; color: var(--accent); cursor: pointer; font: inherit; font-size: 12px; }
+.mfold.long > .more { display: inline-block; }

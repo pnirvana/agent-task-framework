@@ -56,8 +56,8 @@ const ATTRS = { A: ['href', 'title'], CODE: ['class'], SPAN: ['class'], PRE: ['c
 const safeHref = (h) => /^(https?:|mailto:|#)/i.test(h) || (!/^[a-z][a-z0-9+.-]*:/i.test(h) && !h.startsWith('//'));
 
 /** Markdown as sanitized DOM nodes. `onLink(href)` gets clicks on relative links (other files). */
-export function renderMarkdown(text, { onLink } = {}) {
-  const html = marked.parse(text);
+export function renderMarkdown(text, { onLink, breaks = false } = {}) {
+  const html = marked.parse(text, { breaks });
   const doc = new DOMParser().parseFromString(`<div>${html}</div>`, 'text/html'); // inert: nothing runs or loads
   const clean = (node) => {
     for (const el of [...node.children]) {
@@ -106,6 +106,43 @@ export function renderMarkdown(text, { onLink } = {}) {
       .replace(/\s+/g, '-');
   return out;
 }
+
+/**
+ * A message as Markdown (a question, an answer, a note, a task’s description), folded when long: plain text
+ * looks as it did (a line break stays one), lists, code, emphasis render. Links to the web
+ * only (a relative one has no page to go to here).
+ */
+export function prose(text, cls = '', { fold = true } = {}) {
+  const el = renderMarkdown(String(text ?? ''), { breaks: true });
+  el.className = `md prose${cls ? ` ${cls}` : ''}`;
+  for (const a of el.querySelectorAll('a[href]')) if (!/^(https?:|mailto:)/i.test(a.getAttribute('href'))) a.removeAttribute('href');
+  return fold ? folded(el, String(text ?? '')) : el;
+}
+/**
+ * A long message folded: its first lines, "more" shows all of it ("less" folds it again).
+ * Whether it is long is measured once it is on the page (and again when its width changes).
+ * Unfolded stays unfolded across redraws of the same text (kept by its text, this page).
+ */
+const unfolded = new Set();
+function folded(el, key) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'more';
+  const box = document.createElement('div');
+  box.className = 'mfold';
+  box.append(el, btn);
+  const set = (open) => {
+    box.classList.toggle('open', open);
+    btn.textContent = open ? 'less' : 'more';
+    open ? unfolded.add(key) : unfolded.delete(key);
+  };
+  btn.onclick = (e) => (e.stopPropagation(), set(!box.classList.contains('open')));
+  set(unfolded.has(key));
+  // long: taller than the fold (the button and the fade only then)
+  new ResizeObserver(() => box.classList.toggle('long', el.scrollHeight > el.clientHeight + 4 || box.classList.contains('open') && el.scrollHeight > FOLD_PX())).observe(el);
+  return box;
+}
+const FOLD_PX = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--fold-h')) || 220;
 
 /** Code with line numbers: a gutter beside the highlighted text. */
 export function codeBlock(text, lang, h) {

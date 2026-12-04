@@ -104,7 +104,9 @@ For each task:
      belong in a block, not in a note: a note wakes nobody.
    - `atf fail T3 -m "<what was tried, why it failed>"`: cannot be done as specified.
    **Start every message with one short sentence** (the result, or the question itself),
-   then the details: overviews show only that first sentence.
+   then the details: overviews show only that first sentence. Messages, notes and
+   descriptions are shown as Markdown: in a long one, use a list for several points and a
+   fenced code block for commands, code or output; no headings or tables in short messages.
 7. **Started early?** If your task depends on unfinished tasks and you were told to start
    early (`atf start <id> --early`), do only what does not need them. Then write a
    checkpoint and `atf block <id> --on <deps> -m "<what you need>"`.
@@ -155,6 +157,9 @@ show it, or they ask you). Two rules make that work:
     under "needs you" until they read it or write again; a newer reply replaces it.
   A turn you were woken for, that ends with nothing for them, adds nothing. `atf wait`
   reminds you when the human spoke and got no answer through ATF.
+  What you write there (replies, questions, notes, instructions) is shown as Markdown:
+  the answer or the question in the first sentence; when it is long, a list for its
+  points and a fenced code block for commands or code, so it is quick to read.
 - **Your last message of a turn is for the human**, who reads your chat when they come
   by: what you decided or did (one or two lines), then what waits for them, each item
   with its task id and the question in a few words ("T5: approve the SQLite order
