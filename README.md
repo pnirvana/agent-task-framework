@@ -38,7 +38,7 @@ plans, break them into tasks, and report progress, in a format any frontend can 
 | `adapters/herdr/` | herdr plugin: board TUI, pane labels, sidebar progress, notifications, spawn, agent lifecycle |
 | `adapters/pi/atf.ts` | pi extension: wakes the idle coordinator; what waits for you next to the chat |
 | `adapters/pi/atf-live.ts` | pi extension for subagents: observes their builds, tests and pipeline watches (SPEC §14) |
-| `adapters/opencode/atf.mjs` | opencode plugin: the same for opencode agents (`atf-herdr spawn --kind opencode`) |
+| `adapters/opencode/atf.mjs` | opencode plugin: the same for opencode agents, and the wake for an opencode coordinator |
 | `src/live-observer.mjs` | the harness-independent part of those hooks (pi, Copilot, opencode) |
 | `adapters/copilot/` | GitHub Copilot CLI: `atf-copilot` launcher and extension (wake, `/peek`) |
 | `test/` | `npm test` (fold semantics, transitions, a 12-way concurrent-claim race, wait) |
@@ -271,10 +271,13 @@ atf-copilot                    # the current plan's coordinator, in this termina
 atf-copilot --plan P --fresh   # another plan; a new Copilot session
 ```
 
-The coordinator is Copilot with the atf skill. It starts subagents as Copilot's own
-background subagents: `atf dispatch T2 --name backend` assigns the task and prints the
-prompt it gives the subagent, which records its work as `backend` (`--as backend`). The
-extension wakes the idle coordinator when something needs it, prints one line after each
+The coordinator is Copilot with the atf skill. How it starts subagents depends on where it
+runs. Where ATF can start agents (atf-web, herdr, or ATF's session daemon running), it uses
+`atf spawn`: each agent is a new Copilot in a terminal session of its own, shown in
+atf-web or herdr (`atf dispatch` refuses there). In a plain terminal without any of them,
+it uses Copilot's own background subagents: `atf dispatch T2 --name backend` assigns the
+task and prints the prompt it gives the subagent, which records its work as `backend`
+(`--as backend`). The extension wakes the idle coordinator when something needs it, prints one line after each
 turn with what waits for you (`for you: T5 question · T1 review`) and adds `/peek` (list),
 `/peek T5` or `/peek plan` (the full request) and `/peek tasks` (all tasks). Answer in
 the chat (`T5: yes, SQLite`); the coordinator records it as your decision. Copilot's experimental mode is required (`atf-copilot`
@@ -288,7 +291,8 @@ board. In herdr, use the agent kind `copilot` (`atf-herdr coordinate
 `atf-web` serves ATF as a cockpit in the browser: what needs you, what is in flight, every
 plan's tasks, the details of any task or run, and every agent's terminal; new plans,
 settings and themes. Agents run in ATF's session daemon (no herdr needed; plans running in herdr
-show too). On a remote dev machine, tunnel one port over SSH. Install: [INSTALL.md](INSTALL.md);
+show too): the coordinator (pi, Copilot, opencode, Claude Code, …) and every agent it starts
+with `atf spawn` each in a terminal session of their own. On a remote dev machine, tunnel one port over SSH. Install: [INSTALL.md](INSTALL.md);
 use: [adapters/web/README.md](adapters/web/README.md).
 
 ## Building a frontend
@@ -325,8 +329,9 @@ stalled agents, and jumps into any plan, task or agent (see `adapters/herdr/READ
 | `ATF_HARNESS` | harness label (auto: `herdr` / `tmux` / `shell`) |
 | `ATF_CTX_*` | extra harness context recorded on every event |
 | `ATF_REGISTRY` | project registry file (default `~/.config/atf/roots.json`); `ATF_NO_REGISTRY=1` disables updates |
-| `ATF_WAKE` | set by a harness that wakes idle agents (the pi extension, `atf-copilot`): the coordinator's `atf wait` does not block (SPEC §9) |
-| `ATF_HARNESS` | set by launchers (`herdr`, `copilot`); outside herdr the coordinator starts subagents with `atf dispatch` |
+| `ATF_WAKE` | set for a coordinator whose harness wakes it when idle (pi's and Copilot's ATF extensions, the opencode plugin): its `atf wait` does not block (SPEC §9) |
+| `ATF_HARNESS` | set by launchers (`herdr`, `sessions`, `copilot`) |
+| `ATF_BACKEND` | where `atf spawn` starts agents (`herdr`, `sessions`: ATF's session daemon, e.g. from atf-web); without one (nor herdr, nor a running daemon) the coordinator uses its harness's own subagents with `atf dispatch` |
 | `ATF_LIFECYCLE` | set by launchers: `ephemeral` makes `atf wait` tell idle agents to end their turn |
 
 ## License
