@@ -186,6 +186,7 @@ the terminal panel stay the same in each.
 | `ctrl+]` | leave a terminal |
 | `esc` | close the details · cancel what you write |
 | `?` | the keys |
+| `j k` `↓ ↑` · `h l` `← →` | move in the lists (Plans, Needs you, Your tasks, In flight) · to the list beside; `⏎` opens the row, `Home` `G` the first, the last, `esc` leaves; `n` starts in Needs you |
 | details of a task | `a` approve / mark done · `x` request changes · `r` answer · `m` ask the coordinator · `L` live · `d` changes · `g` its agent's terminal |
 | details of a plan | `s` / `S` start / replace the coordinator · `m` ask the coordinator · `c` close · `g` the coordinator's terminal |
 | a live view | `[` `]` other runs · `o` raw output / view · `m` ask the coordinator about it |

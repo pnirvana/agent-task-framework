@@ -770,3 +770,7 @@ textarea.vi-normal::selection, input.vi-normal::selection { background: var(--fg
 /* Needs you: a question reads as one (who asks, then the question, larger), not as a task */
 .item .t .asks { color: var(--yellow); font-weight: 600; }
 .item .sub.ask { font-size: 13.5px; color: var(--fg); -webkit-line-clamp: 3; }
+
+/* the keyboard's cursor in the lists (nav.js): the row, and the list it is in */
+.kcur { box-shadow: inset 3px 0 0 var(--accent), inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); background: color-mix(in srgb, var(--accent) 9%, transparent); }
+.panel.kpanel > header { color: var(--accent); }

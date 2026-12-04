@@ -14,6 +14,7 @@ import { createDrawer } from './drawer.js';
 import { initPages, renderTab, compose, STATUS_ICON, runGlyph, runClass } from './pages.js';
 import { initSettings, settingsPage, SCOPE_TABS } from './settings.js';
 import { initNewPlan, newPlanPage } from './newplan.js';
+import { markNav, navKey, enterList, leaveList } from './nav.js';
 import { createWorkspaces } from './workspaces.js';
 import { setVi } from './vi.js';
 import { renderMarkdown, codeBlock, langOf, diffBlock, prose } from './viewer.js';
@@ -1100,6 +1101,7 @@ function redraw(body, kids) {
   const top = body.scrollTop;
   body.replaceChildren(...kids);
   body.scrollTop = top;
+  markNav(); // the keyboard's cursor in the lists, again on its row
   if (sel) {
     const nta = body.querySelector(`textarea[data-k="${CSS.escape(sel[0])}"]`);
     if (nta) (nta.focus(), nta.setSelectionRange(sel[1], sel[2]));
@@ -2197,6 +2199,8 @@ const HELP = [
     ['F', 'The focus menu for the plan you are at: F focus here (F F) · t a new tab · w a new window; in focus F F shows all plans again', 'filter only one plan hide others isolate concentrate break out separate browser tab window popup monitor second screen'],
     [',', 'Open the settings (this browser, yours, herdr’s, a project’s)', 'settings preferences config configuration options setup'],
     ['?', 'Show this help', 'keys shortcuts keyboard hotkeys'],
+    ['j k · ↓ ↑', 'Move in a list (Plans, Needs you, Your tasks, In flight); ⏎ opens the row', 'navigate down up next previous select cursor vim'],
+    ['h l · ← →', 'The list beside; Home · G / End: the first, the last row; esc: out of the lists', 'navigate left right panel switch vim'],
   ]],
   ['The details of a task', [
     ['a', 'Approve a review · mark your task done', 'accept ok lgtm confirm finish complete'],
@@ -2275,9 +2279,11 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && ws.needsOpen() && tag !== 'TEXTAREA' && !e.target.closest?.('.xterm')) return closeMenu(), ws.toggleNeeds(false);
   if (e.key === 'Escape') {
     closeMenu();
+    if (!drawer.isOpen() && !peek.isOpen()) leaveList(); // esc: out of the lists once the details are closed
     if (tag !== 'TEXTAREA' && !e.target.closest?.('.xterm') && $('#palette').hidden && !$('#help').open && drawer.isOpen()) return drawer.close();
   }
   if (tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT' || e.target.closest?.('.xterm') || e.metaKey || e.ctrlKey || e.altKey || !$('#palette').hidden) return;
+  if (navKey(e)) return e.preventDefault();
   if (e.key === '?') return help();
   if (e.key === '>') return e.preventDefault(), palette('>');
   const wk = wsKeys.find((k) => k.ws === ws.current() && k.key === e.key);
@@ -2285,8 +2291,9 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'F') return e.preventDefault(), focusMenu();
   if (e.key === 'n') {
     e.preventDefault();
-    if (ws.current() !== 'cockpit') return ws.toggleNeeds();
-    return togglePanel('needs', true), $('#needs .body').scrollTo({ top: 0 });
+    // Needs you, and the keyboard in it (j k ⏎)
+    if (ws.current() !== 'cockpit') return ws.toggleNeeds(), ws.needsOpen() ? enterList('needs') : leaveList();
+    return togglePanel('needs', true), $('#needs .body').scrollTo({ top: 0 }), enterList('needs');
   }
   if (e.key === ',') return e.preventDefault(), openSettings();
   if (e.key === 'C') {
