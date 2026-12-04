@@ -983,10 +983,18 @@ function showTerminal(id, focus = false) {
   S.pane = id;
   renderTerminals();
   // a coordinator's terminal: its plan looked at
-  const p = S.ov ? openPlans().find((x) => coordAgentOf(x)?.handle === id) : null;
-  if (p) sawPlan(p);
+  sawTerminal(id);
   if (focus && !id.startsWith('ph#')) requestAnimationFrame(() => terms.focus(id));
 }
+/** A coordinator's terminal looked at (shown, clicked into): its plan's news are read. */
+function sawTerminal(id) {
+  const p = S.ov && id ? openPlans().find((x) => coordAgentOf(x)?.handle === id) : null;
+  if (p) sawPlan(p);
+}
+// a click into the terminal shown (it may have been on screen already: that is not looking)
+$('#terminals').addEventListener('pointerdown', (e) => e.target.closest?.('.xterm') && sawTerminal(S.pane), true);
+// typing in it, too (you were in it already when the news came)
+$('#terminals').addEventListener('keydown', (e) => e.target.closest?.('.xterm') && sawTerminal(S.pane), true);
 function toggleTerminals(show = document.body.classList.contains('terms-hidden')) {
   document.body.classList.toggle('terms-hidden', !show);
   document.body.classList.remove('terms-max');
@@ -999,6 +1007,7 @@ function toggleTerminals(show = document.body.classList.contains('terms-hidden')
 function render() {
   if (!S.ov) return;
   if (pressing()) return void afterPress(render); // not under a click (util.js)
+  trackTurns(); // first: what is new from the coordinators (seen already if you are there), before anything shows it
   renderNeeds();
   renderPlans();
   renderFlight();
@@ -1020,7 +1029,9 @@ function render() {
 // least NEWS_TURN_MS, then idle) since you last looked at the plan: its details, its
 // coordinator's terminal, the reply. Shown in the top bar (every workspace) and on its head
 // in In flight; nothing to switch on or off.
-const NEWS_TURN_MS = 10_000;
+/** What a plan's news says, a reply or not (the reply is what it opens): its coordinator ended its turn. */
+const NEWS_WHAT = { reply: 'ended its turn', turn: 'ended its turn' };
+const NEWS_TURN_MS = 2_000; // (a quick answer counts: opencode's take a few seconds; shorter is status flicker)
 const seenAt = new Map(Object.entries(store.get('planSeen', {}))); // plan key -> when you last looked (ms)
 const turnEnd = new Map(Object.entries(store.get('turnEnded', {}))); // plan key -> when its coordinator last ended a turn
 const busy = new Map(); // plan key -> since when its coordinator works (this page saw it)
@@ -1045,7 +1056,9 @@ function sawPlan(p) {
  * You look at the plan right now: its details open in this page, the page in front. (Not its
  * coordinator's terminal merely shown in the terminal panel: that is there in every workspace.)
  */
-const lookingAt = (p) => !document.hidden && document.hasFocus() && ((drawer.isOpen() && drawer.current()?.pk === p.key) || (peek.isOpen() && peek.current()?.pk === p.key));
+const lookingAt = (p) => !document.hidden && document.hasFocus() && ((drawer.isOpen() && drawer.current()?.pk === p.key) || (peek.isOpen() && peek.current()?.pk === p.key) || inCoordTerminal(p));
+/** Your keys go to the plan's coordinator's terminal (you are in it, not merely shown it). */
+const inCoordTerminal = (p) => !!coordAgentOf(p) && S.pane === coordAgentOf(p).handle && !!document.activeElement?.closest?.('#terminals .xterm');
 /** The coordinators' turns, from their live status (working, then not): a turn ended. */
 function trackTurns() {
   const now = Date.now();
@@ -1053,14 +1066,15 @@ function trackTurns() {
     const st = coordAgentOf(p)?.status ?? 'off';
     if (st === 'working') {
       if (!busy.has(p.key)) busy.set(p.key, now);
-      continue;
+    } else {
+      const since = busy.get(p.key);
+      busy.delete(p.key);
+      if (since && now - since >= NEWS_TURN_MS) {
+        turnEnd.set(p.key, now);
+        store.set('turnEnded', Object.fromEntries(turnEnd));
+      }
     }
-    const since = busy.get(p.key);
-    busy.delete(p.key);
-    if (since && now - since >= NEWS_TURN_MS) {
-      turnEnd.set(p.key, now);
-      store.set('turnEnded', Object.fromEntries(turnEnd));
-    }
+    // (also while it works: its reply comes in before its turn ends)
     // news as it comes: seen if you are looking at the plan then, else said; after that it
     // stays until you look (open its details, its reply, its coordinator's terminal)
     const n = newsOf(p);
@@ -1068,7 +1082,7 @@ function trackTurns() {
     if (n && !toldNews.has(k)) {
       toldNews.add(k);
       if (S.ovLoaded && lookingAt(p)) seenAt.set(p.key, now), store.set('planSeen', Object.fromEntries(seenAt));
-      else if (S.ovLoaded) toast(`${planTitle(p)}: its coordinator ${n.kind === 'reply' ? 'answered you' : 'ended its turn'}`);
+      else if (S.ovLoaded) toast(`${planTitle(p)}: its coordinator ${NEWS_WHAT[n.kind]}`);
     }
   }
   S.ovLoaded = true;
@@ -1086,7 +1100,7 @@ function newsButton() {
   if (!ps.length) return '';
   return h(
     'button',
-    { class: 'pill news', title: 'coordinators that answered you or ended a turn since you last looked at their plan: click for the list' },
+    { class: 'pill news', title: 'coordinators that ended their turn since you last looked at their plan: click to see (its reply, if it wrote one, else its terminal)' },
     h('b', {}, '↩ ', String(ps.length)),
     ` new from coordinator${ps.length === 1 ? '' : 's'}`,
     // (onclick below: the menu needs the event)
@@ -1096,10 +1110,10 @@ addEventListener('click', (e) => {
   if (!e.target.closest?.('.pill.news')) return;
   const ps = openPlans().filter(inFocus).map((p) => ({ p, n: newsOf(p) })).filter((x) => x.n).sort((a, b) => b.n.ts - a.n.ts);
   if (ps.length === 1) return openNews(ps[0].p); // one: straight to it
-  menu(e, [...ps.map(({ p, n }) => ({ label: `${planTitle(p)} · ${n.kind === 'reply' ? 'answered you' : 'ended its turn'} ${ago(n.ts)} ago`, run: () => openNews(p) })), null, { label: 'Mark all as seen', run: () => ps.forEach(({ p }) => sawPlan(p)) }]);
+  menu(e, [...ps.map(({ p, n }) => ({ label: `${planTitle(p)} · ${NEWS_WHAT[n.kind]} ${ago(n.ts)} ago`, run: () => openNews(p) })), null, { label: 'Mark all as seen', run: () => ps.forEach(({ p }) => sawPlan(p)) }]);
 });
 function renderSummary() {
-  trackTurns();
+  trackTurns(); // (also redrawn on its own, e.g. as a reply comes in: the news checked first, you may be there)
   const all = openPlans();
   const needsOf = (p) => actOf(p).length + orphansOf(p).length; // (replies: apart, below)
   const n = all.reduce((a, p) => a + needsOf(p), 0);
@@ -1181,7 +1195,7 @@ function coordChip(p) {
 }
 /** In flight's chip while the coordinator has news for you: what it is, in place of its name; a click shows it. */
 function newsChip(p, n) {
-  const what = n.kind === 'reply' ? 'answered you' : 'ended its turn';
+  const what = NEWS_WHAT[n.kind];
   return h('span', { class: 'cchip cnews', title: `its coordinator ${what} ${ago(n.ts)} ago, since you last looked at this plan: click to see${n.reply ? ` (${first(mdPlain(n.reply.message), 120)})` : ''}`, onclick: (e) => (e.stopPropagation(), openNews(p)) }, '↩ ', what);
 }
 /** The plan you are at: the details', else the one in focus, else the shown terminal's, else the first that needs you. */
@@ -1773,6 +1787,7 @@ function workGroups(p, work) {
   return draw(root);
 }
 function renderFlight() {
+  trackTurns(); // (as renderSummary)
   const kids = [];
   const plans = planOrder();
   let running = 0;
@@ -2183,7 +2198,8 @@ function notifyCheck() {
   const due = [];
   let later = false;
   for (const p of openPlans())
-    for (const it of [...p.attention.mine, ...p.attention.todos]) {
+    // (a coordinator's reply: said by the news, trackTurns, which knows whether you are there)
+    for (const it of [...p.attention.mine.filter((x) => !isInfo(x)), ...p.attention.todos]) {
       present.add(it.nkey);
       if (!firstSeen.has(it.nkey)) firstSeen.set(it.nkey, now);
       if (notified.has(it.nkey)) continue;
