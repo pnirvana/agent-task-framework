@@ -3259,11 +3259,24 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     assert.equal((await up({ dir: '../..', name: 'c.txt', data })).status, 403, 'not outside the project');
     assert.equal((await up({ dir: '.atf', name: 'c.txt', data })).status, 403, 'not into .atf');
     assert.ok(!fs.readdirSync(path.join(dir, 'src')).some((f) => f.includes('atf-upload')), 'nothing half-written left');
-    // delete: a file of the project; not a folder, not .atf, not through a link to elsewhere
-    const del = (p) => post('/api/ws/files/delete', { root: plan.root, path: p }).then((r) => r.json().then((j) => ({ status: r.status, ...j })));
-    assert.deepEqual(await del('src/b.txt'), { status: 200, ok: true, path: 'src/b.txt', tracked: false });
+    // delete: a file or a folder of the project; not .atf, not the project, not a folder with
+    // a repository in it, not through a link to elsewhere; dry: what it would delete
+    const del = (p, extra = {}) => post('/api/ws/files/delete', { root: plan.root, path: p, ...extra }).then((r) => r.json().then((j) => ({ status: r.status, ...j })));
+    assert.deepEqual(await del('src/b.txt'), { status: 200, ok: true, path: 'src/b.txt', dir: false, files: 1, tracked: 0 });
     assert.ok(!fs.existsSync(path.join(dir, 'src', 'b.txt')));
-    assert.equal((await del('src')).status, 400, 'not a folder');
+    fs.mkdirSync(path.join(dir, 'old', 'deep'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'old', 'x.txt'), 'x');
+    fs.writeFileSync(path.join(dir, 'old', 'deep', 'y.txt'), 'y');
+    assert.deepEqual(await del('old', { dry: true }), { status: 200, ok: true, path: 'old', dir: true, files: 2, tracked: 0 }, 'dry: counted, nothing deleted');
+    assert.ok(fs.existsSync(path.join(dir, 'old', 'deep', 'y.txt')));
+    assert.equal((await del('old')).files, 2);
+    assert.ok(!fs.existsSync(path.join(dir, 'old')), 'the folder and what was in it');
+    fs.mkdirSync(path.join(dir, 'wt', '.git'), { recursive: true });
+    assert.equal((await del('wt')).status, 400, 'a repository or worktree: git removes it');
+    assert.ok(fs.existsSync(path.join(dir, 'wt', '.git')));
+    fs.rmSync(path.join(dir, 'wt'), { recursive: true });
+    assert.equal((await del('')).status, 400, 'not the project itself');
+    assert.equal((await del('.')).status, 403, 'not the project itself');
     assert.equal((await del('src/nope.txt')).status, 404);
     assert.equal((await del('../outside.txt')).status, 403);
     assert.equal((await del('.atf/config.toml')).status, 403);

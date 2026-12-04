@@ -156,8 +156,10 @@ export default function routes(atf) {
       return { ok: true, path: rel, size: data.length, replaced: !!there };
     },
     /**
-     * POST delete {root, path}: a file of the project (not a folder, not in .git or .atf).
-     * {ok, path, tracked}: tracked by git (git restore brings it back).
+     * POST delete {root, path, dry?}: a file or a folder of the project (not the project
+     * itself, not in .git or .atf; not a folder with a git repository or worktree in it: git
+     * removes those). {ok, path, dir, files, tracked}: how many files (a folder's, all of
+     * them), how many of them git tracks (git restore brings those back). dry: only that.
      */
     'POST delete': (_q, b = {}) => {
       const { dir: proj } = place(b);
@@ -178,16 +180,30 @@ export default function routes(atf) {
       if (inProj.split(path.sep).some((x) => x === '.git' || x === '.atf')) throw Object.assign(new Error('not in .git or .atf'), { status: 403 });
       const st = fs.lstatSync(file, { throwIfNoEntry: false });
       if (!st) throw Object.assign(new Error(`no file ${rel}`), { status: 404 });
-      if (st.isDirectory()) throw Object.assign(new Error(`${rel} is a folder: only files are deleted here`), { status: 400 });
-      let tracked = false;
+      const dir = st.isDirectory();
+      // a folder: its files counted; one holding a repository or a worktree is git's to remove
+      let files = 1;
+      if (dir) {
+        files = 0;
+        const walk = (d) => {
+          for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+            if (e.name === '.git') throw Object.assign(new Error(`${path.relative(base, d) || rel} holds a git repository or worktree: remove it with git (git worktree remove)`), { status: 400 });
+            if (e.isDirectory()) walk(path.join(d, e.name));
+            else files++;
+          }
+        };
+        walk(file);
+      }
+      let tracked = 0;
       try {
-        execFileSync('git', ['-C', base, 'ls-files', '--error-unmatch', '--', inProj], { stdio: 'ignore' });
-        tracked = true;
+        tracked = execFileSync('git', ['-C', base, 'ls-files', '-z', '--', inProj], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\0').filter(Boolean).length;
       } catch {}
-      fs.unlinkSync(file);
+      if (b.dry) return { ok: true, path: inProj, dir, files, tracked };
+      if (dir) fs.rmSync(file, { recursive: true });
+      else fs.unlinkSync(file);
       lists.clear();
-      atf.log(`files: deleted ${inProj}`);
-      return { ok: true, path: inProj, tracked };
+      atf.log(`files: deleted ${inProj}${dir ? ` (a folder, ${files} files)` : ''}`);
+      return { ok: true, path: inProj, dir, files, tracked };
     },
     /** GET tree?root&dir: {dir, entries: [{name, path, dir, ignored}]}, folders first. */
     'GET tree': (q) => {

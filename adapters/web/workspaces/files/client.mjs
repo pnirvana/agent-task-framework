@@ -412,10 +412,19 @@ export default function mount(host, atf) {
   };
   setIgn(localStorage.getItem('atf.files.ignored') === '1');
   ignBtn.addEventListener('click', () => (setIgn(!S.withIgnored), (S.folded = new Set()), drawTree(), filterEl.focus()));
+  // hidden files and folders (a name starting with a dot): shown, or not (in the tree and the search), kept in this browser
+  const dotBtn = el('button', { class: 'fx-ignbtn', title: 'show hidden files and folders (names starting with a dot)' }, '.hidden');
+  const setDot = (on) => {
+    S.withHidden = on;
+    dotBtn.setAttribute('aria-pressed', String(on));
+    localStorage.setItem('atf.files.hidden', on ? '' : 'off');
+  };
+  setDot(localStorage.getItem('atf.files.hidden') !== 'off');
+  dotBtn.addEventListener('click', () => (setDot(!S.withHidden), drawTree(), tree.focus()));
   const tree = el('div', { class: 'fx-tree', tabindex: '0', title: '↑↓ / j k  move · → l unfold · ← h fold, up · ⏎ o open · / find' });
   const upBtn = el('button', { class: 'fx-upbtn', title: 'upload files from this computer into the selected folder (or drop them on a folder)', onclick: () => pickUpload(targetDir()) }, '⤒ Upload files…');
   const crumb = el('div', { class: 'fx-crumb', hidden: '' });
-  side.append(el('div', { class: 'fx-top' }, modes, pick, crumb, el('div', { class: 'fx-findrow' }, filterEl, ignBtn), upBtn), tree);
+  side.append(el('div', { class: 'fx-top' }, modes, pick, crumb, el('div', { class: 'fx-findrow' }, filterEl, ignBtn, dotBtn), upBtn), tree);
   /** A folder place: its path, each part a way up; inside a project, a way to it as a project. */
   function drawCrumb() {
     if (!isFolder(S.root)) return (crumb.hidden = true);
@@ -550,7 +559,8 @@ export default function mount(host, atf) {
         const foldersOnly = q.endsWith('/') && q.replace(/\/+$/, '').length > 0;
         const qm = foldersOnly ? q.replace(/\/+$/, '') : q;
         const nodes = new Map(); // path -> {path, name, dir, hit, hl: matched letters of its name, ignored}
-        for (const { path, dir: isDirHit, pos } of findItems(candidates(files, foldersOnly), qm, 300)) {
+        const shown = S.withHidden ? files : files.filter((f) => !/(^|\/)\./.test(f));
+        for (const { path, dir: isDirHit, pos } of findItems(candidates(shown, foldersOnly), qm, 300)) {
           const parts = path.split('/');
           const ign = !isDirHit && ignored.has(path);
           let off = 0;
@@ -588,6 +598,7 @@ export default function mount(host, atf) {
       if (d === 'loading' || !d) return out.push({ meta: 'loading…', depth });
       if (d.error) return out.push({ meta: d.error, err: true, depth });
       for (const e of d.entries) {
+        if (!S.withHidden && e.name.startsWith('.')) continue;
         const open = e.dir && S.open.has(e.path);
         out.push({ path: e.path, name: e.name, dir: e.dir, ignored: e.ignored, depth, open });
         if (open) walk(e.path, depth + 1);
@@ -657,6 +668,7 @@ export default function mount(host, atf) {
         changedUnder(r.path) ? el('span', { class: 'dot', title: 'tasks changed files in here' }) : '',
         el('button', { class: 'sh', title: `upload files into ${r.path}`, onclick: (ev) => (ev.stopPropagation(), pickUpload(r.path)) }, '⤒'),
         el('button', { class: 'sh', title: `a shell in ${r.path}`, onclick: (ev) => (ev.stopPropagation(), shellIn(r.path)) }, '>_'),
+        el('button', { class: 'sh del', title: `delete the folder ${r.path} and what is in it (Delete; asks first)`, onclick: (ev) => (ev.stopPropagation(), deleteFile(r.path)) }, '🗑'),
       );
     const marks = S.marks.get(r.path) || [];
     const doc = S.docs.get(r.path);
@@ -690,21 +702,34 @@ export default function mount(host, atf) {
     e.dataTransfer.setData('text/plain', path); // elsewhere (a text field): its path
     e.dataTransfer.effectAllowed = 'copy';
   }
-  /** Delete a file of the project, after asking (a task working on it, git restoring it: said). */
+  /**
+   * Delete a file or a folder of the project, after asking: what it holds (a folder: how many
+   * files), what git can bring back, a task working on it.
+   */
   async function deleteFile(path) {
     if (!S.root || !path) return;
-    const working = busy(path);
-    const warn = working.length ? `\n\n${working.map((m) => m.task).join(', ')} in progress changed it: an agent may be working on it.` : '';
-    if (!confirm(`Delete ${path}?\n\nThis cannot be undone here (a file git tracks: git restore brings it back).${warn}`)) return;
+    let info;
     try {
-      const r = await atf.fetch('delete', { ...placeB(S.root), path });
-      atf.toast(`deleted ${r.path}${r.tracked ? ' (git restore brings it back)' : ''}`);
+      info = await atf.fetch('delete', { ...placeB(S.root), path, dry: true });
     } catch (e) {
       return atf.toast(`${path}: ${e.message}`, true);
     }
-    if (S.tabs.some((t) => t.path === path)) closeTab(path);
-    S.files.delete(path);
-    S.diff.delete(path);
+    const under = (p) => p === path || p.startsWith(`${path}/`);
+    const working = [...S.marks.keys()].filter(under).flatMap((p) => busy(p));
+    const warn = working.length ? `\n\n${[...new Set(working.map((m) => m.task))].join(', ')} in progress changed ${info.dir ? 'files in it' : 'it'}: an agent may be working on ${info.dir ? 'them' : 'it'}.` : '';
+    const what = info.dir ? `the folder ${path} and the ${info.files} file${info.files === 1 ? '' : 's'} in it` : path;
+    const back = info.dir ? (info.tracked ? ` (${info.tracked} of them tracked by git: git restore brings those back, not the others)` : ' (none of them tracked by git)') : info.tracked ? ' (git tracks it: git restore brings it back)' : '';
+    if (!confirm(`Delete ${what}?\n\nThis cannot be undone here${back}.${warn}`)) return;
+    try {
+      const r = await atf.fetch('delete', { ...placeB(S.root), path });
+      atf.toast(`deleted ${r.path}${r.dir ? ` (${r.files} file${r.files === 1 ? '' : 's'})` : ''}${r.tracked ? ' (git restore brings back what git tracked)' : ''}`);
+    } catch (e) {
+      return atf.toast(`${path}: ${e.message}`, true);
+    }
+    for (const t of S.tabs.filter((t) => under(t.path))) closeTab(t.path);
+    for (const m of [S.files, S.diff]) for (const k of [...m.keys()]) if (under(k)) m.delete(k);
+    for (const k of [...S.open]) if (under(k)) S.open.delete(k);
+    for (const k of [...S.dirs.keys()]) if (k && under(k)) S.dirs.delete(k);
     const dir = parentOf(path);
     const rows = S.view.filter((x) => x.path && !x.dir);
     const i = rows.findIndex((x) => x.path === path);
@@ -842,7 +867,7 @@ export default function mount(host, atf) {
         if (r) r.dir ? (r.filtered && r.hit ? revealDir(r.path) : fold(r)) : openFile(r.path);
         break;
       case 'Delete':
-        if (r && !r.dir) deleteFile(r.path);
+        if (r?.path) deleteFile(r.path);
         break;
       case '/':
         filterEl.focus();
