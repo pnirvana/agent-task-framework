@@ -2229,6 +2229,25 @@ test('herdr spawn: why an agent did not start, from its pane', async () => {
   assert.equal(startFailure('pi', '', '/p'), '');
 });
 
+test('coordinator name: $ATF_ACTOR, else [coordinator] name in your settings, else hannibal', async () => {
+  const { coordinatorName, DEFAULT_COORDINATOR } = await import('../src/launch.mjs');
+  const xdg = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-coord-'));
+  await withEnv({ XDG_CONFIG_HOME: xdg }, async () => {
+    delete process.env.ATF_ACTOR; // (put back by withEnv)
+    assert.equal(DEFAULT_COORDINATOR, 'hannibal');
+    assert.equal(coordinatorName(), 'hannibal', 'not the login name');
+    fs.mkdirSync(path.join(xdg, 'atf'));
+    fs.writeFileSync(path.join(xdg, 'atf', 'config.toml'), '[coordinator]\nname = "smith"\n');
+    assert.equal(coordinatorName(), 'smith');
+    fs.writeFileSync(path.join(xdg, 'atf', 'config.toml'), '[coordinator]\nname = "Not A Name!"\n');
+    assert.equal(coordinatorName(), 'hannibal', 'an invalid name: the default');
+  });
+  await withEnv({ XDG_CONFIG_HOME: xdg, ATF_ACTOR: 'lead' }, async () => assert.equal(coordinatorName(), 'lead', 'given by the one starting it'));
+  const { checkChange } = await import('../src/settings.mjs');
+  assert.equal(checkChange('user', { path: ['coordinator', 'name'], value: 'murdock' }), 'murdock');
+  assert.throws(() => checkChange('user', { path: ['coordinator', 'name'], value: 'B.A.' }), /a name/);
+});
+
 test('atf-web: what it starts gets no herdr variables (atf-web may run in a herdr pane)', async () => {
   const saved = { ...process.env };
   Object.assign(process.env, { HERDR_ENV: '1', HERDR_PANE_ID: 'w1:p7', HERDR_SOCKET_PATH: '/tmp/x.sock' });
@@ -2484,7 +2503,7 @@ n = 2
   const tpl = fs.readFileSync(made.file, 'utf8');
   assert.match(tpl, /^# tool = "git"$/m);
   assert.match(tpl, /^# terminal = \["toast", "bell", "progress"\]/m);
-  assert.deepEqual(parseToml(tpl), { web: {}, diff: {}, notify: {}, sessions: {} }, 'all defaults: nothing set');
+  assert.deepEqual(parseToml(tpl), { web: {}, coordinator: {}, diff: {}, notify: {}, sessions: {} }, 'all defaults: nothing set');
   fs.rmSync(path.join(plugin, 'config.toml'));
   assert.deepEqual(parseToml(fs.readFileSync(run(['config', 'init', 'plugin']).file, 'utf8')), {});
   // the project's: written by atf init, commented; ATF's own changes keep the comments

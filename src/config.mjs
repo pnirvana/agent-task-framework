@@ -42,6 +42,10 @@ export const USER_TEMPLATE = `# ATF: your own settings (atf config shows the fil
 # projects_dir = "~/atf/projects"   # where New plan makes a project per plan: a folder for
 #                       # its documents and its worktrees
 
+[coordinator]
+# name = "hannibal"     # what the coordinators ATF starts are called (atf-web, atf coordinate):
+#                       # their name on the plan and in its log ("I love it when a plan comes together")
+
 [diff]
 # The viewer for atf diff --open and the board's d / D: "git" (git diff in less),
 # "diffview" (Neovim's diffview.nvim), "difftool" (git difftool --dir-diff), or a command

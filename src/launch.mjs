@@ -37,6 +37,23 @@ import { listPlanIds, loadPlan, transact, skillInstalled, resolveActor, hasLiveW
 import { resolveAgentDef, piArgsForAgent } from './agents.mjs';
 import { SKILL_DIR, buildPrompt, coordinatorPrompt } from './prompts.mjs';
 import { readConfigFile } from './toml.mjs';
+import { userConfigDir } from './config.mjs';
+
+/** The coordinators' name when none is given: Hannibal, the planner ("I love it when a plan comes together"). */
+export const DEFAULT_COORDINATOR = 'hannibal';
+/**
+ * What a coordinator ATF starts is called (its actor on the plan): $ATF_ACTOR if the one
+ * starting it is given one, else [coordinator] name in your settings, else hannibal. (It
+ * was the login name: the coordinator's work then read as yours.)
+ */
+export function coordinatorName() {
+  if (process.env.ATF_ACTOR) return process.env.ATF_ACTOR;
+  let n;
+  try {
+    n = readConfigFile(userConfigDir()).data?.coordinator?.name;
+  } catch {}
+  return typeof n === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(n.trim()) ? n.trim() : DEFAULT_COORDINATOR;
+}
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const ATF_BIN = path.resolve(HERE, '../bin');
@@ -400,7 +417,7 @@ function runningCoordinator(backend, root, s, name) {
  */
 export function launchCoordinator({ backend, root, planId, fresh = false, kind, agent, model, thinking, handoffMs = 180_000, say = () => {}, dryRun = false, place = {}, prompt = null }) {
   const s = loadPlan(root, planId);
-  const name = s.coordinator || resolveActor().id;
+  const name = s.coordinator || coordinatorName();
   const prev = readRegistry(backend)[regKey(root, name)];
   kind = kind || planKind(s) || (prev?.plan === planId && prev?.kind) || defaultKind(backend, root);
   // the agent definition it ran with last time, unless another is asked for (none: '')
@@ -458,7 +475,7 @@ export function launchCoordinator({ backend, root, planId, fresh = false, kind, 
  * this coordinator (linkNewPlan). `place` is the backend's (herdr: {pane} to start in).
  */
 export function launchNewCoordinator({ backend, root, place = {}, kind, agent, model, thinking, prompt = null }) {
-  const name = resolveActor().id;
+  const name = coordinatorName();
   kind = kind || defaultKind(backend, root);
   const kindCfg = agentKinds(backend)[kind] || { start: [] };
   const newSession = crypto.randomUUID();
@@ -478,7 +495,7 @@ export function launchNewCoordinator({ backend, root, place = {}, kind, agent, m
 /** Its environment: a coordinator of whatever plan it creates in `root`. */
 export const newCoordinatorEnv = (backend, root, kind) => {
   const kindCfg = agentKinds(backend)[kind || defaultKind(backend, root)] || {};
-  return agentEnv(backend, root, { ATF_ACTOR: resolveActor().id, ATF_ROLE: 'coordinator', ...kindEnv(kindCfg) });
+  return agentEnv(backend, root, { ATF_ACTOR: coordinatorName(), ATF_ROLE: 'coordinator', ...kindEnv(kindCfg) });
 };
 
 /**

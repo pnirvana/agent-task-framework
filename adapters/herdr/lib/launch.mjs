@@ -192,7 +192,7 @@ export const lifecycleSweep = (root) => core.lifecycleSweep(B, root);
  */
 export function leftoverPane(root, planId) {
   const s = loadPlan(root, planId);
-  const name = s.coordinator || resolveActor().id;
+  const name = s.coordinator || core.coordinatorName();
   const prev = readRegistry()[core.regKey(root, name)];
   if (prev?.plan !== planId || !prev.pane || (prev.socket && prev.socket !== currentSocket())) return null;
   const p = (herdr(['pane', 'list'])?.panes || []).find((x) => x.pane_id === prev.pane);

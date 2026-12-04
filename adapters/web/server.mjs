@@ -60,7 +60,7 @@ import { knownRoots, listPlanIds, readEvents, eventsPath, readConfig, initRoot, 
 import { fold, brief, HUMAN } from '../../src/core.mjs';
 import { attentionOf, liveAgent } from '../../src/attention.mjs';
 import { humanAction, ACTIONS, saveCoordinatorHarness } from '../../src/actions.mjs';
-import { AGENT_KINDS, modelMenu, launcherConfig, launchNewCoordinator } from '../../src/launch.mjs';
+import { AGENT_KINDS, modelMenu, launcherConfig, launchNewCoordinator, coordinatorName } from '../../src/launch.mjs';
 import { shapeTask } from './starters.mjs';
 import { SETTINGS, SCOPES, harnessAt, readScope, checkChange, applyChanges, checkText, workspaceSettings, workspaceValues } from '../../src/settings.mjs';
 import { writeConfigFile } from '../../src/toml.mjs';
@@ -877,14 +877,14 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     const desc = shape ? `${about ? `${about}\n\n` : ''}It starts with T1: shaping it with the coordinator (requirements, design, implementation plan).` : null;
     const args = [ATF_CLI, 'plan', 'new', title, '--json', ...(b.goal ? ['--goal', String(b.goal)] : []), ...(desc ? ['--desc', desc] : []), ...(Array.isArray(b.docs) ? b.docs.filter((d) => typeof d === 'string' && d.trim()).flatMap((d) => ['--doc', d.trim()]) : [])];
     if (kind) args.push('--harness', kind, ...(clean(b.model) ? ['--coordinator-model', clean(b.model)] : []), ...(clean(b.thinking) ? ['--coordinator-thinking', clean(b.thinking)] : []));
-    const env = childEnv({ ATF_DIR: root, ATF_ACTOR: resolveActor().id, ATF_ROLE: 'coordinator' });
+    const env = childEnv({ ATF_DIR: root, ATF_ACTOR: coordinatorName(), ATF_ROLE: 'coordinator' });
     for (const k of ['ATF_PLAN', 'ATF_BACKEND']) delete env[k];
     const made = await new Promise((resolve) => execFile(process.execPath, args, { cwd: dir, env, timeout: 30_000 }, (err, out, errOut) => resolve(err ? { error: String(errOut || err.message).trim() } : JSON.parse(out))));
     if (made.error) return undo(), { ok: false, message: made.error };
     const id = made.plan;
     if (shape) {
       // T1, assigned to the coordinator (it does it itself), reviewed by the human
-      const coord = resolveActor().id;
+      const coord = coordinatorName();
       const t = shapeTask(coord);
       const cli = (a) => new Promise((resolve) => execFile(process.execPath, [ATF_CLI, ...a], { cwd: dir, env: { ...env, ATF_PLAN: id }, timeout: 30_000 }, (err, _o, errOut) => resolve(err ? String(errOut || err.message).trim() : null)));
       const err = (await cli(['add', t.title, '--desc', t.desc, '--assign', coord, '--reviewer', 'human'])) || (await cli(['steps', 'T1', ...t.steps]));

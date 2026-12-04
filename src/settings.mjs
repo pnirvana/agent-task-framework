@@ -31,6 +31,7 @@ export const SETTINGS = [
   // ---- yours
   { scope: 'user', group: 'The web UI', path: ['web', 'theme'], type: 'choice', choices: 'themes', default: 'macchiato', label: 'Theme', help: 'The cockpit’s colours, in every browser. Applies at once.' },
   { scope: 'user', group: 'The web UI', path: ['web', 'vi_mode'], type: 'bool', default: false, label: 'vi keys', help: 'vi keys in the page’s text fields (esc → normal mode; there ⏎ sends, esc cancels). Applies at once. The board’s own: herdr’s vi keys.' },
+  { scope: 'user', group: 'New plans', path: ['coordinator', 'name'], type: 'text', default: 'hannibal', label: 'Coordinators’ name', help: 'What the coordinators ATF starts are called: their name on the plan, in its log and in the terminals (lowercase letters, digits, - _). For plans from now on; a plan keeps the coordinator it has.' },
   { scope: 'user', group: 'The web UI', path: ['web', 'projects_dir'], type: 'text', default: '~/atf/projects', label: 'Projects folder', help: 'Where “New plan” makes a new project: a folder of its own per plan, for its documents and the worktrees its agents work in. An absolute path or one starting with ~.' },
   { scope: 'user', group: 'The web UI', path: ['web', 'places'], type: 'places', default: null, label: 'More places for new projects', help: 'Other folders a new project can go in, besides the Projects folder (picked on the “New plan” page). atf-web’s only.' },
   { scope: 'user', group: 'Workspaces', path: ['web', 'workspaces_off'], type: 'workspaces', default: [], label: 'Workspaces', help: 'The workspaces atf-web found (built in, and yours in ~/.config/atf/workspaces): switched off, a workspace is not loaded (its tab, keys, search and server routes go). The cockpit is always on. How to write one: docs/workspaces.md.' },
@@ -159,6 +160,7 @@ export function checkChange(scope, { path: p, value }, { themes = [], extra = []
     if (value.about != null && (typeof value.about !== 'string' || value.about.length > 300)) throw bad('about: text');
     return Object.fromEntries(Object.entries({ dir: value.dir.trim(), about: value.about?.trim() || null }).filter(([, v]) => v != null));
   }
+  if (scope === 'user' && p.join('.') === 'coordinator.name' && (typeof value !== 'string' || !/^[a-z][a-z0-9_-]{0,31}$/.test(value.trim()))) throw bad('a name: lowercase letters, digits, - _ (it starts with a letter)');
   if (scope === 'user' && p.join('.') === 'web.projects_dir' && (typeof value !== 'string' || !/^(~|\/)/.test(value.trim()))) throw bad('a folder: an absolute path, or one starting with ~');
   const s = [...SETTINGS, ...extra].find((x) => x.scope === scope && x.path.join('.') === p.join('.'));
   if (s?.type === 'secret') {
