@@ -759,3 +759,14 @@ textarea.vi-normal::selection, input.vi-normal::selection { background: var(--fg
 .mfold.open > .prose { max-height: none; }
 .mfold > .more { display: none; background: none; border: 0; padding: 2px 0; color: var(--accent); cursor: pointer; font: inherit; font-size: 12px; }
 .mfold.long > .more { display: inline-block; }
+
+/* New plan: where a new project goes (the projects folder, your places) */
+.np-bases { display: flex; flex-direction: column; gap: 2px; }
+.np-base { display: flex; align-items: baseline; gap: 8px; padding: 3px 6px; border-radius: 4px; cursor: pointer; }
+.np-base.on { background: var(--surface0); }
+.np-base .mono { font-size: 12px; }
+.np-base .dim { font-size: 12px; color: var(--fg-dim); }
+
+/* Needs you: a question reads as one (who asks, then the question, larger), not as a task */
+.item .t .asks { color: var(--yellow); font-weight: 600; }
+.item .sub.ask { font-size: 13.5px; color: var(--fg); -webkit-line-clamp: 3; }

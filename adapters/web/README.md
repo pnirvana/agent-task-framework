@@ -130,11 +130,14 @@ shown and the terminal.
   terminal list show that plan only; the top bar still counts what needs you in the others
   and takes you there. `F` then `t` / `w` opens the plan, focused, in a new browser tab or
   window (a second screen). In focus, `g` and `C` bring up its coordinator.
-- **New plan** (`+` on Plans, or the search): where it goes (a preconfigured place, a project,
-  any folder, picked with a folder browser) and how it starts (a coordinator to talk it
-  through, or the plan created now), with the coordinator's harness, model and thinking level.
+- **New plan** (`+` on Plans, or the search): where it goes (by default a new project: a
+  folder of its own in the projects folder, `~/atf/projects` unless Settings › Yours says
+  otherwise, for the plan's documents and worktrees, named after the plan; else another plan
+  in an existing project, or any folder you pick) and how it starts (by default the plan now, its first task shaping
+  it with its coordinator: requirements, design, implementation plan, the questions under Needs
+  you; or a coordinator to talk it through first; or the plan as it is), with the coordinator's harness, model and thinking level.
 - **Settings** (`,` or ⚙): this browser's (terminal font, herdr panes' scale, layout), yours
-  (`~/.config/atf/config.toml`: theme, places, diff viewer, notifications, harness and models),
+  (`~/.config/atf/config.toml`: theme, projects folder, places, diff viewer, notifications, harness and models),
   herdr's, and a project's (its harness). A change applies at once; the file keeps its comments.
 - **Themes:** Catppuccin (four flavours), IntelliJ IDEA's (Dark, Light, Darcula, classic Light),
   Dracula, One Dark, Nord, Gruvbox, Solarized; Settings › Yours › Theme, or `>theme` in the search.

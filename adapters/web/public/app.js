@@ -1088,6 +1088,9 @@ function redraw(body, kids) {
 function needLabel(it, p) {
   const t = it.task ? p.st.tasks[it.task] : null;
   if (it.kind === 'coordinator' || it.kind === 'prompt') return [h('b', {}, it.actor), it.task ? `on ${it.task} ` : '', h('span', { class: 'dim' }, NEED[it.kind][1])];
+  // a question: who asks you (the question itself below, in full: needItem); the task it is on after it
+  if (it.kind === 'question') return [h('b', {}, it.task), h('span', { class: 'asks' }, 'asks you'), t ? h('span', { class: 'dim' }, ` · ${t.title}`) : ''];
+  if (it.kind === 'plan-question') return [h('span', { class: 'asks' }, 'The coordinator asks you')];
   if (t) return [h('b', {}, t.id), parentPath(p, t), t.title];
   return [NEED[it.kind]?.[1] ?? it.kind];
 }
@@ -1237,7 +1240,7 @@ function needItem(it, p) {
     h('span', { class: `ic k-${it.kind}` }, NEED[it.kind]?.[0] ?? '·'),
     h('span', { class: 't' }, needLabel(it, p)),
     h('span', { class: 'side' }, ago(it.ts)),
-    msg ? h('span', { class: `sub${it.kind === 'question' || it.kind === 'plan-question' ? ' q' : ''}`, title: msg }, msg) : '',
+    msg ? h('span', { class: `sub${it.kind === 'question' || it.kind === 'plan-question' ? ' q ask' : ''}`, title: msg }, msg) : '',
     c ? '' : h('span', { class: 'act' }, actionsOfNeed(it, p)),
     c ? composerFor(it, c) : '',
   );

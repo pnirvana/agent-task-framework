@@ -22,10 +22,11 @@
 //   POST /api/settings      {scope, root?, changes: [{path, value|null}]}  checked, then
 //                           written with the file's comments kept; {scope, root?, text}: the
 //                           whole file (it must parse)
-//   GET  /api/newplan       what the New plan page offers: your places ([web.places]), the
-//                           projects, the harnesses
+//   GET  /api/newplan       what the New plan page offers: the projects folder
+//                           ([web] projects_dir), your places ([web.places]), the projects,
+//                           the harnesses
 //   GET  /api/folders       ?path   a folder's sub-folders (the New plan page's folder picker)
-//   POST /api/plans         {where: {place, name} | {dir} | {root}, how: 'talk' | 'create',
+//   POST /api/plans         {where: {project: name, place?} | {dir} | {root}, how: 'shape' | 'talk' | 'create',
 //                           text | title, goal, docs, kind, model, thinking, start}: the folder
 //                           made an ATF project if it is none, then a new-plan coordinator to
 //                           talk it through, or the plan created (and its coordinator started)
@@ -60,6 +61,7 @@ import { fold, brief, HUMAN } from '../../src/core.mjs';
 import { attentionOf, liveAgent } from '../../src/attention.mjs';
 import { humanAction, ACTIONS, saveCoordinatorHarness } from '../../src/actions.mjs';
 import { AGENT_KINDS, modelMenu, launcherConfig, launchNewCoordinator } from '../../src/launch.mjs';
+import { shapeTask } from './starters.mjs';
 import { SETTINGS, SCOPES, harnessAt, readScope, checkChange, applyChanges, checkText, workspaceSettings, workspaceValues } from '../../src/settings.mjs';
 import { writeConfigFile } from '../../src/toml.mjs';
 import { liveDir, activeRuns, taskLive, liveBadge, liveView, liveItem, hasView, hasItem, readTail, earlierText, loadLiveKinds, enableAutoRefresh } from '../../src/live.mjs';
@@ -800,19 +802,43 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
 
   // ---------- new plans (the New plan page) ----------
   const tilde = (p) => (p === '~' ? os.homedir() : String(p).startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : p);
+  const HOWS = ['shape', 'talk', 'create']; // how New plan starts one (newPlan)
+  /** A folder in use: anything in it but an ATF setup without plans (what a failed try leaves). */
+  const inUse = (dir) => {
+    let names;
+    try {
+      names = fs.readdirSync(dir);
+    } catch {
+      return false;
+    }
+    if (names.some((n) => n !== '.atf')) return true;
+    try {
+      return fs.readdirSync(path.join(dir, '.atf', 'plans')).length > 0;
+    } catch {
+      return false;
+    }
+  };
+  /** Where New plan makes a project per plan ([web] projects_dir; ~/atf/projects). */
+  const projectsDir = () => path.resolve(tilde(readScope('user').data?.web?.projects_dir || '~/atf/projects'));
   /**
    * A new plan: the folder (a place's sub-folder, any folder, a known project's), made an
    * ATF project if it is none; then a coordinator to talk it through (it creates the plan)
    * or the plan created (and its coordinator started).
    */
   async function newPlan(b) {
+    // a start this server does not know (a page newer than the server: restart atf-web) is refused, never guessed
+    if (!HOWS.includes(b.how)) return { ok: false, message: `this atf-web does not know how to start a plan “${b.how}”: restart it (the page is newer than the server)` };
     const w = b.where || {};
     let dir;
-    if (w.place) {
-      const p = readScope('user').data?.web?.places?.[w.place];
+    const name = w.project ?? w.name;
+    if (w.project != null || w.place) {
+      // a new project: a folder of its own, in the projects folder (or one of your places)
+      const p = w.place ? readScope('user').data?.web?.places?.[w.place] : { dir: projectsDir() };
       if (!p) return { ok: false, message: `no place ${w.place}` };
-      if (!/^[\w][\w.-]{0,80}$/.test(w.name || '')) return { ok: false, message: 'a name for its folder: letters, digits, . - _' };
-      dir = path.join(path.resolve(tilde(p.dir)), w.name);
+      if (!/^[\w][\w.-]{0,80}$/.test(name || '')) return { ok: false, message: 'a name for the project’s folder: letters, digits, . - _' };
+      dir = path.join(path.resolve(tilde(p.dir)), name);
+      // a new one: never into a folder that is there already (that is "another plan in a project", or "somewhere else")
+      if (inUse(dir)) return { ok: false, message: `${dir} exists already: pick another name, or “Another plan in an existing project”` };
     } else if (w.root) dir = path.dirname(known(w.root));
     else if (typeof w.dir === 'string' && /^(~|\/)/.test(w.dir.trim())) dir = path.resolve(tilde(w.dir.trim()));
     else return { ok: false, message: 'where should it go? a place and a name, a project, or a folder' };
@@ -820,6 +846,13 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     const clean = (v) => (typeof v === 'string' && /^[\w.:/@+-]{1,100}$/.test(v) ? v : null);
     const levels = kind ? AGENT_KINDS[kind].levels : null;
     if (b.thinking && levels && !levels.includes(b.thinking)) return { ok: false, message: `${kind} takes no thinking level ${b.thinking}` };
+    // everything checked before anything is made: a refused form leaves no folder behind
+    const title = String(b.title || '').trim();
+    if (b.how !== 'talk' && !title) return { ok: false, message: 'a title for the plan' };
+    const made0 = !fs.existsSync(dir); // made here: taken away again if the plan is not
+    const undo = () => {
+      if (made0) fs.rmSync(dir, { recursive: true, force: true });
+    };
     try {
       fs.mkdirSync(dir, { recursive: true });
     } catch (e) {
@@ -834,22 +867,33 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         log(`new plan: a coordinator in ${dir} (${c.kind})`);
         return { ok: true, root, dir, handle: c.pane, message: `a coordinator in ${dir}: talk it through in its terminal` };
       } catch (e) {
+        undo();
         return { ok: false, message: e.message };
       }
     }
-    const title = String(b.title || '').trim();
-    if (!title) return { ok: false, message: 'a title for the plan' };
-    const args = [ATF_CLI, 'plan', 'new', title, '--json', ...(b.goal ? ['--goal', String(b.goal)] : []), ...(Array.isArray(b.docs) ? b.docs.filter((d) => typeof d === 'string' && d.trim()).flatMap((d) => ['--doc', d.trim()]) : [])];
+    // shape: what it is about is the plan's description; it starts with T1, shaping it
+    const shape = b.how === 'shape';
+    const about = String(b.text || '').trim();
+    const desc = shape ? `${about ? `${about}\n\n` : ''}It starts with T1: shaping it with the coordinator (requirements, design, implementation plan).` : null;
+    const args = [ATF_CLI, 'plan', 'new', title, '--json', ...(b.goal ? ['--goal', String(b.goal)] : []), ...(desc ? ['--desc', desc] : []), ...(Array.isArray(b.docs) ? b.docs.filter((d) => typeof d === 'string' && d.trim()).flatMap((d) => ['--doc', d.trim()]) : [])];
     if (kind) args.push('--harness', kind, ...(clean(b.model) ? ['--coordinator-model', clean(b.model)] : []), ...(clean(b.thinking) ? ['--coordinator-thinking', clean(b.thinking)] : []));
     const env = childEnv({ ATF_DIR: root, ATF_ACTOR: resolveActor().id, ATF_ROLE: 'coordinator' });
     for (const k of ['ATF_PLAN', 'ATF_BACKEND']) delete env[k];
     const made = await new Promise((resolve) => execFile(process.execPath, args, { cwd: dir, env, timeout: 30_000 }, (err, out, errOut) => resolve(err ? { error: String(errOut || err.message).trim() } : JSON.parse(out))));
-    if (made.error) return { ok: false, message: made.error };
+    if (made.error) return undo(), { ok: false, message: made.error };
     const id = made.plan;
+    if (shape) {
+      // T1, assigned to the coordinator (it does it itself), reviewed by the human
+      const coord = resolveActor().id;
+      const t = shapeTask(coord);
+      const cli = (a) => new Promise((resolve) => execFile(process.execPath, [ATF_CLI, ...a], { cwd: dir, env: { ...env, ATF_PLAN: id }, timeout: 30_000 }, (err, _o, errOut) => resolve(err ? String(errOut || err.message).trim() : null)));
+      const err = (await cli(['add', t.title, '--desc', t.desc, '--assign', coord, '--reviewer', 'human'])) || (await cli(['steps', 'T1', ...t.steps]));
+      if (err) return { ok: false, message: `plan ${title} created, but not its first task: ${err}` };
+    }
     let started = null;
-    if (b.start) started = await coordinate(root, id, { kind, model: clean(b.model), thinking: clean(b.thinking) });
+    if (b.start || shape) started = await coordinate(root, id, { kind, model: clean(b.model), thinking: clean(b.thinking) });
     log(`new plan: ${id} in ${dir}`);
-    return { ok: true, root, dir, plan: id, key: `${root}#${id}`, message: started && !started.ok ? `plan created; its coordinator did not start: ${started.message}` : `plan ${title} created` };
+    return { ok: true, root, dir, plan: id, key: `${root}#${id}`, message: started && !started.ok ? `plan created; its coordinator did not start: ${started.message}` : shape ? `plan ${title} created: its coordinator starts shaping it (T1); its questions come under Needs you` : `plan ${title} created` };
   }
 
   // ---------- settings (src/settings.mjs) ----------
@@ -952,8 +996,11 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       }
       case 'GET /api/newplan': {
         const cfg = launcherConfig({ config: sessionsConfig }, null);
+        const pd = projectsDir();
         const places = Object.entries(readScope('user').data?.web?.places || {}).map(([name, p]) => ({ name, dir: tilde(p.dir), shown: p.dir, about: p.about || '', exists: fs.existsSync(tilde(p.dir)) }));
         return json(res, 200, {
+          hows: HOWS,
+          projectsDir: { dir: pd, shown: readScope('user').data?.web?.projects_dir || '~/atf/projects', taken: fs.existsSync(pd) ? fs.readdirSync(pd).filter((n) => inUse(path.join(pd, n))) : [] },
           places,
           home: os.homedir(),
           projects: roots().map((r) => ({ root: r, dir: path.dirname(r), name: path.basename(path.dirname(r)) })),

@@ -20,7 +20,7 @@ export function describe(it) {
   const title = t ? ` (${firstLine(t.title, 60)})` : '';
   switch (it.kind) {
     case 'question':
-      return `${it.task} asks: ${firstLine(it.message)}`;
+      return `${it.task} asks you: ${firstLine(it.message)}`;
     case 'your-review':
       return `${it.task} waits for your review${title}`;
     case 'your-task':
@@ -30,7 +30,7 @@ export function describe(it) {
     case 'failed':
       return `${it.task} failed: ${firstLine(it.message)}`;
     case 'plan-question':
-      return `plan question: ${firstLine(it.message)}`;
+      return `the coordinator asks you: ${firstLine(it.message)}`;
     case 'plan-reply':
       return `the coordinator answered: ${firstLine(it.message)}`;
     case 'finished':

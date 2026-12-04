@@ -31,7 +31,8 @@ export const SETTINGS = [
   // ---- yours
   { scope: 'user', group: 'The web UI', path: ['web', 'theme'], type: 'choice', choices: 'themes', default: 'macchiato', label: 'Theme', help: 'The cockpit’s colours, in every browser. Applies at once.' },
   { scope: 'user', group: 'The web UI', path: ['web', 'vi_mode'], type: 'bool', default: false, label: 'vi keys', help: 'vi keys in the page’s text fields (esc → normal mode; there ⏎ sends, esc cancels). Applies at once. The board’s own: herdr’s vi keys.' },
-  { scope: 'user', group: 'The web UI', path: ['web', 'places'], type: 'places', default: null, label: 'Places for new plans', help: 'Shortcuts on the “New plan” page: a new plan gets a folder of its own in one of these (any other folder can be picked too). atf-web’s only.' },
+  { scope: 'user', group: 'The web UI', path: ['web', 'projects_dir'], type: 'text', default: '~/atf/projects', label: 'Projects folder', help: 'Where “New plan” makes a new project: a folder of its own per plan, for its documents and the worktrees its agents work in. An absolute path or one starting with ~.' },
+  { scope: 'user', group: 'The web UI', path: ['web', 'places'], type: 'places', default: null, label: 'More places for new projects', help: 'Other folders a new project can go in, besides the Projects folder (picked on the “New plan” page). atf-web’s only.' },
   { scope: 'user', group: 'Workspaces', path: ['web', 'workspaces_off'], type: 'workspaces', default: [], label: 'Workspaces', help: 'The workspaces atf-web found (built in, and yours in ~/.config/atf/workspaces): switched off, a workspace is not loaded (its tab, keys, search and server routes go). The cockpit is always on. How to write one: docs/workspaces.md.' },
   { scope: 'user', group: 'Changes', path: ['diff', 'tool'], type: 'text', suggest: ['git', 'diffview', 'difftool'], default: 'git', label: 'Diff viewer', help: 'For atf diff --open and the board’s d / D: git (in less), diffview (Neovim), difftool, or a command with {repo} {base} {target} {range} {files}.' },
   { scope: 'user', group: 'Notifications', path: ['notify', 'herdr'], type: 'bool', default: true, label: 'herdr’s notification', help: 'When something needs you: herdr’s own notification ([ui.toast] in herdr’s config).' },
@@ -158,6 +159,7 @@ export function checkChange(scope, { path: p, value }, { themes = [], extra = []
     if (value.about != null && (typeof value.about !== 'string' || value.about.length > 300)) throw bad('about: text');
     return Object.fromEntries(Object.entries({ dir: value.dir.trim(), about: value.about?.trim() || null }).filter(([, v]) => v != null));
   }
+  if (scope === 'user' && p.join('.') === 'web.projects_dir' && (typeof value !== 'string' || !/^(~|\/)/.test(value.trim()))) throw bad('a folder: an absolute path, or one starting with ~');
   const s = [...SETTINGS, ...extra].find((x) => x.scope === scope && x.path.join('.') === p.join('.'));
   if (s?.type === 'secret') {
     if (typeof value !== 'string' || !value.trim() || value.length > 4000) throw bad('text: the secret, env:NAME or file:path');

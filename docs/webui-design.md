@@ -271,13 +271,21 @@ Layout (herdr's workspaces plus the board):
   the field is left): atf-web checks it (`POST /api/settings`) and writes it in place,
   comments kept (`updateToml`); a refused value shows why on its row. "Edit the file" edits
   the TOML as text, saved with its button (it must parse).
-- **New plan:** in the details (+ on Plans, `>new plan`, the empty Plans panel). Where: one
-  of your places (`[web.places]` in your settings, atf-web's only: shortcuts to the folders
-  new projects go in; a new folder of its own there), a project the cockpit knows, or any
-  folder (picked with a folder browser; created, and made an ATF project, if needed). How:
-  "Talk it through" (a new-plan coordinator starts there with what you wrote; its terminal is
-  under "New plans" until it creates the plan, then under the plan) or "Create it now"
-  (title, goal, documents; its coordinator started if you like). Harness, model and thinking
+- **New plan:** in the details (+ on Plans, `>new plan`, the empty Plans panel). What works
+  best comes first and is picked: **a new project**, a folder of its own per plan for its
+  documents and its agents' worktrees, in the projects folder (`[web] projects_dir`,
+  `~/atf/projects`; or one of your places, `[web.places]`), named after the plan as you type
+  its title (a folder that is there already is refused). Else another plan in a project the
+  cockpit knows (it shares that folder), or, the exception behind a link, any folder (picked
+  with a folder browser; created, and made an ATF project, if needed). How: by
+  default "Start by shaping it": the plan is made at once (title, what it is about as its
+  description) with T1, shaping it (requirements, design, implementation plan; three steps),
+  assigned to its coordinator, reviewed by the human; its coordinator starts on it and asks
+  through ATF (`atf block T1 --for human`), so the questions are under Needs you, with
+  notifications, from the start. What T1 says is `adapters/web/starters.mjs`, not the atf
+  skill. Else "Talk it through first" (a new-plan coordinator starts there with what you
+  wrote; its terminal is under "New plans" until it creates the plan, then under the plan) or
+  "Create it as it is" (title, goal, documents; its coordinator started if you like). Harness, model and thinking
   level as for Start coordinator. `POST /api/plans`; the framework is unchanged.
 - **Code:** ES modules, no framework, no build. Small helpers for rendering lists and
   keyboard handling written here. xterm.js and its fit and WebGL addons are the only
