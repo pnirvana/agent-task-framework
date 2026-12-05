@@ -25,12 +25,19 @@
 // plugin runs `atf wait --new` in the background and sends the report as a prompt: the
 // coordinator idles (promptable, shown as idle) instead of blocking in `atf wait`. Your
 // own prompt cancels the background wait; it starts again when the session is idle.
+//
+// Permission requests (src/permissions.mjs, [approvals] route): opencode's permission.asked
+// is also written to the plan (Needs you, or the coordinator first); ATF's answer goes back
+// as opencode's reply (allow: once, for the session: always, deny: reject with the reason).
+// opencode's own prompt stays open: answered there first, ATF's request closes with it.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createObserver } from '../../src/live-observer.mjs';
 import { writeAgentStatus } from '../../src/live.mjs';
+import { harnessWhere, permissionRoute, askPermission, answerPermission, waitPermission, sessionScope } from '../../src/permissions.mjs';
+import { loadPlan, resolveActor } from '../../src/store.mjs';
 
 const ATF_CLI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../bin/atf.mjs');
 const NODE = 'node'; // (process.execPath is opencode's own binary)
@@ -38,12 +45,13 @@ const NODE = 'node'; // (process.execPath is opencode's own binary)
 /** The coordinator's wake: {event} hooks, or null (not an ATF coordinator, no client to prompt with). */
 function wakeOf(ctx) {
   const E = process.env;
-  if (E.ATF_ROLE !== 'coordinator' || !E.ATF_DIR || !E.ATF_PLAN || !E.ATF_ACTOR || !E.ATF_WAKE) return null;
+  // (no ATF_PLAN: a coordinator ATF started for a new plan; its `atf wait` arms the file with it)
+  if (E.ATF_ROLE !== 'coordinator' || !E.ATF_DIR || !E.ATF_ACTOR || !E.ATF_WAKE) return null;
   // an opencode too old to prompt a session from a plugin: nobody would wake the coordinator,
   // so its own atf wait must block again (as without the plugin): ATF_WAKE away for its commands
   if (!ctx.client?.session?.promptAsync) return delete process.env.ATF_WAKE, null;
   const armFile = E.ATF_WAKE;
-  const envArm = { root: E.ATF_DIR, plan: E.ATF_PLAN, actor: E.ATF_ACTOR, role: 'coordinator' };
+  const envArm = E.ATF_PLAN ? { root: E.ATF_DIR, plan: E.ATF_PLAN, actor: E.ATF_ACTOR, role: 'coordinator' } : null;
   const readArm = () => {
     try {
       const a = JSON.parse(fs.readFileSync(armFile, 'utf8'));
@@ -63,6 +71,7 @@ function wakeOf(ctx) {
   const start = () => {
     if (child || !idle || !main) return;
     const arm = readArm();
+    if (!arm) return; // no plan yet: its `atf wait` arms one
     const env = { ...process.env, ATF_DIR: arm.root, ATF_PLAN: arm.plan, ATF_ACTOR: arm.actor, ATF_ROLE: arm.role || 'coordinator', NO_COLOR: '1' };
     delete env.ATF_WAKE; // this one blocks
     let out = '';
@@ -97,20 +106,115 @@ function wakeOf(ctx) {
 }
 
 export const AtfLivePlugin = async (ctx = {}) => {
-  if (!process.env.ATF_DIR || !process.env.ATF_PLAN) return {};
-  const live = await livePlugin(ctx);
+  if (!process.env.ATF_DIR) return {};
+  const perms = permissionsOf(ctx);
+  // a coordinator ATF started for a new plan (no ATF_PLAN yet): its wake and permission
+  // requests, no live view
+  const live = process.env.ATF_PLAN ? await livePlugin(ctx) : {};
   const wake = wakeOf(ctx);
-  if (!wake) return live;
+  if (!wake && !perms) return live;
   return {
     ...live,
     event: async (x) => {
       try {
-        wake.event(x);
+        wake?.event(x);
+      } catch {}
+      try {
+        perms?.event(x);
       } catch {}
       return live.event?.(x);
     },
   };
 };
+
+/**
+ * What opencode asks, as src/permissions.mjs describes requests: bash → shell, edit → write,
+ * webfetch → url, others by their name and patterns; `always`: what "always" would allow.
+ */
+export function requestOf(p = {}) {
+  const m = p.metadata ?? {};
+  const pats = Array.isArray(p.patterns) ? p.patterns.filter((x) => typeof x === 'string') : [];
+  const base = { always: Array.isArray(p.always) ? p.always.filter((x) => typeof x === 'string') : [], intention: typeof m.description === 'string' ? m.description : undefined };
+  if (p.permission === 'bash') return { ...base, kind: 'shell', fullCommandText: typeof m.command === 'string' ? m.command : pats.join(' ') };
+  if (p.permission === 'edit' || p.permission === 'write') return { ...base, kind: 'write', fileName: m.filepath ?? m.filePath ?? pats.join(', ') };
+  if (p.permission === 'webfetch') return { ...base, kind: 'url', url: m.url ?? pats[0] };
+  if (p.permission === 'read') return { ...base, kind: 'read', path: m.filepath ?? m.filePath ?? pats.join(', ') };
+  return { ...base, kind: String(p.permission || 'tool'), toolName: pats.join(', ') || String(p.permission || '?') };
+}
+
+/** opencode's permission requests through ATF too: {event} or null (not in a plan, route terminal). */
+function permissionsOf(ctx) {
+  const self = harnessWhere();
+  if (!self) return null;
+  const w0 = self.where();
+  if (permissionRoute(w0.root) === 'terminal') return null;
+  const open = new Map(); // opencode's request id -> {root, plan, id, ac, mine}
+  const by = () => ({ ...resolveActor({ id: self.where().actor }), id: self.where().actor });
+  /** The task its actor works on: its leaf in progress, the latest started. */
+  const taskOf = (w) => {
+    try {
+      const mine = Object.values(loadPlan(w.root, w.plan).tasks).filter((t) => t.status === 'in_progress' && t.owner === w.actor && !t.children?.length);
+      mine.sort((a, b) => String(b.started_at ?? '').localeCompare(String(a.started_at ?? '')));
+      return mine[0]?.id ?? null;
+    } catch {
+      return null;
+    }
+  };
+  /** opencode's reply: the v2 route (with the reason), else the older one (without). */
+  const reply = async (requestID, sessionID, answer, message) => {
+    const c = ctx.client;
+    try {
+      const r = await c?._client?.post?.({ url: '/permission/{requestID}/reply', path: { requestID }, body: { reply: answer, ...(message ? { message } : {}) }, headers: { 'Content-Type': 'application/json' } });
+      if (r && !r.error) return true;
+    } catch {}
+    try {
+      const r = await c?.postSessionIdPermissionsPermissionId?.({ path: { id: sessionID, permissionID: requestID }, body: { response: answer } });
+      return !!r && !r.error;
+    } catch {
+      return false;
+    }
+  };
+  const asked = async (p) => {
+    const w = self.where();
+    if (!w.plan || !p.id || open.has(p.id) || permissionRoute(w.root) === 'terminal') return;
+    const req = requestOf(p);
+    const route = permissionRoute(w.root);
+    const id = askPermission({ root: w.root, plan: w.plan, actor: w.actor, role: w.role, task: taskOf(w), req, forWhom: route === 'coordinator' && !self.coordinator ? 'coordinator' : 'human', harness: 'opencode' });
+    const ac = new AbortController();
+    const o = { root: w.root, plan: w.plan, id, ac, mine: false, session: !!sessionScope(req) };
+    open.set(p.id, o);
+    const r = await waitPermission(w.root, w.plan, id, { signal: ac.signal });
+    if (!r || open.get(p.id) !== o) return; // answered in opencode's prompt
+    o.mine = true;
+    await reply(p.id, p.sessionID, r.status === 'allowed' ? (r.session && o.session ? 'always' : 'once') : 'reject', r.status === 'allowed' ? null : r.message);
+    open.delete(p.id);
+  };
+  const replied = (p) => {
+    const o = open.get(p.requestID);
+    if (!o) return;
+    open.delete(p.requestID);
+    o.ac.abort();
+    if (o.mine) return;
+    const answer = p.reply ?? p.response;
+    try {
+      answerPermission(o.root, o.plan, o.id, answer === 'reject' ? 'deny' : 'allow', { by: by(), source: 'terminal', session: answer === 'always' && o.session });
+    } catch {}
+  };
+  // opencode ends (or the agent is stopped): its open requests wait for nobody
+  process.once('exit', () => {
+    for (const o of open.values())
+      try {
+        answerPermission(o.root, o.plan, o.id, 'gone', { by: by(), source: 'opencode' });
+      } catch {}
+  });
+  return {
+    event: ({ event }) => {
+      const p = event?.properties ?? {};
+      if (event?.type === 'permission.asked') asked(p).catch(() => {});
+      else if (event?.type === 'permission.replied') replied(p);
+    },
+  };
+}
 
 /** The live view (above): what the agent runs, its status. */
 async function livePlugin(ctx) {

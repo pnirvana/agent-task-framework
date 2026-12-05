@@ -103,7 +103,7 @@ Plans that need you come first, then those at work, then the quiet ones.
   task's steps, its last run, its agent; who waits on a task of yours) and its actions;
   tabs lead on to the task, its live runs and changes. A coordinator waiting at its prompt
   opens its terminal.
-- **Permission requests**: an agent's harness (Copilot) asks whether it may run something:
+- **Permission requests**: an agent's harness (Copilot, opencode) asks whether it may run something:
   Allow, Allow for session (that command, e.g. all `npm` commands, or all file changes, not
   asked again in that agent's session) or Deny (a reason, which the agent reads) right
   there; its terminal asks too, the first answer counts. `[approvals] route` sends them to the coordinator first, or keeps

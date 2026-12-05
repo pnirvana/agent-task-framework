@@ -39,5 +39,25 @@ idles between rounds (you can prompt it; atf-web sees its turns end) instead of 
 in `atf wait`. Your own prompt stops the background wait; it starts again when the
 session is idle.
 
+## Permission requests
+
+When opencode asks whether an agent may run something (its `permission` config says
+`"ask"`), the request also goes through ATF, as Copilot's do (adapters/copilot/README.md):
+under Needs you in atf-web, or to the plan's coordinator first (`[approvals] route`).
+opencode's own prompt stays open; the first answer counts. ATF's answer becomes opencode's
+reply: Allow → once, Allow for session → always (what opencode would allow from then on,
+e.g. `npm *`, until the agent's session ends), Deny → reject, with the reason, which the
+agent reads.
+
+opencode asks for little by default (`bash` and edits are allowed): to be asked, set what
+should ask in your opencode config, e.g.
+
+```json
+{ "permission": { "bash": { "*": "ask", "git status*": "allow", "ls*": "allow" }, "edit": "ask" } }
+```
+
+A coordinator's own requests (and its subagents', child sessions) go to you, whatever the
+route.
+
 Not yet: a peek at what waits for you next to the chat (pi has one); use atf-web or the
 board for that.

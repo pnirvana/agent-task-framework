@@ -12,7 +12,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { driverInbox } from '../../src/core.mjs';
-import { loadPlan, listPlanIds, eventsPath } from '../../src/store.mjs';
+import { loadPlan } from '../../src/store.mjs';
+import { harnessWhere } from '../../src/permissions.mjs';
 import { attachLive, attachStatus, permissionsVia } from './live.mjs';
 
 const ATF_CLI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../bin/atf.mjs');
@@ -30,32 +31,6 @@ const firstSentence = (s, max = 110) => {
   return one.length > max ? one.slice(0, max - 1) + '…' : one;
 };
 
-/**
- * Where a coordinator without ATF_WAKE works: ATF_PLAN, else the newest plan in ATF_DIR its
- * actor created since `since` (a new-plan coordinator creates it in its first turns; found
- * once, kept).
- */
-function coordinatorPlan(since) {
-  const root = process.env.ATF_DIR;
-  const actor = process.env.ATF_ACTOR;
-  let plan = process.env.ATF_PLAN || null;
-  return () => {
-    if (!plan) {
-      let best = null;
-      for (const id of listPlanIds(root)) {
-        try {
-          const first = fs.readFileSync(eventsPath(root, id), 'utf8').split('\n', 1)[0];
-          const e = JSON.parse(first);
-          const ts = Date.parse(e.ts);
-          if (e.type === 'plan.created' && e.actor?.id === actor && ts >= since - 60_000 && (!best || ts > best.ts)) best = { id, ts };
-        } catch {}
-      }
-      plan = best?.id ?? null;
-    }
-    return { root, plan, actor, role: 'coordinator' }; // no plan yet: the terminal's prompt only
-  };
-}
-
 export default async function run({ joinSession }) {
   const armFile = process.env.ATF_WAKE;
   const coordinator = process.env.ATF_ROLE === 'coordinator';
@@ -66,9 +41,8 @@ export default async function run({ joinSession }) {
     // its permission requests through ATF too ([approvals] route): Needs you, or its coordinator.
     // A coordinator atf-web started (no ATF_WAKE: its daemon wakes it) is the human's; one
     // started for a new plan has no ATF_PLAN: the plan it created since it started
-    const selfCoord = coordinator && process.env.ATF_DIR && process.env.ATF_ACTOR;
-    const where = selfCoord ? coordinatorPlan(Date.now()) : agent ? () => agent : null;
-    const perms = where ? permissionsVia(where, { coordinator: !!selfCoord, log }) : null;
+    const self = harnessWhere();
+    const perms = self ? permissionsVia(self.where, { coordinator: self.coordinator, log }) : null;
     const s = await joinSession(perms ? { onPermissionRequest: perms.onPermissionRequest } : {});
     perms?.attach(s);
     if (agent) {

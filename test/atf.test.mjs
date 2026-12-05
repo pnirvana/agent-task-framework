@@ -3877,3 +3877,24 @@ test('permission requests: allow for the session (what it names: npm commands, f
   run(['permission', 'allow', url], { ATF_ACTOR: 'human', ATF_ROLE: '' });
   assert.equal((await waitPermission(root, plan, url)).session, false);
 });
+
+test('permission requests from opencode: its request described; where an agent or a new plan\'s coordinator asks from', async () => {
+  const { requestOf } = await import('../adapters/opencode/atf.mjs');
+  const { describeRequest, harnessWhere } = await import('../src/permissions.mjs');
+  const bash = requestOf({ id: 'per_1', sessionID: 's', permission: 'bash', patterns: ['npm install'], always: ['npm *'], metadata: { command: 'npm install', description: 'install deps' } });
+  assert.deepEqual(describeRequest(bash), { kind: 'shell', text: '$ npm install', intention: 'install deps', read_only: false, session: 'npm *' });
+  assert.equal(describeRequest(requestOf({ permission: 'edit', patterns: ['src/a.js'], always: ['*'], metadata: { filepath: '/p/src/a.js' } })).text, 'write /p/src/a.js');
+  assert.equal(describeRequest(requestOf({ permission: 'webfetch', patterns: ['https://example.org'], always: [] })).session, null, 'nothing to allow always');
+  assert.equal(describeRequest(requestOf({ permission: 'external_directory', patterns: ['/etc/*'], always: ['/etc/*'] })).text, 'external_directory: /etc/*');
+
+  const { dir, run } = sandbox();
+  const root = path.join(dir, '.atf');
+  assert.equal(harnessWhere({ ATF_DIR: root, ATF_ACTOR: 'w1', ATF_ROLE: 'subagent' }), null, 'an agent needs its plan');
+  const since = Date.now();
+  const self = harnessWhere({ ATF_DIR: root, ATF_ACTOR: 'hannibal', ATF_ROLE: 'coordinator' }, since);
+  assert.equal(self.coordinator, true);
+  assert.equal(self.where().plan, null, 'no plan yet');
+  run(['plan', 'new', 'Someone else\'s'], { ATF_ACTOR: 'other' });
+  const mine = run(['plan', 'new', 'Mine'], { ATF_ACTOR: 'hannibal' }).plan;
+  assert.deepEqual(self.where(), { root, plan: mine, actor: 'hannibal', role: 'coordinator' });
+});

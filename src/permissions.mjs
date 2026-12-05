@@ -16,7 +16,8 @@
 // permission.answered {id, decision: allow | deny | gone, session (allowed for the session),
 // message, source}.
 import crypto from 'node:crypto';
-import { transact, readConfig, resolveActor } from './store.mjs';
+import fs from 'node:fs';
+import { transact, readConfig, resolveActor, listPlanIds, eventsPath } from './store.mjs';
 import { readConfigFile } from './toml.mjs';
 import { userConfigDir } from './config.mjs';
 import { planCache } from './plancache.mjs';
@@ -65,6 +66,8 @@ export const commandNames = (r = {}) => [...new Set((Array.isArray(r.commands) ?
  */
 export function sessionScope(r = {}) {
   if (r.canOfferSessionApproval === false) return null;
+  // opencode: what "always" would allow (its patterns: `npm *`)
+  if (Array.isArray(r.always)) return r.always.length ? r.always.join(', ') : null;
   const kind = String(r.kind || '');
   if (kind === 'shell') {
     const names = commandNames(r);
@@ -144,4 +147,41 @@ export function waitPermission(root, plan, id, { everyMs = 400, signal = null } 
     };
     check();
   });
+}
+
+/**
+ * Where a harness's agent asks from, by its environment (ATF_DIR, ATF_PLAN, ATF_ACTOR,
+ * ATF_ROLE): {where() -> {root, plan, actor, role}, coordinator} or null (not in a plan).
+ * A coordinator ATF started for a new plan has no ATF_PLAN: the newest plan its actor
+ * created since `since` (it creates it in its first turns; found once, kept). Until then
+ * `plan` is null: its requests stay in its terminal.
+ */
+export function harnessWhere(env = process.env, since = Date.now()) {
+  const root = env.ATF_DIR;
+  const actor = env.ATF_ACTOR;
+  if (!root || !actor) return null;
+  const coordinator = env.ATF_ROLE === 'coordinator';
+  let plan = env.ATF_PLAN || null;
+  if (!plan && !coordinator) return null;
+  const role = coordinator ? 'coordinator' : env.ATF_ROLE || 'subagent';
+  return {
+    coordinator,
+    where: () => {
+      if (!plan) plan = newPlanOf(root, actor, since);
+      return { root, plan, actor, role };
+    },
+  };
+}
+
+/** The newest plan in `root` that `actor` created since `since` (a minute's leeway), or null. */
+export function newPlanOf(root, actor, since) {
+  let best = null;
+  for (const id of listPlanIds(root)) {
+    try {
+      const e = JSON.parse(fs.readFileSync(eventsPath(root, id), 'utf8').split('\n', 1)[0]);
+      const ts = Date.parse(e.ts);
+      if (e.type === 'plan.created' && e.actor?.id === actor && ts >= since - 60_000 && (!best || ts > best.ts)) best = { id, ts };
+    } catch {}
+  }
+  return best?.id ?? null;
 }
