@@ -106,7 +106,20 @@ function newTask(id, ev) {
  * tasks are reported in `warnings` and skipped. Never throws on bad data.
  */
 export function fold(events) {
-  const plan = {
+  return derive(foldInto(emptyPlan(), events));
+}
+
+/**
+ * Fold `events` that follow the ones `plan` was folded from into it (in place) and derive
+ * again: the same state as fold() of all of them, for the cost of the new ones. For a
+ * long-lived reader of a growing log (atf-web): src/plancache.mjs.
+ */
+export function foldMore(plan, events) {
+  return derive(foldInto(plan, events));
+}
+
+function emptyPlan() {
+  return {
     id: null,
     title: '',
     goal: '',
@@ -127,14 +140,19 @@ export function fold(events) {
     last_seq: 0,
     warnings: [],
   };
+}
 
+function foldInto(plan, events) {
   for (const ev of events) {
     if (!ev || typeof ev !== 'object' || !ev.type) continue;
     if (typeof ev.seq === 'number') plan.last_seq = Math.max(plan.last_seq, ev.seq);
     plan.updated_at = ev.ts ?? plan.updated_at;
     if (ev.actor?.id) {
+      // one derive() listed without events (an assignee) writes now: seen from here on
+      if (plan.actors[ev.actor.id]?.inferred) delete plan.actors[ev.actor.id];
       const a = (plan.actors[ev.actor.id] ??= { id: ev.actor.id, first_seen: ev.ts });
       Object.assign(a, pick(ev.actor, ['role', 'harness', 'ctx']), { last_seen: ev.ts });
+      if (ev.actor.role !== undefined) delete a.role_inferred; // its own now, not derive()'s
     }
     const d = ev.data || {};
 
@@ -300,14 +318,17 @@ export function fold(events) {
         break;
     }
   }
-
-  derive(plan);
   return plan;
 }
 
 /** Compute derived fields: readiness, children, counts, overall progress. */
 export function derive(plan) {
   const tasks = plan.tasks;
+  // what an earlier derive() added to the actors (foldMore): made again below
+  for (const [id, a] of Object.entries(plan.actors)) {
+    if (a.inferred) delete plan.actors[id];
+    else if (a.role_inferred) delete a.role, delete a.role_inferred;
+  }
   for (const t of Object.values(tasks)) (t.children = []), (t.followups = []);
   for (const id of plan.order) if (tasks[id].origin && tasks[tasks[id].origin]) tasks[tasks[id].origin].followups.push(id);
   for (const id of plan.order) {

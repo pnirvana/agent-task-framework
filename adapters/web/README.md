@@ -33,6 +33,12 @@ restart `atf-web`. Pick the agent kind in the settings (`,`) or in `~/.config/at
 agent_kind = "copilot"   # pi | copilot | opencode | claude | codex
 ```
 
+Every 30 s atf-web writes down how the machine stands in `~/.local/state/atf/web-stats.log`
+(kept across a devpod's restart, 2 × 5 MB at most): its own memory, CPU and how long its
+event loop was held up; the container's memory against its limit, OOM kills, CPU
+throttling; the biggest processes. When a devpod is killed and you cannot ask Kubernetes
+why, its last lines before the next `start` say how it stood. `--no-stats` turns it off.
+
 Plans that run in **herdr** show here too: their coordinators and agents count as running,
 and their panes are mirrored in the terminal panel (typed into as well; herdr keeps the
 pane's size).

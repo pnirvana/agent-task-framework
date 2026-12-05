@@ -191,11 +191,17 @@ export function sessionsLiveness(list, socket = socketPath()) {
  * The backend (see the interface in src/launch.mjs). Sessions carry the launcher's meta
  * {root, plan, name, actor, role, kind, task}; agents are found by it.
  */
-export function sessionsBackend({ socket = socketPath() } = {}) {
+export function sessionsBackend({ socket = socketPath(), list = null } = {}) {
   const pending = new Map(); // handle -> spec of an agent opened but not started yet (begin)
-  const sessions = () => call({ op: 'list' }, socket).list;
+  // `list`: the sessions as a long-lived caller keeps them (atf-web: its daemon connection,
+  // a second old at most), for what only looks (the supervisor's sweep): no process started
+  // per question, nothing waited for. Starting agents asks the daemon itself.
+  const fresh = () => call({ op: 'list' }, socket).list;
+  const sessions = list || fresh;
   const live = () => sessions().filter((x) => !x.exited);
-  const byHandle = (h) => sessions().find((x) => x.id === h || (x.meta?.name === h && !x.exited)) || null;
+  const find = (all, h) => all.find((x) => x.id === h || (x.meta?.name === h && !x.exited)) || null;
+  const byHandle = (h) => find(sessions(), h);
+  const byHandleNow = (h) => find(fresh(), h);
 
   const asAgent = sessionAgent;
 
@@ -234,7 +240,7 @@ export function sessionsBackend({ socket = socketPath() } = {}) {
       if (x && x.meta?.root && !sameRoot(x.meta.root, root)) return false;
       return x?.meta?.session || null; // kinds whose id ATF picks: the launcher knows it
     },
-    nameTaken: (name) => live().some((x) => (x.meta?.name || x.name) === name),
+    nameTaken: (name) => fresh().some((x) => !x.exited && (x.meta?.name || x.name) === name),
     open(spec) {
       ensureDaemon(socket);
       const handle = crypto.randomBytes(4).toString('hex');
@@ -265,7 +271,7 @@ export function sessionsBackend({ socket = socketPath() } = {}) {
         // wait until it is ready for input: output came, then stopped
         const t0 = Date.now();
         for (; Date.now() - t0 < READY_MAX_MS; sleepMs(200)) {
-          const x = byHandle(handle);
+          const x = byHandleNow(handle);
           if (!x || x.exited) return false;
           if (x.lastOutput > x.started && Date.now() - x.lastOutput > READY_QUIET_MS) break;
         }

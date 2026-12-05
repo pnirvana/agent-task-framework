@@ -57,7 +57,7 @@ import crypto from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { knownRoots, listPlanIds, readEvents, eventsPath, readConfig, initRoot, resolveActor } from '../../src/store.mjs';
-import { fold, brief, HUMAN } from '../../src/core.mjs';
+import { brief, HUMAN } from '../../src/core.mjs';
 import { attentionOf, liveAgent } from '../../src/attention.mjs';
 import { humanAction, ACTIONS, saveCoordinatorHarness } from '../../src/actions.mjs';
 import { AGENT_KINDS, modelMenu, launcherConfig, launchNewCoordinator, coordinatorName } from '../../src/launch.mjs';
@@ -70,10 +70,12 @@ import { keyOf, describe } from '../../src/notify.mjs';
 import { userConfigDir } from '../../src/config.mjs';
 import { sessionsBackend, sessionsLiveness, sessionAgent, socketPath, ensureDaemon, connect, sessionsConfig } from '../../src/sessions.mjs';
 import { startSupervisor } from '../../src/supervisor.mjs';
+import { planCache as newPlanCache } from '../../src/plancache.mjs';
 import { wsAccept } from './ws.mjs';
 import { relay } from './relay.mjs';
 import { herdrSocket, herdrWatch } from './herdr.mjs';
 import { fork } from 'node:child_process';
+import { startStats } from './stats.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(HERE, 'public');
@@ -201,10 +203,11 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
   // the background for what is looked at
   enableAutoRefresh();
   await loadLiveKinds().catch((e) => log(`live plugins: ${e.message}`));
-  const backend = sessionsBackend({ socket });
-
   // ---------- sessions: one connection, a current list ----------
   let sessions = [];
+  // the supervisor's backend looks at that list (a second old at most): no process started
+  // and waited for per question, which held up every request while it ran
+  const backend = sessionsBackend({ socket, list: () => sessions });
   let daemon = null;
   const refreshSessions = async () => {
     try {
@@ -232,8 +235,9 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
   /** Who runs: ATF's sessions, and herdr's agents. */
   const liveness = () => (hw ? hw.liveness(sessionsLiveness(sessions, socket)) : sessionsLiveness(sessions, socket));
 
-  // ---------- plans: folded once per change of their log ----------
-  const planCache = new Map(); // key -> {sig, st}
+  // ---------- plans: folded once, then only what their log grew by (src/plancache.mjs) ----------
+  const plans = newPlanCache(); // shared with the supervisor
+  const planCache = new Map(); // key -> {sig, st, slim}: what the cockpit gets, per version
   const repoCache = new Map(); // root -> git common dir (worktrees of one repository group under it)
   const roots = () => {
     const seen = new Map();
@@ -256,10 +260,9 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
   }
   function entry(root, id) {
     const key = `${root}#${id}`;
-    const sig = sigOf(root, id);
+    const { sig, st } = plans.get(root, id);
     const hit = planCache.get(key);
-    if (hit?.sig === sig) return hit;
-    const st = fold(readEvents(root, id));
+    if (hit?.sig === sig && hit.st === st) return hit;
     st.root = root;
     const e = { sig, st, slim: null };
     planCache.set(key, e);
@@ -605,7 +608,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
   }, pollMs);
   const keepAlive = setInterval(() => streams.forEach((s) => s.write(': keep-alive\n\n')), 25_000);
 
-  const stopSupervisor = supervise ? startSupervisor(backend, { onActions: (a) => a.forEach((x) => log(`supervisor: ${x}`)), onError: (e) => log(`supervisor: ${e.message}`) }) : () => {};
+  const stopSupervisor = supervise ? startSupervisor(backend, { load: (root, id) => plans.get(real(root), id).st, onActions: (a) => a.forEach((x) => log(`supervisor: ${x}`)), onError: (e) => log(`supervisor: ${e.message}`) }) : () => {};
 
   // ---------- HTTP ----------
   // only requests addressed to this machine (localhost, 127.0.0.1, ::1) when atf-web listens on
@@ -1297,6 +1300,7 @@ const HELP = `atf-web — ATF in the browser
   atf-web [--port 7420]     serve on 127.0.0.1 (prints the URL to open, with its token)
   atf-web url               the URL again
   atf-web --no-supervise    without the supervisor (when atf-sessions supervise runs)
+  atf-web --no-stats        without ~/.local/state/atf/web-stats.log (memory, CPU, every 30 s)
 
 From another machine: ssh -L 7420:localhost:7420 <host>, then open the URL there.
 Agents run in atf-sessiond (started when needed); they outlive the server.
@@ -1318,6 +1322,7 @@ if (process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.
     process.exit(0);
   }
   process.on('SIGHUP', () => {}); // survive the terminal that started it
+  if (!argv.includes('--no-stats')) startStats(); // ~/.local/state/atf/web-stats.log (./stats.mjs)
   const stamp = () => new Date().toLocaleTimeString();
   startWebServer({ port, supervise: !argv.includes('--no-supervise'), log: (m) => process.stdout.write(`${stamp()} ${m}\n`) })
     .then((w) => process.stdout.write(`atf-web: ${w.url}\n`))

@@ -568,7 +568,7 @@ const idle = (a) => ['idle', 'done'].includes(a.status);
  * Returns {actions, pending, soon}: pending = sweep again at the normal cadence; soon =
  * the coordinator is about to need a nudge (or another sweep held the lock): in seconds.
  */
-export function lifecycleSweep(backend, root) {
+export function lifecycleSweep(backend, root, { load = loadPlan } = {}) {
   // one sweep at a time per machine; a concurrent one is skipped (and rescheduled)
   const lock = path.join(backend.stateDir(), 'sweep.lock');
   try {
@@ -583,7 +583,7 @@ export function lifecycleSweep(backend, root) {
     }
   }
   try {
-    const res = sweepLocked(backend, root);
+    const res = sweepLocked(backend, root, load);
     if (res.actions.length) fs.appendFileSync(path.join(backend.stateDir(), 'lifecycle.log'), res.actions.map((a) => `${new Date().toISOString()} ${path.basename(path.dirname(root))} ${a}\n`).join(''));
     return res;
   } finally {
@@ -591,7 +591,8 @@ export function lifecycleSweep(backend, root) {
   }
 }
 
-function sweepLocked(backend, root) {
+// `load(root, id)`: a plan's state (a long-lived caller passes its cache: src/plancache.mjs)
+function sweepLocked(backend, root, load) {
   const actions = [];
   let pending = false;
   let soon = false;
@@ -603,7 +604,7 @@ function sweepLocked(backend, root) {
   const closed = new Set(); // actors closed in this pass (an actor may appear in several plans)
 
   for (const id of listPlanIds(root)) {
-    const s = loadPlan(root, id);
+    const s = load(root, id);
     const planOpen = s.status === 'active';
     const coordId = s.coordinator || Object.values(s.actors).find((a) => a.role === 'coordinator')?.id || null;
     const stalled = [];

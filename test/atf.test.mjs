@@ -3681,6 +3681,64 @@ test('every command of the package runs on its own (npm link: a #!/usr/bin/env n
   }
 });
 
+test('a growing plan log: read from where the last read ended, folded incrementally (atf-web, its supervisor)', async () => {
+  const { foldMore } = await import('../src/core.mjs');
+  const { readEventsFrom, readEvents, eventsPath, listPlanIds } = await import('../src/store.mjs');
+  const { planCache } = await import('../src/plancache.mjs');
+  const { superviseOnce } = await import('../src/supervisor.mjs');
+  const { dir, run } = sandbox();
+  const root = path.join(dir, '.atf');
+  const id = listPlanIds(root)[0];
+  const file = eventsPath(root, id);
+  const cache = planCache();
+  const same = (st) => assert.deepEqual(JSON.parse(JSON.stringify(st)), JSON.parse(JSON.stringify(fold(readEvents(root, id)))));
+  // an assignee that has written nothing yet (derive() lists it), then writes: as a full fold
+  run(['add', 'one']);
+  run(['add', 'two', '--parent', 'T1']);
+  run(['assign', 'T2', 'w1']);
+  const st = cache.get(root, id).st;
+  same(st);
+  assert.equal(st.actors.w1.inferred, true);
+  run(['start', 'T2'], { ATF_ACTOR: 'w1', ATF_ROLE: 'subagent' });
+  run(['note', 'T2', '-m', 'hello'], { ATF_ACTOR: 'w1', ATF_ROLE: 'subagent' });
+  assert.equal(cache.get(root, id).st, st, 'updated in place');
+  same(st);
+  assert.equal(st.actors.w1.inferred, undefined);
+  run(['done', 'T2', '-m', 'ok'], { ATF_ACTOR: 'w1', ATF_ROLE: 'subagent' });
+  same(cache.get(root, id).st);
+
+  // a line still being written is left for the next read; a whole last event is taken
+  const at = fs.statSync(file).size;
+  const line = JSON.stringify({ v: 1, seq: 999, ts: '2026-01-01T00:00:00Z', plan: id, type: 'plan.note', actor: { id: 'lead' }, data: { message: 'x' } });
+  fs.appendFileSync(file, line.slice(0, 20));
+  let r = readEventsFrom(root, id, at);
+  assert.deepEqual([r.events.length, r.offset], [0, at]);
+  fs.appendFileSync(file, line.slice(20));
+  r = readEventsFrom(root, id, at);
+  assert.deepEqual([r.events.length, r.offset], [1, at + line.length], 'complete, no newline yet');
+  fs.appendFileSync(file, '\n');
+  same(cache.get(root, id).st);
+  // a log written anew (another file in its place): read again from the start
+  const text = fs.readFileSync(file, 'utf8');
+  fs.rmSync(file);
+  fs.writeFileSync(file, text.split('\n').slice(0, 3).join('\n') + '\n');
+  assert.equal(readEventsFrom(root, id, r.offset, r.ino).reset, true);
+  same(cache.get(root, id).st);
+
+  // foldMore: event by event, the same state as fold
+  const evs = readEvents(root, id);
+  const inc = fold([]);
+  for (const e of evs) foldMore(inc, [e]);
+  assert.deepEqual(JSON.parse(JSON.stringify(inc)), JSON.parse(JSON.stringify(fold(evs))));
+
+  // the supervisor reads only what was appended, with a list of sessions it is given
+  const B = { sessions: () => assert.fail('asks the daemon'), stateDir: () => path.join(dir, 'state'), local: () => true, agents: () => new Map(), find: () => null };
+  fs.mkdirSync(B.stateDir(), { recursive: true });
+  const seen = new Map();
+  superviseOnce(B, seen, { sessions: [{ meta: { root } }], load: (rt, p) => cache.get(rt, p).st });
+  assert.equal(seen.get(`${root}#${id}`).offset, fs.statSync(file).size);
+});
+
 test('board: messages as Markdown (lists, code, line breaks kept), never wider than the pane', async () => {
   const { mdRows } = await import('../adapters/herdr/lib/md.mjs');
   const text = 'Done: the parser.\nSecond line stays.\n\n- one **bold**\n- two `code`\n\n```js\nconst x = 1;\n```\n\n' + 'a long word '.repeat(20);

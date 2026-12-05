@@ -82,6 +82,57 @@ export function readEvents(root, planId) {
   return out;
 }
 
+/**
+ * The events appended to a plan's log since byte `offset` (0: all of them): complete lines
+ * only, a line still being written is left for the next read. Returns {events, offset: where
+ * the next read starts, size, ino}. A log that shrank or was replaced (another inode than
+ * `ino`) is read from the start: {reset: true}.
+ */
+export function readEventsFrom(root, planId, offset = 0, ino = null) {
+  const p = eventsPath(root, planId);
+  let fd;
+  try {
+    fd = fs.openSync(p, 'r');
+  } catch {
+    return { events: [], offset: 0, size: 0, ino: null, reset: offset > 0 };
+  }
+  try {
+    const st = fs.fstatSync(fd);
+    const reset = offset > st.size || (ino != null && st.ino !== ino);
+    const from = reset ? 0 : offset;
+    const len = st.size - from;
+    if (len <= 0) return { events: [], offset: from, size: st.size, ino: st.ino, reset };
+    const buf = Buffer.alloc(len);
+    let got = 0;
+    while (got < len) {
+      const n = fs.readSync(fd, buf, got, len - got, from + got);
+      if (!n) break;
+      got += n;
+    }
+    let end = buf.lastIndexOf(10, got - 1) + 1; // after the last complete line
+    // a last line without its newline: taken when it is a whole event (an event is an object,
+    // and no part of one parses), else left until it is complete
+    if (end < got) {
+      try {
+        const last = JSON.parse(buf.toString('utf8', end, got));
+        if (last && typeof last === 'object') end = got;
+      } catch {}
+    }
+    const events = [];
+    for (const line of buf.toString('utf8', 0, end).split('\n')) {
+      if (!line.trim()) continue;
+      try {
+        events.push(JSON.parse(line));
+      } catch {
+        // a torn line from a crashed writer: skip (as readEvents)
+      }
+    }
+    return { events, offset: from + end, size: st.size, ino: st.ino, reset };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 export function loadPlan(root, planId) {
   return fold(readEvents(root, planId));
 }
