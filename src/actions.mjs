@@ -5,6 +5,7 @@
 // tasks take effect directly.
 import { HUMAN, TERMINAL } from './core.mjs';
 import { transact, resolveActor, reviewEvents, loadPlan } from './store.mjs';
+import { answerPermission } from './permissions.mjs';
 
 /** The human's identity for writes (frontends write as the human, never as an agent). */
 export const humanActor = () => resolveActor({ id: HUMAN, role: 'human' });
@@ -23,7 +24,7 @@ export function saveCoordinatorHarness(root, planId, { kind, model, thinking }, 
   });
 }
 
-export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'plan-seen', 'finish', 'close-plan', 'reopen-plan', 'pause-plan', 'resume-plan'];
+export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'plan-seen', 'finish', 'close-plan', 'reopen-plan', 'pause-plan', 'resume-plan', 'allow', 'deny'];
 
 /**
  * Do `action` on plan `planId` as the human. Returns {ok, message} (message: what to tell
@@ -37,6 +38,8 @@ export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'plan-seen', 
  *   close-plan {message?, status?}  completed (default), failed or cancelled
  *   pause-plan {message?}        set aside: off "needs you", its coordinator stops (resume-plan: back)
  *   reopen-plan {message?}       a closed plan (completed, failed, cancelled): active again
+ *   allow      {id}              an agent's permission request (src/permissions.mjs): it may run it
+ *   deny       {id, message?}    it may not (the message: why, for the record)
  */
 export function humanAction(root, planId, action, opts = {}, actor = humanActor()) {
   const text = String(opts.message ?? '').trim();
@@ -73,6 +76,10 @@ export function humanAction(root, planId, action, opts = {}, actor = humanActor(
     case 'plan-note':
       if (!text) return { ok: false, message: 'nothing to send' };
       return write([{ type: 'plan.note', data: { message: text, kind: 'info' } }], `sent to the coordinator of "${st.title}"`);
+    case 'allow':
+    case 'deny':
+      if (!opts.id) return { ok: false, message: 'which request?' };
+      return answerPermission(root, planId, String(opts.id), action, { by: actor, source: 'atf', message: text || null });
     case 'plan-seen':
       if (!st.reply) return { ok: true, message: 'nothing to dismiss' };
       return write([{ type: 'plan.note', data: { message: 'seen', kind: 'seen' } }], 'reply marked as seen');

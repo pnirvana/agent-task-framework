@@ -13,7 +13,7 @@ function sandbox({ outline = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-test-'));
   // ATF_SESSIOND_SOCKET: never the user's own session daemon (a running one would make
   // `atf spawn` start real agents); the tests that need one start their own
-  const env = { ...process.env, ATF_DIR: '', ATF_PLAN: '', ATF_ACTOR: 'lead', ATF_ROLE: 'coordinator', NO_COLOR: '1', ATF_REGISTRY: path.join(dir, 'registry.json'), HERDR_PLUGIN_CONFIG_DIR: path.join(dir, 'herdr-config'), XDG_CONFIG_HOME: path.join(dir, 'xdg-config'), ATF_SESSIOND_SOCKET: path.join(dir, 'no-sessiond.sock'), ATF_SESSIONS_STATE_DIR: path.join(dir, 'sessions-state') };
+  const env = { ...process.env, ATF_DIR: '', ATF_PLAN: '', ATF_AGENT_KIND: '', ATF_ACTOR: 'lead', ATF_ROLE: 'coordinator', NO_COLOR: '1', ATF_REGISTRY: path.join(dir, 'registry.json'), HERDR_PLUGIN_CONFIG_DIR: path.join(dir, 'herdr-config'), XDG_CONFIG_HOME: path.join(dir, 'xdg-config'), ATF_SESSIOND_SOCKET: path.join(dir, 'no-sessiond.sock'), ATF_SESSIONS_STATE_DIR: path.join(dir, 'sessions-state') };
   delete env.ATF_VI_MODE; // the user's own board settings stay out of the tests
   delete env.ATF_DIFF_TOOL; // and their diff viewer (~/.config/atf/config.json, via XDG_CONFIG_HOME above)
   // nor the user's herdr (atf-web mirrors herdr's panes): tests that need one fake it
@@ -392,7 +392,7 @@ test('herdr agents: both definition formats, project overrides user, bash added 
 
 test('roles: plan creator is coordinator without ATF_ROLE; wait sees reviews', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-role-'));
-  const env = { ...process.env, ATF_DIR: '', ATF_PLAN: '', NO_COLOR: '1', ATF_NO_REGISTRY: '1' };
+  const env = { ...process.env, ATF_DIR: '', ATF_PLAN: '', ATF_AGENT_KIND: '', NO_COLOR: '1', ATF_NO_REGISTRY: '1' };
   delete env.ATF_ACTOR;
   delete env.ATF_ROLE;
   const run = (args, extra = {}) => JSON.parse(execFileSync('node', [ATF, ...args, '--json'], { cwd: dir, env: { ...env, ...extra } }).toString());
@@ -3739,6 +3739,90 @@ test('a growing plan log: read from where the last read ended, folded incrementa
   assert.equal(seen.get(`${root}#${id}`).offset, fs.statSync(file).size);
 });
 
+test('permission requests through ATF: for the human or the coordinator first; the first answer counts', async () => {
+  const { askPermission, waitPermission, permissionRoute } = await import('../src/permissions.mjs');
+  const { humanAction } = await import('../src/actions.mjs');
+  const { attentionFor, driverInbox, pendingPermissions } = await import('../src/core.mjs');
+  const { loadPlan, listPlanIds } = await import('../src/store.mjs');
+  const { permissionsVia } = await import('../adapters/copilot/live.mjs');
+  const until = async (f, ms = 5000) => {
+    for (const t0 = Date.now(); Date.now() - t0 < ms; await new Promise((r) => setTimeout(r, 50))) if (f()) return true;
+    return false;
+  };
+  const { dir, env, run, runFail } = sandbox();
+  const root = path.join(dir, '.atf');
+  const plan = listPlanIds(root)[0];
+  run(['add', 'one']);
+  run(['assign', 'T1', 'w1']);
+  run(['start', 'T1'], { ATF_ACTOR: 'w1', ATF_ROLE: 'subagent' });
+  const saved = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = env.XDG_CONFIG_HOME;
+  try {
+    assert.equal(permissionRoute(root), 'human', 'the default');
+    // for the human: in their inbox, not the coordinator's; the human allows it
+    const req = { kind: 'shell', fullCommandText: 'mvn verify', intention: 'run the tests', commands: [{ identifier: 'mvn', readOnly: false }] };
+    const id = askPermission({ root, plan, actor: 'w1', task: 'T1', req });
+    let st = loadPlan(root, plan);
+    assert.deepEqual(driverInbox(st).filter((i) => i.kind === 'permission').map((i) => [i.for, i.actor, i.task, i.message, i.intention]), [['human', 'w1', 'T1', '$ mvn verify', 'run the tests']]);
+    assert.ok(!attentionFor(st, 'lead', 'coordinator').some((a) => a.reason === 'permission'));
+    assert.match(runFail(['permission', 'allow', id]).error, /for the human/, 'the coordinator does not answer the human’s');
+    const waiting = waitPermission(root, plan, id, { everyMs: 50 });
+    assert.equal(humanAction(root, plan, 'allow', { id }).ok, true);
+    assert.equal((await waiting).status, 'allowed');
+    assert.equal(humanAction(root, plan, 'deny', { id }).ok, false, 'answered once');
+    assert.equal(pendingPermissions(loadPlan(root, plan)).length, 0);
+
+    // the coordinator first: it is woken for it, passes it on, or decides
+    fs.appendFileSync(path.join(root, 'config.toml'), '\n[approvals]\nroute = "coordinator"\n');
+    assert.equal(permissionRoute(root), 'coordinator');
+    const id2 = askPermission({ root, plan, actor: 'w1', task: 'T1', req, forWhom: 'coordinator' });
+    st = loadPlan(root, plan);
+    assert.deepEqual(attentionFor(st, 'lead', 'coordinator').filter((a) => a.reason === 'permission'), [{ task: 'T1', reason: 'permission', permission: id2 }]);
+    assert.match(execFileSync('node', [ATF, 'wait'], { cwd: dir, env: { ...env, NO_COLOR: '1' } }).toString(), new RegExp(`${id2} permission  w1 on T1 asks to run: \\$ mvn verify`));
+    assert.match(runFail(['permission', 'deny', id2]).error, /why not/);
+    run(['permission', 'human', id2, '-m', 'touches the shared DB']);
+    st = loadPlan(root, plan);
+    assert.equal(st.permissions[id2].for, 'human');
+    assert.ok(!attentionFor(st, 'lead', 'coordinator').some((a) => a.reason === 'permission'));
+    assert.equal(humanAction(root, plan, 'deny', { id: id2, message: 'not on the shared DB' }).ok, true);
+    assert.equal(loadPlan(root, plan).permissions[id2].status, 'denied');
+    const id3 = askPermission({ root, plan, actor: 'w1', task: 'T1', req: { kind: 'write', fileName: 'a.txt' }, forWhom: 'coordinator' });
+    assert.equal(run(['permission', 'allow', id3]).ok, true);
+    assert.equal(loadPlan(root, plan).permissions[id3].answered_by, 'lead');
+
+    // Copilot's side (adapters/copilot/live.mjs), with a fake session
+    const fake = () => {
+      const h = {};
+      return { on: (t, f) => (h[t] = f), emit: (t, data) => h[t]?.({ data }) };
+    };
+    const where = () => ({ root, plan, actor: 'w1', role: 'subagent' });
+    const via = permissionsVia(where);
+    const s1 = fake();
+    via.attach(s1);
+    // answered through ATF: Copilot gets it
+    const p1 = via.onPermissionRequest(req, { requestId: 'r1' });
+    await until(() => pendingPermissions(loadPlan(root, plan)).length === 1);
+    const [q1] = pendingPermissions(loadPlan(root, plan));
+    assert.equal(q1.for, 'coordinator', 'the route');
+    run(['permission', 'deny', q1.id, '-m', 'no']);
+    assert.deepEqual(await p1, { kind: 'reject', feedback: 'no' });
+    // answered in the terminal first: ATF's request closes with it
+    const p2 = via.onPermissionRequest(req, { requestId: 'r2' });
+    await until(() => pendingPermissions(loadPlan(root, plan)).length === 1);
+    s1.emit('permission.completed', { requestId: 'r2', result: { kind: 'approved' }, decisionSource: 'human_response' });
+    assert.deepEqual(await p2, { kind: 'approved' }, 'what the terminal answered')
+    const q2 = Object.values(loadPlan(root, plan).permissions).at(-1);
+    assert.deepEqual([q2.status, q2.source], ['allowed', 'terminal']);
+    // route terminal: no handler at all (Copilot's prompt only)
+    fs.appendFileSync(path.join(root, 'config.toml'), '');
+    fs.writeFileSync(path.join(root, 'config.toml'), fs.readFileSync(path.join(root, 'config.toml'), 'utf8').replace('route = "coordinator"', 'route = "terminal"'));
+    assert.equal(permissionsVia(where), null);
+  } finally {
+    if (saved === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = saved;
+  }
+});
+
 test('board: messages as Markdown (lists, code, line breaks kept), never wider than the pane', async () => {
   const { mdRows } = await import('../adapters/herdr/lib/md.mjs');
   const text = 'Done: the parser.\nSecond line stays.\n\n- one **bold**\n- two `code`\n\n```js\nconst x = 1;\n```\n\n' + 'a long word '.repeat(20);
@@ -3752,4 +3836,13 @@ test('board: messages as Markdown (lists, code, line breaks kept), never wider t
   const { strWidth } = await import('../adapters/herdr/lib/md/term.mjs');
   for (const l of lines) assert.ok(strWidth(l) <= 30, `wider than 30: ${JSON.stringify(l)}`);
   assert.ok(rows.every((r) => r.slice(1).every(([, s]) => s.startsWith('yellow'))), 'the message colour under the segments');
+});
+
+test('a coordinator ATF started for a new plan: the plan it creates is in its harness (ATF_AGENT_KIND)', () => {
+  const { dir, run } = sandbox();
+  const harnessOf = (id) => JSON.parse(fs.readFileSync(path.join(dir, '.atf', 'plans', id, 'events.jsonl'), 'utf8').split('\n')[0]).data.harness ?? null;
+  assert.deepEqual(harnessOf(run(['plan', 'new', 'Copilot plan'], { ATF_AGENT_KIND: 'copilot' }).plan), { kind: 'copilot', coordinator: {}, agent: {} });
+  assert.equal(harnessOf(run(['plan', 'new', 'Its own'], { ATF_AGENT_KIND: 'copilot', ATF_ROLE: 'subagent' }).plan), null, 'only a coordinator');
+  assert.equal(harnessOf(run(['plan', 'new', 'Pi plan', '--harness', 'pi'], { ATF_AGENT_KIND: 'copilot' }).plan).kind, 'pi', '--harness wins');
+  assert.equal(harnessOf(run(['plan', 'new', 'Unknown'], { ATF_AGENT_KIND: 'nope' }).plan), null);
 });

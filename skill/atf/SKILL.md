@@ -339,6 +339,14 @@ show it, or they ask you). Two rules make that work:
    **Review comments sent to you directly** (e.g. from the human's editor): map each to
    the task whose change it concerns (file, line, the tasks' results and artifacts); ask
    the human if you cannot tell; comments that fit no task become follow-ups.
+   **Permission requests** (`permission` in `atf wait`, when the project routes them to
+   you): an agent's harness asks whether it may run a command, write a file, open a URL;
+   the agent waits meanwhile. Decide quickly from the task and the plan: `atf permission
+   allow <id>`, or `atf permission deny <id> -m "<why, and what to do instead>"` (the
+   agent reads the reason). Anything risky or outside the plan (deleting data, shared
+   systems, production, credentials, spending money), or anything you are unsure of: `atf
+   permission human <id> -m "<what to weigh>"`; the human answers it. The human's own
+   requests are theirs: never answer those.
 8. **Hand over.** Keep a plan-level checkpoint current, after important decisions and
    before you stop: `atf plan checkpoint "<where the plan stands, what you are waiting
    for, what comes next, decisions not yet in the documents>"`. A new coordinator

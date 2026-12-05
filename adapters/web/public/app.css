@@ -258,6 +258,7 @@ body.dwide #drawer .dgrip { display: none; }
 .toolbar .btn { padding: 4px 12px; font-size: 13px; }
 .card { border: 1px solid var(--surface0); border-radius: var(--radius); background: var(--mantle); padding: 12px 14px; margin: 14px 0; }
 .card.ask { border-color: color-mix(in srgb, var(--yellow) 50%, transparent); }
+.card pre.perm { white-space: pre-wrap; word-break: break-all; margin: 0 0 8px; font-size: 13px; }
 .card.review { border-color: color-mix(in srgb, var(--pink) 50%, transparent); }
 .card.fail { border-color: color-mix(in srgb, var(--red) 50%, transparent); }
 .card h3 { margin: 0 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--subtext0); }

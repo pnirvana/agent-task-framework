@@ -15,6 +15,7 @@ import {
   launchPlan,
   RESUME_POLICIES,
   driverInbox,
+  pendingPermissions,
   humanTasks,
   planSummary,
   reviewRefusal,
@@ -26,6 +27,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { backendName, AGENT_KINDS, modelMenu, menuChoice, launcherConfig } from '../src/launch.mjs';
 import { daemonUp as sessionsDaemonUp } from '../src/sessions.mjs';
+import { answerPermission, passPermission, permissionRoute } from '../src/permissions.mjs';
 import { buildPrompt } from '../src/prompts.mjs';
 import { planChanges, levelSets, totals, onlyFile, projectPath, viewerCommand, patchText, changeMode, diffTool, fileOrigin } from '../src/changes.mjs';
 import { activeRuns, taskLive, elapsed, readTail, earlierText, liveView, liveItem, loadLiveKinds, liveKinds, liveKind, refreshLive, refreshError, enableAutoRefresh, summarizeText, classify, registerLiveKind, STYLES } from '../src/live.mjs';
@@ -184,6 +186,12 @@ Relaying the human's decisions (coordinator; the human said it in your chat)
   atf changes <task> --relay "<their words>" -m "1. …"   their change request, your instructions
   atf plan note --relay "<their words>"           on the plan (answers a plan question)
   atf plan status completed --relay "<their words>" -m "<summary>"   they agreed to close the plan
+
+Permissions (an agent's harness asks whether it may run something; [approvals] route)
+  atf permission                        the open requests: for you (route coordinator) and the human's
+  atf permission allow <id>             it may run it
+  atf permission deny <id> -m "<why>"   it may not
+  atf permission human <id> [-m "<note>"]   not yours to decide: the human answers it
 
 Viewing
   atf status [--watch]                  board summary (--watch: live-updating)
@@ -971,6 +979,8 @@ const commands = {
       if (FLAGS.doc) data.docs = FLAGS.doc;
       const harness = harnessFromFlags();
       if (harness?.kind) data.harness = harness;
+      // a coordinator ATF started for a new plan (ATF_AGENT_KIND: its harness): the plan is in it
+      else if (!harness && process.env.ATF_ROLE === 'coordinator' && AGENT_KINDS[process.env.ATF_AGENT_KIND]) data.harness = { kind: process.env.ATF_AGENT_KIND, coordinator: {}, agent: {} };
       data.parent_review = true; // §5.2: parents with criteria of their own are reviewed against them
       // §5.3: a subtask's id is numbered under its parent (T6.2); --ids flat: T1, T2, … as before
       if (FLAGS.ids !== undefined && !['flat', 'outline'].includes(FLAGS.ids)) die('--ids must be flat or outline');
@@ -1571,6 +1581,30 @@ const commands = {
     out(rows, human.join('\n') || 'no active plans');
   },
 
+  permission(pos) {
+    const { root, planId, actor } = ctx();
+    const [verb, id] = pos;
+    const st = loadPlan(root, planId);
+    if (!verb || verb === 'list') {
+      const open = pendingPermissions(st);
+      const line = (p) => `${bold(p.id)} ${(p.for === 'human' ? magenta : yellow)(('for ' + p.for).padEnd(16))} ${p.actor}${p.task ? ' on ' + p.task : ''}: ${p.text}${p.intention ? dim(` — ${p.intention}`) : ''} ${dim(ago(p.ts))}`;
+      return out({ route: permissionRoute(root), open }, open.length ? open.map(line).join('\n') : dim(`no open permission requests (route: ${permissionRoute(root)})`));
+    }
+    if (!id) die(`atf permission ${verb} <id>`);
+    const p = st.permissions?.[id];
+    if (!p) die(`no permission request ${id}`);
+    // the human's requests are theirs: the coordinator may pass them on, never answer them
+    if (['allow', 'deny', 'human'].includes(verb) && p.for === 'human' && actor.id !== HUMAN) die(`${id} is for the human to answer (they see it under Needs you)`);
+    let r;
+    if (verb === 'allow' || verb === 'deny') {
+      if (verb === 'deny' && !FLAGS.message) die('why not? -m "<reason>" (for the record)');
+      r = answerPermission(root, planId, id, verb, { by: actor, source: 'atf', message: FLAGS.message || null });
+    } else if (verb === 'human') r = passPermission(root, planId, id, { by: actor, message: FLAGS.message || null });
+    else die(`atf permission allow|deny|human <id>, not ${verb}`);
+    if (!r.ok) die(r.message);
+    out({ ok: true, id, verb }, r.message);
+  },
+
   inbox() {
     // Everything across plans that needs the human driving the agents, oldest first.
     const items = [];
@@ -1582,7 +1616,7 @@ const commands = {
         for (const it of [...driverInbox(st), ...humanTasks(st)]) if (!FLAGS.for || it.for === FLAGS.for) items.push({ project: projectName(root), root, plan: id, plan_title: st.title, title: it.task ? st.tasks[it.task].title : null, ...it });
       }
     items.sort((a, b) => (a.kind === 'your-task') - (b.kind === 'your-task') || (a.ts || '').localeCompare(b.ts || ''));
-    const color = { review: magenta, 'your-review': magenta, question: red, 'plan-question': red, 'plan-reply': cyan, failed: red, finished: green, 'your-task': cyan };
+    const color = { permission: yellow, review: magenta, 'your-review': magenta, question: red, 'plan-question': red, 'plan-reply': cyan, failed: red, finished: green, 'your-task': cyan };
     const line = (i) => `${(color[i.kind] || String)(i.kind.padEnd(13))} ${(i.for === 'coordinator' ? dim : magenta)(('for ' + i.for).padEnd(16))} ${dim(i.project + ' / ' + i.plan_title)}  ${i.task ? bold(i.task) + ' ' + i.title : ''}${i.kind === 'your-task' ? (i.waiting.length ? dim(` — ${i.waiting.join(', ')} wait${i.waiting.length === 1 ? 's' : ''} on it`) : '') : i.message ? dim(' — ' + i.message) : ''} ${dim(ago(i.ts))}`;
     out(items, items.map(line).join('\n') || 'inbox empty');
   },
@@ -1770,7 +1804,7 @@ const commands = {
     const startSeq = FLAGS.since !== undefined ? Number(FLAGS.since) : explicit ? now0.last_seq : (readCursor(root, planId, actor.id) ?? (lastOwn() || now0.last_seq));
     const leaves = (st) => st.order.map((id) => st.tasks[id]).filter((t) => !t.children.length);
 
-    const keyOf = (a) => `${a.task ?? 'plan'}:${a.reason}`;
+    const keyOf = (a) => `${a.task ?? 'plan'}:${a.reason}${a.permission ? ':' + a.permission : ''}`;
     // The human spoke to the coordinator (relayed from its chat, or written on the board) and
     // the coordinator has not answered through ATF since: remind it, so the answer shows
     // under "needs you" and does not wait in a chat the human may not be watching.
@@ -1798,7 +1832,9 @@ const commands = {
         replyReminder && yellow(`reminder: ${replyReminder}`),
         note,
         ...attention.map((a) =>
-          a.reason === 'human' && !a.task
+          a.reason === 'permission'
+            ? (({ actor: who, text, intention } = st.permissions[a.permission]) => `${bold(a.permission)} ${yellow('permission')}  ${who}${a.task ? ` on ${a.task}` : ''} asks to run: ${text}${intention ? dim(` (${intention})`) : ''} ${dim(`— atf permission allow ${a.permission} | deny ${a.permission} -m "<why>" | human ${a.permission} (not yours to decide)`)}`)()
+            : a.reason === 'human' && !a.task
             ? `${bold('plan')} ${magenta('human')}  ${st.human_input.map((n) => n.message).join(' | ')} ${dim('(the human wrote on the plan)')}`
             : `${bold(a.task)} ${['ready', 'unblocked', 'dispatch'].includes(a.reason) ? green(a.reason) : magenta(a.reason)}${a.reason === 'changes' ? dim(' (see atf show: feedback)') : ''}  ${st.tasks[a.task]?.title ?? ''}${a.reason === 'unblocked' ? dim(` (was blocked on ${st.tasks[a.task].blocked_on.join(',')}: start a new agent for it)`) : ''}${a.reason === 'human' ? dim(` (the human wrote: ${st.tasks[a.task].human_input.map((n) => n.message).join(' | ').slice(0, 200)}; decide and act, then reply or note on the task)`) : ''}`,
         ),

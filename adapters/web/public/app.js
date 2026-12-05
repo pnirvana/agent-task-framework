@@ -22,6 +22,7 @@ import { renderMarkdown, codeBlock, langOf, diffBlock, prose } from './viewer.js
 // ---------------------------------------------------------------- what the board says
 const NEED = {
   prompt: ['!', 'waits at a prompt in its terminal'],
+  permission: ['⧖', 'asks whether it may run something'],
   approval: ['⧖', 'a command waits for your approval'],
   orphan: ['⚠', 'no agent runs it'],
   'no-coordinator': ['⚠', 'no coordinator runs this plan'],
@@ -37,7 +38,7 @@ const NEED = {
   'your-task': ['☐', 'your task'],
 };
 const RANK = Object.fromEntries(Object.keys(NEED).map((k, i) => [k, i]));
-const QUEUED = { review: 'waits for the coordinator’s review', question: 'a question for the coordinator', failed: 'failed: for the coordinator', stale: 'its agent idles', 'plan-question': 'a question for the coordinator' };
+const QUEUED = { permission: 'asks the coordinator for permission', review: 'waits for the coordinator’s review', question: 'a question for the coordinator', failed: 'failed: for the coordinator', stale: 'its agent idles', 'plan-question': 'a question for the coordinator' };
 const STEP = { done: '✓', in_progress: '▶', failed: '✗', skipped: '–', todo: '○' };
 
 // ---------------------------------------------------------------- state
@@ -670,11 +671,11 @@ const ws = createWorkspaces({
 // ---------------------------------------------------------------- actions
 const agentOf = (p, actor) => (actor ? (p.agents || []).find((a) => !a.exited && (a.actor === actor || a.name === actor)) : null);
 const coordAgentOf = (p) => (p.agents || []).find((a) => a.role === 'coordinator' && !a.exited);
-async function act(action, p, task, message, status) {
+async function act(action, p, task, message, status, id) {
   if (S.busy) return false;
   S.busy = true;
   try {
-    const r = await api('action', { root: p.root, plan: p.id, action, task, message, status });
+    const r = await api('action', { root: p.root, plan: p.id, action, task, message, status, id });
     toast(r.message, !r.ok);
     await load();
     return r.ok;
@@ -1237,6 +1238,7 @@ function needLabel(it, p) {
   if (it.kind === 'coordinator' || it.kind === 'prompt') return [h('b', {}, it.actor), it.task ? `on ${it.task} ` : '', h('span', { class: 'dim' }, NEED[it.kind][1])];
   // a question: who asks you (the question itself below, in full: needItem); the task it is on after it
   if (it.kind === 'question') return [h('b', {}, it.task), h('span', { class: 'asks' }, 'asks you'), t ? h('span', { class: 'dim' }, ` · ${t.title}`) : ''];
+  if (it.kind === 'permission') return [h('b', {}, it.actor), it.task ? `on ${it.task} ` : '', h('span', { class: 'asks' }, 'asks to run')];
   if (it.kind === 'plan-question') return [h('span', { class: 'asks' }, 'The coordinator asks you')];
   // a reply (in the replies, below what needs you): whose
   if (it.kind === 'plan-reply') return [h('b', {}, it.actor ?? 'the coordinator'), h('span', { class: 'dim' }, `answered you · coordinator of ${planTitle(p)}`)];
@@ -1270,6 +1272,11 @@ function actionsOfNeed(it, p, { inDetails = false } = {}) {
       return [b('Done', inline(it, p, 'finish', `${it.task} done: anything to say? (optional)`, 'Mark done', true), true), b('Open', open)];
     case 'question':
       return [b('Answer', inline(it, p, 'note', `Your answer on ${it.task}`, 'Send answer'), true), b('Open', open)];
+    case 'permission': {
+      // answered here or in its terminal: the first answer counts
+      const a = agentOf(p, it.actor);
+      return [b('Allow', once('Allow', () => act('allow', p, it.task, null, null, it.permission).then((ok) => ok && settled(it))), true), b('Deny', inline(it, p, 'deny', `Deny: why not? (optional; for the record)`, 'Deny', true)), ...(a ? [b('Terminal', () => showTerminal(a.handle, true))] : [])];
+    }
     case 'plan-reply':
       return [b('Seen', once('Seen', () => act('plan-seen', p).then((ok) => ok && settled(it))), true), b('Reply', inline(it, p, 'plan-note', 'Your message, for the coordinator', 'Send')), b('Open the plan', open)];
     case 'plan-question':
@@ -1312,6 +1319,7 @@ function openItem(it, p, { float = false } = {}) {
 /** The items of a plan that a details view of an item looks up (they change with the plan). */
 const itemsOf = (p) => [...(p.attention?.mine ?? []), ...orphansOf(p), ...(p.attention?.todos ?? [])];
 const NEED_TITLE = {
+  permission: 'An agent asks whether it may run this',
   approval: 'A command waits for your approval',
   orphan: 'No agent runs this task',
   'no-coordinator': 'No coordinator runs this plan',
@@ -1356,11 +1364,13 @@ function needPage(v, el) {
   else if ((it.kind === 'your-review' || it.kind === 'review') && b?.review)
     out.push(h('div', { class: 'card review' }, prose(b.review.submitted?.message ?? it.message, 'big'), h('p', { class: 'meta' }, b.review.submitted ? `submitted by ${b.review.submitted.actor} · ${ago(b.review.submitted.ts)} ago${b.review.round > 1 ? ` · round ${b.review.round}` : ''}` : ''), ...b.review.notes.map((n) => h('p', {}, h('span', { class: 'dim' }, `${n.kind}: `), n.message)), b.review.assessment ? h('p', {}, h('b', {}, 'Coordinator: '), b.review.assessment) : '', h('p', {}, h('a', { onclick: () => openDiff(p, t.id) }, 'its changes'))));
   else if (it.kind === 'failed') out.push(h('div', { class: 'card fail' }, prose(b?.failure?.message ?? it.message, 'big')));
+  else if (it.kind === 'permission')
+    out.push(h('div', { class: 'card ask' }, h('pre', { class: 'mono perm' }, it.message ?? ''), it.intention ? h('p', {}, h('b', {}, 'Why: '), it.intention) : '', h('p', { class: 'meta' }, `asked by ${it.actor} through its harness · its terminal asks too: the first answer counts`)));
   else if (it.message && !(it.kind === 'your-task' && it.message === t?.description)) out.push(h('div', { class: `card k-${it.kind}` }, prose(it.message, 'big')));
   // its context
   if (t) {
     const g = p.glance?.[t.id];
-    if (it.kind === 'approval' || it.kind === 'failed' || it.kind === 'orphan' || it.kind === 'stale') {
+    if (it.kind === 'approval' || it.kind === 'permission' || it.kind === 'failed' || it.kind === 'orphan' || it.kind === 'stale') {
       if (t.steps?.length) out.push(sec('Steps', h('div', { class: 'tcard flat' }, h('div', { class: 'steps' }, stepTrack(t.steps, t.steps.findIndex((x) => x.status === 'in_progress'))))));
       if (g) out.push(sec(it.kind === 'approval' ? 'The command' : 'Its last run', glanceOf(p, t)));
       if (t.owner) {
@@ -1383,7 +1393,7 @@ function needPage(v, el) {
   el.replaceChildren(h('div', { class: 'page' }, out));
 }
 function needItem(it, p) {
-  const msg = ['your-review', 'question', 'failed', 'review', 'plan-question', 'plan-reply', 'stale', 'orphan', 'approval'].includes(it.kind) ? mdPlain(it.message) : it.kind === 'your-task' && it.waiting?.length ? `${it.waiting.join(', ')} wait${it.waiting.length === 1 ? 's' : ''} on it` : '';
+  const msg = ['your-review', 'question', 'failed', 'review', 'plan-question', 'plan-reply', 'stale', 'orphan', 'approval', 'permission'].includes(it.kind) ? mdPlain(it.message) : it.kind === 'your-task' && it.waiting?.length ? `${it.waiting.join(', ')} wait${it.waiting.length === 1 ? 's' : ''} on it` : '';
   const target = it.kind === 'coordinator' || it.kind === 'prompt' ? null : `need#${it.nkey}`;
   const c = S.compose?.nkey === it.nkey && !drawer.shows(`need#${it.nkey}`) && !peek.shows(`need#${it.nkey}`) ? S.compose : null;
   return h(
@@ -1422,7 +1432,7 @@ function composerFor(it, c) {
     const text = S.drafts.get(it.nkey) ?? '';
     if (!c.optional && !text.trim()) return toast('nothing to send', true);
     if (S.pending.has(it.nkey)) return;
-    pendingRun(it, c.button, () => act(c.action, c.p, c.task, text).then((ok) => ok && (S.drafts.delete(it.nkey), S.compose?.nkey === it.nkey && close(), settled(it))));
+    pendingRun(it, c.button, () => act(c.action, c.p, c.task, text, undefined, it.permission).then((ok) => ok && (S.drafts.delete(it.nkey), S.compose?.nkey === it.nkey && close(), settled(it))));
   };
   const wait = S.pending.get(it.nkey);
   const ta = h('textarea', {
@@ -1449,8 +1459,10 @@ function orphansOf(p) {
       const t = p.st.tasks[tid];
       return { kind: 'orphan', task: tid, actor: t.owner, ts: t.updated_at, nkey: `orphan|${p.key}|${tid}`, message: `${t.owner}’s session is gone and nothing happened for ${ago(t.updated_at)}` };
     });
+  // a command waiting for approval: shown by its request when its harness asked through ATF
+  const asked = new Set([...(p.attention?.mine ?? []), ...(p.attention?.queued ?? [])].filter((x) => x.kind === 'permission').map((x) => x.task));
   for (const [tid, g] of Object.entries(p.glance || {}))
-    if (g.active && g.approval) out.push({ kind: 'approval', task: tid, actor: p.st.tasks[tid]?.owner, ts: g.since ? new Date(g.since).toISOString() : null, nkey: `approval|${p.key}|${tid}|${g.ref}`, message: `$ ${String(g.cmd ?? '').split('\n')[0]}` });
+    if (g.active && g.approval && !asked.has(tid)) out.push({ kind: 'approval', task: tid, actor: p.st.tasks[tid]?.owner, ts: g.since ? new Date(g.since).toISOString() : null, nkey: `approval|${p.key}|${tid}|${g.ref}`, message: `$ ${String(g.cmd ?? '').split('\n')[0]}` });
   return out;
 }
 /**

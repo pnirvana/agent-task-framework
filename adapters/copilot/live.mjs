@@ -19,6 +19,9 @@
 // and an agent started by atf-herdr with ATF_ACTOR (its own commands).
 import { createObserver } from '../../src/live-observer.mjs';
 import { writeAgentStatus } from '../../src/live.mjs';
+import { askPermission, answerPermission, waitPermission, permissionRoute } from '../../src/permissions.mjs';
+import { loadPlan, resolveActor } from '../../src/store.mjs';
+
 
 const SHELL_TOOLS = new Set(['bash', 'shell', 'powershell']);
 const DONE_RE = /<shellId: (\S+) completed with exit code (-?\d+)>/;
@@ -133,4 +136,86 @@ export function attachStatus(session, where) {
   on('permission.requested', () => (approvals++, report('blocked')));
   on('permission.completed', () => ((approvals = Math.max(0, approvals - 1)), report(approvals ? 'blocked' : 'working')));
   on('session.shutdown', () => last && writeAgentStatus(last.root, last.plan, last.actor, null));
+}
+
+/**
+ * Copilot's permission requests answered through ATF too (src/permissions.mjs): Needs you,
+ * or the coordinator first ([approvals] route). Returns {onPermissionRequest, attach(session)}
+ * for joinSession, or null when the route is `terminal` (Copilot's own prompt only).
+ * `where()` gives {root, plan, actor, role} now, or null. The terminal's prompt stays open
+ * while ATF is asked: the first answer counts, the other is withdrawn.
+ *
+ * `coordinator`: the requests of a coordinator's session (its own, its background subagents')
+ * go to the human whatever the route: nobody decides for the coordinator.
+ */
+export function permissionsVia(where, { coordinator = false, log = () => {} } = {}) {
+  const w0 = where();
+  if (w0?.root && permissionRoute(w0.root) === 'terminal') return null;
+  const open = new Map(); // Copilot's requestId -> {root, plan, id, ac, done}
+  let session = null;
+  // Copilot 1.0.121 takes approve-once | approve-for-session | approve-for-location | reject |
+  // user-not-available | approved (not the SDK docs' denied-interactively-by-user)
+  const toCopilot = (r) => (r.status === 'allowed' ? { kind: 'approve-once' } : { kind: 'reject', ...(r.message ? { feedback: r.message } : {}) });
+  /** The task an actor works on: its leaf in progress, the latest started. */
+  const taskOf = (root, plan, actor) => {
+    try {
+      const st = loadPlan(root, plan);
+      const mine = Object.values(st.tasks).filter((t) => t.status === 'in_progress' && t.owner === actor && !t.children?.length);
+      mine.sort((a, b) => String(b.started_at ?? '').localeCompare(String(a.started_at ?? '')));
+      return mine[0]?.id ?? null;
+    } catch {
+      return null;
+    }
+  };
+  async function onPermissionRequest(req, inv) {
+    const rid = inv?.requestId ?? null;
+    const w = where();
+    // the terminal's answer, whatever ATF does: Copilot takes the first
+    const fromTerminal = new Promise((resolve) => rid && open.set(rid, { ...(open.get(rid) || {}), terminal: resolve }));
+    if (!w?.root || !w?.plan || !w?.actor || permissionRoute(w.root) === 'terminal') return fromTerminal;
+    let id;
+    try {
+      const route = permissionRoute(w.root);
+      id = askPermission({ root: w.root, plan: w.plan, actor: w.actor, role: w.role ?? null, task: taskOf(w.root, w.plan, w.actor), req, forWhom: route === 'coordinator' && !coordinator ? 'coordinator' : 'human', harness: 'copilot', id: null });
+    } catch (e) {
+      log('permission: could not ask through ATF:', e.message);
+      return fromTerminal;
+    }
+    const ac = new AbortController();
+    if (rid) open.set(rid, { ...open.get(rid), root: w.root, plan: w.plan, id, ac });
+    log('permission', id, 'asked for', rid);
+    const r = await Promise.race([waitPermission(w.root, w.plan, id, { signal: ac.signal }), fromTerminal.then((x) => ({ terminal: x }))]);
+    if (rid) open.delete(rid);
+    ac.abort();
+    if (!r) return fromTerminal;
+    if (r.terminal) return r.terminal;
+    log('permission', id, r.status, 'by', r.by);
+    return toCopilot(r);
+  }
+  function attach(s) {
+    session = s;
+    try {
+      // answered in the terminal (or by Copilot's own rules): ATF's request closes with it
+      s.on('permission.completed', (e) => {
+        const o = open.get(e.data?.requestId);
+        if (!o) return;
+        open.delete(e.data.requestId);
+        const result = e.data?.result ?? { kind: 'reject' };
+        o.terminal?.(result);
+        if (o.id && e.data?.decisionSource !== 'extension') {
+          const ok = /^approve/.test(String(result.kind || ''));
+          try {
+            answerPermission(o.root, o.plan, o.id, ok ? 'allow' : 'deny', { by: { ...resolveActor({ id: where()?.actor }), id: where()?.actor }, source: 'terminal' });
+          } catch {}
+        }
+      });
+      // the agent ends: what it still asked for waits for nobody
+      s.on('session.shutdown', () => {
+        for (const o of open.values()) if (o.id) try {
+          answerPermission(o.root, o.plan, o.id, 'gone', { by: { ...resolveActor({ id: where()?.actor }), id: where()?.actor }, source: 'harness' });
+        } catch {}
+      });
+    } catch {}
+  }
+  return { onPermissionRequest, attach };
 }

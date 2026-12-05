@@ -138,6 +138,7 @@ function emptyPlan() {
     checkpoint: null, // latest plan-level checkpoint: where the plan stands (coordinator handoff)
     session: null, // the coordinator's session {kind, ref, actor, ts}: resume the plan
     last_seq: 0,
+    permissions: {}, // a harness asking whether an agent may run something: id -> request (permission.*)
     warnings: [],
   };
 }
@@ -155,6 +156,18 @@ function foldInto(plan, events) {
       if (ev.actor.role !== undefined) delete a.role_inferred; // its own now, not derive()'s
     }
     const d = ev.data || {};
+
+    // an agent's harness asks whether it may run something (a command, a write): for the human
+    // or the coordinator to allow or deny (src/permissions.mjs); answered once, by whoever is first
+    if (ev.type.startsWith('permission.')) {
+      const p = d.id && plan.permissions[d.id];
+      if (ev.type === 'permission.asked' && d.id && !p)
+        plan.permissions[d.id] = { id: d.id, seq: ev.seq, ts: ev.ts, actor: ev.actor?.id ?? null, task: d.task ?? null, kind: d.kind ?? null, text: d.text ?? '', intention: d.intention ?? null, read_only: !!d.read_only, harness: d.harness ?? null, for: d.for === 'coordinator' ? 'coordinator' : 'human', status: 'pending' };
+      else if (ev.type === 'permission.passed' && p?.status === 'pending') Object.assign(p, { for: 'human', passed_by: ev.actor?.id ?? null, passed_note: d.message ?? null });
+      else if (ev.type === 'permission.answered' && p?.status === 'pending')
+        Object.assign(p, { status: d.decision === 'allow' ? 'allowed' : d.decision === 'gone' ? 'gone' : 'denied', answered_by: ev.actor?.id ?? null, answered_at: ev.ts, source: d.source ?? null, message: d.message ?? null });
+      continue;
+    }
 
     if (ev.type.startsWith('plan.')) {
       switch (ev.type) {
@@ -495,8 +508,17 @@ export function attentionFor(plan, actorId, role) {
     // the human's input (answers, change requests, remarks) on any task: the coordinator decides
     for (const id of plan.order) if (plan.tasks[id].human_input?.length) out.push({ task: id, reason: 'human' });
     if (plan.human_input?.length) out.push({ task: null, reason: 'human' });
+    // an agent's harness asks whether it may run something: the coordinator allows, denies or passes it to the human
+    for (const p of pendingPermissions(plan)) if (p.for === 'coordinator') out.push({ task: p.task, reason: 'permission', permission: p.id });
   }
   return out;
+}
+
+// a request nobody answered for this long is taken for gone (its agent ended without saying so)
+export const PERMISSION_MAX_MS = 6 * 3600_000;
+/** The permission requests still open (src/permissions.mjs), oldest first. */
+export function pendingPermissions(plan, now = Date.now()) {
+  return Object.values(plan.permissions ?? {}).filter((p) => p.status === 'pending' && now - Date.parse(p.ts) < PERMISSION_MAX_MS);
 }
 
 /**
@@ -521,6 +543,7 @@ export function driverInbox(plan) {
     } else if (t.status === 'blocked' && !t.blocked_on.length && !t.answered) items.push({ kind: 'question', for: t.blocked_for ?? 'coordinator', task: id, ts: since(t, 'blocked'), actor: t.owner, message: t.last_message });
     else if (t.status === 'failed') items.push({ kind: 'failed', for: 'coordinator', task: id, ts: since(t, 'failed'), actor: t.owner, message: t.last_message });
   }
+  for (const p of pendingPermissions(plan)) items.push({ kind: 'permission', for: p.for, task: p.task, ts: p.ts, actor: p.actor, message: p.text, permission: p.id, intention: p.intention });
   for (const q of plan.questions ?? []) items.push({ kind: 'plan-question', for: 'human', task: null, ts: q.ts, actor: q.actor, message: q.message });
   if (plan.reply) items.push({ kind: 'plan-reply', for: 'human', task: null, ts: plan.reply.ts, actor: plan.reply.actor, message: plan.reply.message });
   const leaves = plan.order.filter((id) => !plan.tasks[id].children.length);

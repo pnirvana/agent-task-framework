@@ -43,6 +43,8 @@ export function describe(it) {
       return `${it.actor} waits for input${it.task ? ` on ${it.task}` : ''}`;
     case 'stale':
       return `${it.task}: ${firstLine(it.message)}`;
+    case 'permission':
+      return `${it.actor} asks to run: ${firstLine(it.message, 100)}`;
     default:
       return `${it.kind}${it.task ? ' ' + it.task : ''}`;
   }

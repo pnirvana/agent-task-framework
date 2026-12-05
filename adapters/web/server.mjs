@@ -14,7 +14,7 @@
 //   GET  /api/changes       ?root&plan          files each task changed, with line counts
 //   GET  /api/diff          ?root&plan[&task][&file]  the patch of a task / the plan / a file
 //   GET  /api/file          ?root&path          a file of the project (the file viewer)
-//   POST /api/action        {root, plan, action, task?, message?, status?}  as the human
+//   POST /api/action        {root, plan, action, task?, message?, status?, id?}  as the human (id: a permission request's)
 //   POST /api/coordinator   {root, plan, fresh?, kind?, model?, thinking?, save?}  start / resume /
 //                           replace it; save: the harness, model and level are kept on the plan
 //   GET  /api/settings      ?scope=user|herdr|project[&root]  a config file: its text, its
@@ -276,7 +276,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
    */
   const LITE = ['id', 'title', 'status', 'rollup_status', 'owner', 'assignee', 'reviewer', 'agent', 'parent', 'depth', 'path', 'children', 'deps', 'waiting_on', 'blocked_on', 'blocked_for', 'ready', 'steps', 'percent', 'last_message', 'acceptance', 'priority', 'labels', 'changes_requested', 'created_at', 'started_at', 'updated_at', 'finished_at'];
   const RUN_KINDS = new Set(['maven', 'tests', 'pipeline', 'build', 'deploy', 'wait']);
-  const PLAN_DROP = new Set(['tasks', 'actors', 'reviews', 'questions', 'human_input', 'meta', 'session', 'notes']);
+  const PLAN_DROP = new Set(['tasks', 'actors', 'reviews', 'questions', 'human_input', 'meta', 'session', 'notes', 'permissions']); // permissions: open ones come as attention
   function slimPlan(root, id) {
     const e = entry(root, id);
     if (!e.slim) {
@@ -1117,7 +1117,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         const b = await readBody(req);
         if (!ACTIONS.includes(b.action)) return json(res, 400, { error: `unknown action ${b.action}` });
         const root = known(b.root, b.plan);
-        const r = humanAction(root, b.plan, b.action, { task: b.task, message: b.message, status: b.status });
+        const r = humanAction(root, b.plan, b.action, { task: b.task, message: b.message, status: b.status, id: b.id });
         poll().catch(() => {});
         return json(res, r.ok ? 200 : 409, r);
       }

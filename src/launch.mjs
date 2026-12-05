@@ -450,7 +450,7 @@ export function launchCoordinator({ backend, root, planId, fresh = false, kind, 
     sleepMs(2000); // let it end its turn
     backend.close(running.handle);
   }
-  const env = agentEnv(backend, root, { ATF_PLAN: planId, ATF_ACTOR: name, ATF_ROLE: 'coordinator', ...kindEnv(kindCfg) });
+  const env = agentEnv(backend, root, { ATF_PLAN: planId, ATF_ACTOR: name, ATF_ROLE: 'coordinator', ATF_AGENT_KIND: kind, ...kindEnv(kindCfg) }); // its agents: in its harness when the plan names none
   // a harness whose wake extension cannot set the agent's env (Copilot): the arm file is set here
   if (kindCfg.wakeEnv) env.ATF_WAKE = path.join(backend.stateDir(), `wake-${planId}.json`);
   // agent names are unique per backend instance: another project may have a "coordinator"
@@ -484,6 +484,9 @@ export function launchNewCoordinator({ backend, root, place = {}, kind, agent, m
   const args = [...fill(kindArgs, { skill: SKILL_DIR, newsession: newSession, wake: WAKE_EXT }), ...run.args];
   const hname = backend.nameTaken(name) ? `${name}-${crypto.randomUUID().slice(0, 4)}` : name;
   const env = newCoordinatorEnv(backend, root, kind);
+  // as a plan's coordinator (launchCoordinator): its arm file, which its `atf wait` arms with
+  // the plan it creates (a harness whose extension cannot set the agent's env: Copilot)
+  if (kindCfg.wakeEnv) env.ATF_WAKE = path.join(backend.stateDir(), `wake-new-${newSession}.json`);
   const opened = backend.open({ role: 'new', name: hname, actor: name, label: 'new plan', kind, kindCfg, model: run.model, thinking: run.thinking, args, env, cwd: path.dirname(root), root, place });
   updateRegistry(backend, (reg) => {
     reg[regKey(root, name)] = { name: hname, actor: name, role: 'coordinator', kind, agent: agent || null, root, plan: null, pane: opened.handle, workspace: opened.workspace ?? null, socket: backend.socket(), launchedAt: Date.now(), session: kindArgs.includes('{newsession}') ? newSession : null };
@@ -492,10 +495,14 @@ export function launchNewCoordinator({ backend, root, place = {}, kind, agent, m
   return { name, hname, pane: opened.handle, kind };
 }
 
-/** Its environment: a coordinator of whatever plan it creates in `root`. */
+/**
+ * Its environment: a coordinator of whatever plan it creates in `root`. ATF_AGENT_KIND: its
+ * harness, so the plan it creates is one (`atf plan new`) and its agents run in it.
+ */
 export const newCoordinatorEnv = (backend, root, kind) => {
-  const kindCfg = agentKinds(backend)[kind || defaultKind(backend, root)] || {};
-  return agentEnv(backend, root, { ATF_ACTOR: coordinatorName(), ATF_ROLE: 'coordinator', ...kindEnv(kindCfg) });
+  kind = kind || defaultKind(backend, root);
+  const kindCfg = agentKinds(backend)[kind] || {};
+  return agentEnv(backend, root, { ATF_ACTOR: coordinatorName(), ATF_ROLE: 'coordinator', ATF_AGENT_KIND: kind, ...kindEnv(kindCfg) });
 };
 
 /**
@@ -545,7 +552,13 @@ export function recordSessionsForEvents(backend, root, planId, events) {
 /** The prompt that wakes an idle coordinator: what needs it, and how to go on. */
 export function nudgeText(s, actor, att, stalled = []) {
   const items = [
-    ...att.map((a) => (a.task ? `${a.task} ${a.reason} (${s.tasks[a.task]?.title ?? ''})` : `plan: ${a.reason}`)),
+    ...att.map((a) =>
+      a.reason === 'permission'
+        ? `${s.permissions?.[a.permission]?.actor ?? 'an agent'} asks to run ${JSON.stringify(s.permissions?.[a.permission]?.text ?? '?')} (atf permission allow|deny|human ${a.permission})`
+        : a.task
+          ? `${a.task} ${a.reason} (${s.tasks[a.task]?.title ?? ''})`
+          : `plan: ${a.reason}`,
+    ),
     ...stalled.map((t) => `${t.id} stalled (its agent ${t.owner} is idle but the task is still in progress)`),
   ].join('; ');
   return `[ATF] Plan "${s.title}" (--plan ${s.id}) needs you: ${items}. Handle these (atf show <id> --plan ${s.id}; spawn agents with atf spawn <id>), then continue with \`atf wait --plan ${s.id}\`.`;
@@ -671,7 +684,7 @@ function sweepLocked(backend, root, load) {
     }
     delete nudges[`${nkey}#absent`];
     const att = attentionFor(s, coordId, 'coordinator');
-    const attKey = [...att.map((a) => `${a.task}:${a.reason}`), ...stalled.map((t) => `${t.id}:stalled`)].join(',');
+    const attKey = [...att.map((a) => `${a.task}:${a.reason}${a.permission ? ':' + a.permission : ''}`), ...stalled.map((t) => `${t.id}:stalled`)].join(',');
     if (!attKey) {
       delete nudges[nkey];
       continue;

@@ -70,6 +70,31 @@ it was dispatched under (`atf dispatch --name`). Commands Copilot moves to the b
 stay "running" until they finish; a command waiting for your approval shows as
 "⧖ waiting for your approval".
 
+## Permission requests
+
+When Copilot asks whether an agent may run a command (write a file, open a URL), the
+request also goes through ATF: under Needs you in atf-web (Allow / Deny, with a reason the
+agent reads), or to the plan's coordinator first. Copilot's own prompt in the agent's
+terminal stays open: the first answer counts, the other one is withdrawn. Where requests
+go is a setting, `[approvals] route` in `~/.config/atf/config.toml` or the project's
+`.atf/config.toml` (the project's wins):
+
+```toml
+[approvals]
+route = "human"        # human (default) | coordinator | terminal
+```
+
+- `human`: you, under Needs you (and a notification).
+- `coordinator`: the coordinator first (`atf permission allow|deny|human <id>`): it allows
+  routine requests, denies with a reason, passes the rest on to you. A coordinator's own
+  requests (and its background subagents') always go to you.
+- `terminal`: as before ATF asked: only Copilot's prompt.
+
+`atf permission` lists the open requests; each is kept in the plan's log (who asked, who
+answered, where). Copilot ends the agent's turn when a request is denied: it waits for
+input, and the coordinator sees it as idle with its task in progress. Needs Copilot's
+extensions (`atf-copilot install`); in `-p` mode Copilot launches no extensions.
+
 Copilot asks once per folder whether to trust it. In a folder it does not trust yet, an
 agent started by `atf-herdr spawn` cannot get past that question: spawn says so; start
 `copilot` there once yourself, accept, and spawn again.

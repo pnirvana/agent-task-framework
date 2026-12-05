@@ -13,7 +13,7 @@
 //
 // `blocked` means the agent waits for the human in its own terminal (a tool approval, a
 // question in its prompt); `idle`/`done` that it finished its turn.
-import { TERMINAL, driverInbox, humanTasks, HUMAN } from './core.mjs';
+import { TERMINAL, driverInbox, humanTasks, pendingPermissions, HUMAN } from './core.mjs';
 import { hasLiveWaiter } from './store.mjs';
 
 export const STALE_MS = 90_000; // task in_progress but its agent idle for this long => flag
@@ -74,10 +74,12 @@ export function attentionOf(lv, p) {
   const queued = [];
   const at = (x) => ({ ...x, root: p.root, plan: p.id, st, key: p.key });
   const coord = coordinatorOf(lv, st);
-  // an agent waiting for the human in its own terminal (an approval, a question)
+  // an agent waiting for the human in its own terminal (an approval, a question); one whose
+  // harness asked through ATF (a permission request) is listed as that request instead
+  const asking = new Set(pendingPermissions(st).map((x) => x.actor));
   for (const a of Object.values(st.actors)) {
     const la = liveAgent(lv, st, a.id);
-    if (la?.status !== 'blocked') continue;
+    if (la?.status !== 'blocked' || asking.has(a.id)) continue;
     const t = st.order.map((id) => st.tasks[id]).find((x) => x.owner === a.id && x.status === 'in_progress' && !x.children.length);
     mine.push(at({ kind: 'prompt', actor: a.id, pane: la.handle, task: t?.id ?? null, ts: new Date(la.since).toISOString() }));
   }
