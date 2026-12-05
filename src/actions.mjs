@@ -38,7 +38,8 @@ export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'plan-seen', 
  *   close-plan {message?, status?}  completed (default), failed or cancelled
  *   pause-plan {message?}        set aside: off "needs you", its coordinator stops (resume-plan: back)
  *   reopen-plan {message?}       a closed plan (completed, failed, cancelled): active again
- *   allow      {id}              an agent's permission request (src/permissions.mjs): it may run it
+ *   allow      {id, session?}    an agent's permission request (src/permissions.mjs): it may run it
+ *                                 (session: what the request names, for the rest of its session)
  *   deny       {id, message?}    it may not (the message: why, for the record)
  */
 export function humanAction(root, planId, action, opts = {}, actor = humanActor()) {
@@ -79,7 +80,7 @@ export function humanAction(root, planId, action, opts = {}, actor = humanActor(
     case 'allow':
     case 'deny':
       if (!opts.id) return { ok: false, message: 'which request?' };
-      return answerPermission(root, planId, String(opts.id), action, { by: actor, source: 'atf', message: text || null });
+      return answerPermission(root, planId, String(opts.id), action, { by: actor, source: 'atf', message: text || null, session: action === 'allow' && !!opts.session });
     case 'plan-seen':
       if (!st.reply) return { ok: true, message: 'nothing to dismiss' };
       return write([{ type: 'plan.note', data: { message: 'seen', kind: 'seen' } }], 'reply marked as seen');

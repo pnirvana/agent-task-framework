@@ -3846,3 +3846,34 @@ test('a coordinator ATF started for a new plan: the plan it creates is in its ha
   assert.equal(harnessOf(run(['plan', 'new', 'Pi plan', '--harness', 'pi'], { ATF_AGENT_KIND: 'copilot' }).plan).kind, 'pi', '--harness wins');
   assert.equal(harnessOf(run(['plan', 'new', 'Unknown'], { ATF_AGENT_KIND: 'nope' }).plan), null);
 });
+
+test('permission requests: allow for the session (what it names: npm commands, file changes, an MCP tool)', async () => {
+  const { askPermission, waitPermission, sessionScope } = await import('../src/permissions.mjs');
+  const { humanAction } = await import('../src/actions.mjs');
+  const { driverInbox, pendingPermissions } = await import('../src/core.mjs');
+  const { loadPlan, listPlanIds } = await import('../src/store.mjs');
+  const { sessionApproval } = await import('../adapters/copilot/live.mjs');
+  const { dir, run, runFail } = sandbox();
+  const root = path.join(dir, '.atf');
+  const plan = listPlanIds(root)[0];
+  const shell = { kind: 'shell', fullCommandText: 'npm install && npm test', canOfferSessionApproval: true, commands: [{ identifier: 'npm', readOnly: false }, { identifier: 'npm', readOnly: false }] };
+  assert.equal(sessionScope(shell), 'npm commands');
+  assert.equal(sessionScope({ kind: 'write', fileName: 'a' }), 'all file changes');
+  assert.equal(sessionScope({ kind: 'url', url: 'https://example.org' }), null, 'not for URLs');
+  assert.equal(sessionScope({ ...shell, canOfferSessionApproval: false }), null, 'not where Copilot offers none');
+  assert.deepEqual(sessionApproval(shell), { kind: 'approve-for-session', approval: { kind: 'commands', commandIdentifiers: ['npm'] } });
+  assert.deepEqual(sessionApproval({ kind: 'write' }), { kind: 'approve-for-session', approval: { kind: 'write' } });
+  assert.equal(sessionApproval({ kind: 'url', url: 'x' }), null);
+
+  const id = askPermission({ root, plan, actor: 'w1', req: shell });
+  assert.equal(driverInbox(loadPlan(root, plan)).find((i) => i.permission === id).session, 'npm commands');
+  const r = humanAction(root, plan, 'allow', { id, session: true });
+  assert.ok(r.ok, r.message);
+  assert.deepEqual(await waitPermission(root, plan, id), { status: 'allowed', session: true, message: null, by: 'human', source: 'atf' });
+  // not offered: refused, the request stays open; allowed once instead
+  const url = askPermission({ root, plan, actor: 'w1', req: { kind: 'url', url: 'https://example.org' } });
+  assert.match(runFail(['permission', 'allow', url, '--session'], { ATF_ACTOR: 'human', ATF_ROLE: '' }).error, /cannot be allowed for the session/);
+  assert.ok(pendingPermissions(loadPlan(root, plan)).some((p) => p.id === url));
+  run(['permission', 'allow', url], { ATF_ACTOR: 'human', ATF_ROLE: '' });
+  assert.equal((await waitPermission(root, plan, url)).session, false);
+});

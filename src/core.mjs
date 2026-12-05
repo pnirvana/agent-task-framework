@@ -162,10 +162,10 @@ function foldInto(plan, events) {
     if (ev.type.startsWith('permission.')) {
       const p = d.id && plan.permissions[d.id];
       if (ev.type === 'permission.asked' && d.id && !p)
-        plan.permissions[d.id] = { id: d.id, seq: ev.seq, ts: ev.ts, actor: ev.actor?.id ?? null, task: d.task ?? null, kind: d.kind ?? null, text: d.text ?? '', intention: d.intention ?? null, read_only: !!d.read_only, harness: d.harness ?? null, for: d.for === 'coordinator' ? 'coordinator' : 'human', status: 'pending' };
+        plan.permissions[d.id] = { id: d.id, seq: ev.seq, ts: ev.ts, actor: ev.actor?.id ?? null, task: d.task ?? null, kind: d.kind ?? null, text: d.text ?? '', intention: d.intention ?? null, read_only: !!d.read_only, session: d.session ?? null, harness: d.harness ?? null, for: d.for === 'coordinator' ? 'coordinator' : 'human', status: 'pending' };
       else if (ev.type === 'permission.passed' && p?.status === 'pending') Object.assign(p, { for: 'human', passed_by: ev.actor?.id ?? null, passed_note: d.message ?? null });
       else if (ev.type === 'permission.answered' && p?.status === 'pending')
-        Object.assign(p, { status: d.decision === 'allow' ? 'allowed' : d.decision === 'gone' ? 'gone' : 'denied', answered_by: ev.actor?.id ?? null, answered_at: ev.ts, source: d.source ?? null, message: d.message ?? null });
+        Object.assign(p, { status: d.decision === 'allow' ? 'allowed' : d.decision === 'gone' ? 'gone' : 'denied', answered_by: ev.actor?.id ?? null, answered_at: ev.ts, for_session: !!d.session, source: d.source ?? null, message: d.message ?? null });
       continue;
     }
 
@@ -543,7 +543,7 @@ export function driverInbox(plan) {
     } else if (t.status === 'blocked' && !t.blocked_on.length && !t.answered) items.push({ kind: 'question', for: t.blocked_for ?? 'coordinator', task: id, ts: since(t, 'blocked'), actor: t.owner, message: t.last_message });
     else if (t.status === 'failed') items.push({ kind: 'failed', for: 'coordinator', task: id, ts: since(t, 'failed'), actor: t.owner, message: t.last_message });
   }
-  for (const p of pendingPermissions(plan)) items.push({ kind: 'permission', for: p.for, task: p.task, ts: p.ts, actor: p.actor, message: p.text, permission: p.id, intention: p.intention });
+  for (const p of pendingPermissions(plan)) items.push({ kind: 'permission', for: p.for, task: p.task, ts: p.ts, actor: p.actor, message: p.text, permission: p.id, intention: p.intention, session: p.session ?? null });
   for (const q of plan.questions ?? []) items.push({ kind: 'plan-question', for: 'human', task: null, ts: q.ts, actor: q.actor, message: q.message });
   if (plan.reply) items.push({ kind: 'plan-reply', for: 'human', task: null, ts: plan.reply.ts, actor: plan.reply.actor, message: plan.reply.message });
   const leaves = plan.order.filter((id) => !plan.tasks[id].children.length);

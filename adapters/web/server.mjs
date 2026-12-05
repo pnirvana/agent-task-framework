@@ -1117,7 +1117,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         const b = await readBody(req);
         if (!ACTIONS.includes(b.action)) return json(res, 400, { error: `unknown action ${b.action}` });
         const root = known(b.root, b.plan);
-        const r = humanAction(root, b.plan, b.action, { task: b.task, message: b.message, status: b.status, id: b.id });
+        const r = humanAction(root, b.plan, b.action, { task: b.task, message: b.message, status: b.status, id: b.id, session: b.session === true });
         poll().catch(() => {});
         return json(res, r.ok ? 200 : 409, r);
       }

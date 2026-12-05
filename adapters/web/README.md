@@ -104,8 +104,9 @@ Plans that need you come first, then those at work, then the quiet ones.
   tabs lead on to the task, its live runs and changes. A coordinator waiting at its prompt
   opens its terminal.
 - **Permission requests**: an agent's harness (Copilot) asks whether it may run something:
-  Allow or Deny (a reason, which the agent reads) right there; its terminal asks too, the
-  first answer counts. `[approvals] route` sends them to the coordinator first, or keeps
+  Allow, Allow for session (that command, e.g. all `npm` commands, or all file changes, not
+  asked again in that agent's session) or Deny (a reason, which the agent reads) right
+  there; its terminal asks too, the first answer counts. `[approvals] route` sends them to the coordinator first, or keeps
   them in the terminal only (adapters/copilot/README.md).
 - **Your tasks**, below it: what you will have to do eventually, per plan.
 - **In flight:** what is being worked on and how it goes. Per plan: progress, its

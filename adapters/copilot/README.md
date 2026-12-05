@@ -74,7 +74,10 @@ stay "running" until they finish; a command waiting for your approval shows as
 
 When Copilot asks whether an agent may run a command (write a file, open a URL), the
 request also goes through ATF: under Needs you in atf-web (Allow / Deny, with a reason the
-agent reads), or to the plan's coordinator first. Copilot's own prompt in the agent's
+agent reads), or to the plan's coordinator first. Allow for session (`atf permission allow
+<id> --session`) is Copilot's own "for this session": that command by name (all `npm`
+commands), all file changes, or that MCP tool, not asked again until the agent's session
+ends; offered where Copilot offers it (not for URLs). Copilot's own prompt in the agent's
 terminal stays open: the first answer counts, the other one is withdrawn. Where requests
 go is a setting, `[approvals] route` in `~/.config/atf/config.toml` or the project's
 `.atf/config.toml` (the project's wins):

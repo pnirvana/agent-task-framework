@@ -19,7 +19,7 @@
 // and an agent started by atf-herdr with ATF_ACTOR (its own commands).
 import { createObserver } from '../../src/live-observer.mjs';
 import { writeAgentStatus } from '../../src/live.mjs';
-import { askPermission, answerPermission, waitPermission, permissionRoute } from '../../src/permissions.mjs';
+import { askPermission, answerPermission, waitPermission, permissionRoute, sessionScope, commandNames } from '../../src/permissions.mjs';
 import { loadPlan, resolveActor } from '../../src/store.mjs';
 
 
@@ -139,6 +139,18 @@ export function attachStatus(session, where) {
 }
 
 /**
+ * Copilot's "allow for this session" for a request (as its own prompt offers it), or null:
+ * shell: its commands by name; write: all file changes; mcp: that tool.
+ */
+export function sessionApproval(req = {}) {
+  if (!sessionScope(req)) return null;
+  if (req.kind === 'shell') return { kind: 'approve-for-session', approval: { kind: 'commands', commandIdentifiers: commandNames(req) } };
+  if (req.kind === 'write') return { kind: 'approve-for-session', approval: { kind: 'write' } };
+  if (req.kind === 'mcp') return { kind: 'approve-for-session', approval: { kind: 'mcp', serverName: req.serverName, toolName: req.toolName } };
+  return null;
+}
+
+/**
  * Copilot's permission requests answered through ATF too (src/permissions.mjs): Needs you,
  * or the coordinator first ([approvals] route). Returns {onPermissionRequest, attach(session)}
  * for joinSession, or null when the route is `terminal` (Copilot's own prompt only).
@@ -155,7 +167,7 @@ export function permissionsVia(where, { coordinator = false, log = () => {} } = 
   let session = null;
   // Copilot 1.0.121 takes approve-once | approve-for-session | approve-for-location | reject |
   // user-not-available | approved (not the SDK docs' denied-interactively-by-user)
-  const toCopilot = (r) => (r.status === 'allowed' ? { kind: 'approve-once' } : { kind: 'reject', ...(r.message ? { feedback: r.message } : {}) });
+  const toCopilot = (r, req) => (r.status === 'allowed' ? (r.session && sessionApproval(req)) || { kind: 'approve-once' } : { kind: 'reject', ...(r.message ? { feedback: r.message } : {}) });
   /** The task an actor works on: its leaf in progress, the latest started. */
   const taskOf = (root, plan, actor) => {
     try {
@@ -182,7 +194,7 @@ export function permissionsVia(where, { coordinator = false, log = () => {} } = 
       return fromTerminal;
     }
     const ac = new AbortController();
-    if (rid) open.set(rid, { ...open.get(rid), root: w.root, plan: w.plan, id, ac });
+    if (rid) open.set(rid, { ...open.get(rid), root: w.root, plan: w.plan, id, ac, session: !!sessionScope(req) });
     log('permission', id, 'asked for', rid);
     const r = await Promise.race([waitPermission(w.root, w.plan, id, { signal: ac.signal }), fromTerminal.then((x) => ({ terminal: x }))]);
     if (rid) open.delete(rid);
@@ -190,7 +202,7 @@ export function permissionsVia(where, { coordinator = false, log = () => {} } = 
     if (!r) return fromTerminal;
     if (r.terminal) return r.terminal;
     log('permission', id, r.status, 'by', r.by);
-    return toCopilot(r);
+    return toCopilot(r, req);
   }
   function attach(s) {
     session = s;
@@ -204,8 +216,10 @@ export function permissionsVia(where, { coordinator = false, log = () => {} } = 
         o.terminal?.(result);
         if (o.id && e.data?.decisionSource !== 'extension') {
           const ok = /^approve/.test(String(result.kind || ''));
+          // approve-for-session / -for-location / -permanently: it no longer asks for that
+          const lasting = ok && result.kind !== 'approve-once';
           try {
-            answerPermission(o.root, o.plan, o.id, ok ? 'allow' : 'deny', { by: { ...resolveActor({ id: where()?.actor }), id: where()?.actor }, source: 'terminal' });
+            answerPermission(o.root, o.plan, o.id, ok ? 'allow' : 'deny', { by: { ...resolveActor({ id: where()?.actor }), id: where()?.actor }, source: 'terminal', session: lasting && !!o.session });
           } catch {}
         }
       });

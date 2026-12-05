@@ -189,7 +189,8 @@ Relaying the human's decisions (coordinator; the human said it in your chat)
 
 Permissions (an agent's harness asks whether it may run something; [approvals] route)
   atf permission                        the open requests: for you (route coordinator) and the human's
-  atf permission allow <id>             it may run it
+  atf permission allow <id> [--session] it may run it (--session: what it asks, e.g. npm
+                                        commands, for the rest of its session)
   atf permission deny <id> -m "<why>"   it may not
   atf permission human <id> [-m "<note>"]   not yours to decide: the human answers it
 
@@ -243,7 +244,7 @@ Global flags
 `;
 
 // ---------- args ----------
-const BOOL = new Set(['add', 'json', 'force', 'follow', 'ready', 'mine', 'help', 'all', 'watch', 'package', 'closed', 'fresh', 'early', 'review', 'new', 'live', 'active', 'no-refresh', 'open', 'patch']);
+const BOOL = new Set(['add', 'json', 'force', 'follow', 'ready', 'mine', 'help', 'all', 'watch', 'package', 'closed', 'fresh', 'early', 'review', 'new', 'live', 'active', 'no-refresh', 'open', 'patch', 'session']);
 const MULTI = new Set(['accept', 'dep', 'label', 'doc']);
 const SHORT = { m: 'message', n: 'limit', h: 'help', j: 'json' };
 
@@ -1587,7 +1588,7 @@ const commands = {
     const st = loadPlan(root, planId);
     if (!verb || verb === 'list') {
       const open = pendingPermissions(st);
-      const line = (p) => `${bold(p.id)} ${(p.for === 'human' ? magenta : yellow)(('for ' + p.for).padEnd(16))} ${p.actor}${p.task ? ' on ' + p.task : ''}: ${p.text}${p.intention ? dim(` — ${p.intention}`) : ''} ${dim(ago(p.ts))}`;
+      const line = (p) => `${bold(p.id)} ${(p.for === 'human' ? magenta : yellow)(('for ' + p.for).padEnd(16))} ${p.actor}${p.task ? ' on ' + p.task : ''}: ${p.text}${p.intention ? dim(` — ${p.intention}`) : ''} ${dim(ago(p.ts))}${p.session ? dim(`  (--session: ${p.session})`) : ''}`;
       return out({ route: permissionRoute(root), open }, open.length ? open.map(line).join('\n') : dim(`no open permission requests (route: ${permissionRoute(root)})`));
     }
     if (!id) die(`atf permission ${verb} <id>`);
@@ -1598,7 +1599,7 @@ const commands = {
     let r;
     if (verb === 'allow' || verb === 'deny') {
       if (verb === 'deny' && !FLAGS.message) die('why not? -m "<reason>" (for the record)');
-      r = answerPermission(root, planId, id, verb, { by: actor, source: 'atf', message: FLAGS.message || null });
+      r = answerPermission(root, planId, id, verb, { by: actor, source: 'atf', message: FLAGS.message || null, session: verb === 'allow' && !!FLAGS.session });
     } else if (verb === 'human') r = passPermission(root, planId, id, { by: actor, message: FLAGS.message || null });
     else die(`atf permission allow|deny|human <id>, not ${verb}`);
     if (!r.ok) die(r.message);
@@ -1833,7 +1834,7 @@ const commands = {
         note,
         ...attention.map((a) =>
           a.reason === 'permission'
-            ? (({ actor: who, text, intention } = st.permissions[a.permission]) => `${bold(a.permission)} ${yellow('permission')}  ${who}${a.task ? ` on ${a.task}` : ''} asks to run: ${text}${intention ? dim(` (${intention})`) : ''} ${dim(`— atf permission allow ${a.permission} | deny ${a.permission} -m "<why>" | human ${a.permission} (not yours to decide)`)}`)()
+            ? (({ actor: who, text, intention, session } = st.permissions[a.permission]) => `${bold(a.permission)} ${yellow('permission')}  ${who}${a.task ? ` on ${a.task}` : ''} asks to run: ${text}${intention ? dim(` (${intention})`) : ''} ${dim(`— atf permission allow ${a.permission}${session ? ` [--session: ${session}]` : ''} | deny ${a.permission} -m "<why>" | human ${a.permission} (not yours to decide)`)}`)()
             : a.reason === 'human' && !a.task
             ? `${bold('plan')} ${magenta('human')}  ${st.human_input.map((n) => n.message).join(' | ')} ${dim('(the human wrote on the plan)')}`
             : `${bold(a.task)} ${['ready', 'unblocked', 'dispatch'].includes(a.reason) ? green(a.reason) : magenta(a.reason)}${a.reason === 'changes' ? dim(' (see atf show: feedback)') : ''}  ${st.tasks[a.task]?.title ?? ''}${a.reason === 'unblocked' ? dim(` (was blocked on ${st.tasks[a.task].blocked_on.join(',')}: start a new agent for it)`) : ''}${a.reason === 'human' ? dim(` (the human wrote: ${st.tasks[a.task].human_input.map((n) => n.message).join(' | ').slice(0, 200)}; decide and act, then reply or note on the task)`) : ''}`,

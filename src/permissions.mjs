@@ -11,9 +11,10 @@
 //   coordinator  the plan's coordinator first: it allows, denies or passes it to the human
 //   terminal     not through ATF: only the harness's own prompt
 //
-// Events: permission.asked {id, task, kind, text, intention, read_only, harness, for},
+// Events: permission.asked {id, task, kind, text, intention, read_only, session, harness, for},
 // permission.passed {id, message} (the coordinator hands it to the human),
-// permission.answered {id, decision: allow | deny | gone, message, source}.
+// permission.answered {id, decision: allow | deny | gone, session (allowed for the session),
+// message, source}.
 import crypto from 'node:crypto';
 import { transact, readConfig, resolveActor } from './store.mjs';
 import { readConfigFile } from './toml.mjs';
@@ -52,7 +53,26 @@ export function describeRequest(r = {}) {
   else if (kind === 'mcp') text = `${pick('serverName') ?? 'mcp'}: ${pick('toolTitle', 'toolName') ?? '?'}`;
   else text = `${kind}: ${pick('fullCommandText', 'toolName', 'fileName', 'path', 'url') ?? JSON.stringify(r).slice(0, 200)}`;
   const readOnly = kind === 'read' || (Array.isArray(r.commands) && r.commands.length > 0 && r.commands.every((c) => c.readOnly));
-  return { kind, text: text.slice(0, 2000), intention: pick('intention') ?? null, read_only: readOnly };
+  return { kind, text: text.slice(0, 2000), intention: pick('intention') ?? null, read_only: readOnly, session: sessionScope(r) };
+}
+
+/** The commands a shell request runs (their names: `npm`, `git`). */
+export const commandNames = (r = {}) => [...new Set((Array.isArray(r.commands) ? r.commands : []).map((c) => c?.identifier).filter((x) => typeof x === 'string' && x))];
+
+/**
+ * What "allow for this session" would allow from now on, in words, or null when the harness
+ * offers no such answer for it: `npm` commands, all file changes, an MCP tool.
+ */
+export function sessionScope(r = {}) {
+  if (r.canOfferSessionApproval === false) return null;
+  const kind = String(r.kind || '');
+  if (kind === 'shell') {
+    const names = commandNames(r);
+    return names.length ? `${names.join(', ')} commands` : null;
+  }
+  if (kind === 'write') return 'all file changes';
+  if (kind === 'mcp' && r.serverName && r.toolName) return `${r.serverName}: ${r.toolTitle || r.toolName}`;
+  return null;
 }
 
 const agentActor = (id, role) => ({ ...resolveActor({ id }), id, ...(role ? { role } : {}) });
@@ -70,17 +90,20 @@ export function askPermission({ root, plan, actor, role = null, task = null, req
 
 /**
  * Answer an open request: decision 'allow' | 'deny' | 'gone' (its agent no longer waits).
- * `by`: the actor block that answers. Returns {ok, message}; a request already answered
- * stays as it was.
+ * `by`: the actor block that answers; `session`: allowed for the rest of the agent's session
+ * (what its `session` names: its harness no longer asks for that). Returns {ok, message}; a
+ * request already answered stays as it was.
  */
-export function answerPermission(root, plan, id, decision, { by, source = 'atf', message = null } = {}) {
+export function answerPermission(root, plan, id, decision, { by, source = 'atf', message = null, session = false } = {}) {
   if (!['allow', 'deny', 'gone'].includes(decision)) throw new Error(`a decision: allow or deny, not ${decision}`);
-  let res = { ok: true, message: decision === 'allow' ? `${id} allowed` : decision === 'deny' ? `${id} denied` : `${id} closed` };
+  session = !!session && decision === 'allow';
+  let res = { ok: true, message: decision === 'allow' ? `${id} allowed${session ? ' for the session' : ''}` : decision === 'deny' ? `${id} denied` : `${id} closed` };
   transact(root, plan, by, (st) => {
     const p = st.permissions?.[id];
     if (!p) return (res = { ok: false, message: `no permission request ${id}` }), [];
     if (p.status !== 'pending') return (res = { ok: false, message: `${id} was already answered (${p.status}${p.answered_by ? ` by ${p.answered_by}` : ''})` }), [];
-    return [{ type: 'permission.answered', data: { id, decision, source, ...(message ? { message } : {}) } }];
+    if (session && !p.session) return (res = { ok: false, message: `${id} cannot be allowed for the session (its harness offers that only for commands, file changes and MCP tools): allow it once` }), [];
+    return [{ type: 'permission.answered', data: { id, decision, source, ...(session ? { session: true } : {}), ...(message ? { message } : {}) } }];
   });
   return res;
 }
@@ -114,7 +137,7 @@ export function waitPermission(root, plan, id, { everyMs = 400, signal = null } 
     const check = () => {
       try {
         const p = plans.get(root, plan).st.permissions?.[id];
-        if (p && p.status !== 'pending') return done({ status: p.status, message: p.message ?? null, by: p.answered_by ?? null, source: p.source ?? null });
+        if (p && p.status !== 'pending') return done({ status: p.status, session: !!p.for_session, message: p.message ?? null, by: p.answered_by ?? null, source: p.source ?? null });
       } catch {}
       timer = setTimeout(check, everyMs);
       timer.unref?.(); // what waits on it (a harness's session) keeps the process

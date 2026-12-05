@@ -342,8 +342,9 @@ show it, or they ask you). Two rules make that work:
    **Permission requests** (`permission` in `atf wait`, when the project routes them to
    you): an agent's harness asks whether it may run a command, write a file, open a URL;
    the agent waits meanwhile. Decide quickly from the task and the plan: `atf permission
-   allow <id>`, or `atf permission deny <id> -m "<why, and what to do instead>"` (the
-   agent reads the reason). Anything risky or outside the plan (deleting data, shared
+   allow <id>` (`--session`: what it names, e.g. all `npm` commands, for the rest of the
+   agent's session; only for what the task clearly needs again and again), or `atf
+   permission deny <id> -m "<why, and what to do instead>"` (the agent reads the reason). Anything risky or outside the plan (deleting data, shared
    systems, production, credentials, spending money), or anything you are unsure of: `atf
    permission human <id> -m "<what to weigh>"`; the human answers it. The human's own
    requests are theirs: never answer those.

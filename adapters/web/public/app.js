@@ -671,11 +671,11 @@ const ws = createWorkspaces({
 // ---------------------------------------------------------------- actions
 const agentOf = (p, actor) => (actor ? (p.agents || []).find((a) => !a.exited && (a.actor === actor || a.name === actor)) : null);
 const coordAgentOf = (p) => (p.agents || []).find((a) => a.role === 'coordinator' && !a.exited);
-async function act(action, p, task, message, status, id) {
+async function act(action, p, task, message, status, id, more = {}) {
   if (S.busy) return false;
   S.busy = true;
   try {
-    const r = await api('action', { root: p.root, plan: p.id, action, task, message, status, id });
+    const r = await api('action', { root: p.root, plan: p.id, action, task, message, status, id, ...more });
     toast(r.message, !r.ok);
     await load();
     return r.ok;
@@ -1275,7 +1275,9 @@ function actionsOfNeed(it, p, { inDetails = false } = {}) {
     case 'permission': {
       // answered here or in its terminal: the first answer counts
       const a = agentOf(p, it.actor);
-      return [b('Allow', once('Allow', () => act('allow', p, it.task, null, null, it.permission).then((ok) => ok && settled(it))), true), b('Deny', inline(it, p, 'deny', `Deny: why not? (optional; for the record)`, 'Deny', true)), ...(a ? [b('Terminal', () => showTerminal(a.handle, true))] : [])];
+      // for the session: what it names (`npm` commands, all file changes) is not asked again
+      const allow = (session) => () => act('allow', p, it.task, null, null, it.permission, session ? { session: true } : {}).then((ok) => ok && settled(it));
+      return [b('Allow', once('Allow', allow(false)), true), ...(it.session ? [b('Allow for session', once('Allow for session', allow(true)))] : []), b('Deny', inline(it, p, 'deny', `Deny: why not? (optional; for the record)`, 'Deny', true)), ...(a ? [b('Terminal', () => showTerminal(a.handle, true))] : [])];
     }
     case 'plan-reply':
       return [b('Seen', once('Seen', () => act('plan-seen', p).then((ok) => ok && settled(it))), true), b('Reply', inline(it, p, 'plan-note', 'Your message, for the coordinator', 'Send')), b('Open the plan', open)];
@@ -1365,7 +1367,7 @@ function needPage(v, el) {
     out.push(h('div', { class: 'card review' }, prose(b.review.submitted?.message ?? it.message, 'big'), h('p', { class: 'meta' }, b.review.submitted ? `submitted by ${b.review.submitted.actor} · ${ago(b.review.submitted.ts)} ago${b.review.round > 1 ? ` · round ${b.review.round}` : ''}` : ''), ...b.review.notes.map((n) => h('p', {}, h('span', { class: 'dim' }, `${n.kind}: `), n.message)), b.review.assessment ? h('p', {}, h('b', {}, 'Coordinator: '), b.review.assessment) : '', h('p', {}, h('a', { onclick: () => openDiff(p, t.id) }, 'its changes'))));
   else if (it.kind === 'failed') out.push(h('div', { class: 'card fail' }, prose(b?.failure?.message ?? it.message, 'big')));
   else if (it.kind === 'permission')
-    out.push(h('div', { class: 'card ask' }, h('pre', { class: 'mono perm' }, it.message ?? ''), it.intention ? h('p', {}, h('b', {}, 'Why: '), it.intention) : '', h('p', { class: 'meta' }, `asked by ${it.actor} through its harness · its terminal asks too: the first answer counts`)));
+    out.push(h('div', { class: 'card ask' }, h('pre', { class: 'mono perm' }, it.message ?? ''), it.intention ? h('p', {}, h('b', {}, 'Why: '), it.intention) : '', it.session ? h('p', { class: 'meta' }, `Allow for session: ${it.session} without asking again, for the rest of this agent’s session`) : '', h('p', { class: 'meta' }, `asked by ${it.actor} through its harness · its terminal asks too: the first answer counts`)));
   else if (it.message && !(it.kind === 'your-task' && it.message === t?.description)) out.push(h('div', { class: `card k-${it.kind}` }, prose(it.message, 'big')));
   // its context
   if (t) {
