@@ -9,7 +9,6 @@ import { execFileSync, spawn } from 'node:child_process';
 import { fold, PROTOCOL_VERSION, reviewRefusal, parentTransitions } from './core.mjs';
 import { snapshotDrafts } from './changes.mjs';
 import { currentPerson, NO_PERSON } from './person.mjs';
-import { remoteOf, syncPlan } from './sync.mjs';
 
 export const ROOT_NAME = '.atf';
 
@@ -224,33 +223,21 @@ export function withLock(root, planId, fn, timeoutMs = 10_000) {
  * Also refreshes state.json (a convenience snapshot for frontends).
  */
 export function transact(root, planId, actor, fn) {
-  // a shared plan (src/sync.mjs): what is new first, so the write is checked against it;
-  // an unreachable remote leaves the plan working locally
-  const remote = remoteOf(root, planId);
-  if (remote) recordConflicts(root, planId, actor, syncPlan(root, planId, remote));
-  const res = transactLocal(root, planId, actor, fn);
-  if (remote && res.events.length) recordConflicts(root, planId, actor, syncPlan(root, planId, remote));
-  return res;
+  // always local, also for a shared plan: its sync process pushes what is written here
+  // (src/syncd.mjs), so a write never waits for the network nor fails with it
+  return transactLocal(root, planId, actor, fn);
 }
 
 /**
- * Sync a shared plan (src/sync.mjs) and record the conflicts it found, as `actor` (who
- * synced; the person is theirs). For `atf plan sync`, `atf wait` and atf-web's supervisor.
+ * Conflicts a sync found (src/sync.mjs): a plan.conflict event each (C1, C2, …), written
+ * locally as `actor` (whoever synced; the person is theirs) and pushed with the rest.
  */
-export function syncShared(root, planId, actor = resolveActor()) {
-  const r = syncPlan(root, planId);
-  recordConflicts(root, planId, actor, r);
-  return r;
-}
-
-/** Conflicts a sync found: a plan.conflict event each (C1, C2, …), synced in turn. */
-function recordConflicts(root, planId, actor, r) {
-  if (!r?.conflicts?.length) return;
-  const res = transactLocal(root, planId, actor, (st) => {
+export function recordConflicts(root, planId, actor, conflicts) {
+  if (!conflicts?.length) return [];
+  return transactLocal(root, planId, actor, (st) => {
     let n = Object.keys(st.conflicts ?? {}).length;
-    return r.conflicts.map((c) => ({ type: 'plan.conflict', data: { id: `C${++n}`, ...c } }));
-  });
-  if (res.events.length) syncPlan(root, planId);
+    return conflicts.map((c) => ({ type: 'plan.conflict', data: { id: `C${++n}`, ...c } }));
+  }).events;
 }
 
 function transactLocal(root, planId, actor, fn) {

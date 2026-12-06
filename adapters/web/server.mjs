@@ -79,6 +79,7 @@ import { herdrSocket, herdrWatch } from './herdr.mjs';
 import { fork } from 'node:child_process';
 import { startStats } from './stats.mjs';
 import { recordedContent } from '../../src/writes.mjs';
+import { startSync } from '../../src/syncd.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(HERE, 'public');
@@ -611,6 +612,9 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
   }, pollMs);
   const keepAlive = setInterval(() => streams.forEach((s) => s.write(': keep-alive\n\n')), 25_000);
 
+  // shared plans kept in sync while atf-web runs (src/syncd.mjs; one per machine: the
+  // session daemon's, or this one)
+  const syncing = startSync({ log: (m) => log(`sync: ${m}`) });
   const stopSupervisor = supervise ? startSupervisor(backend, { load: (root, id) => plans.get(real(root), id).st, onActions: (a) => a.forEach((x) => log(`supervisor: ${x}`)), onError: (e) => log(`supervisor: ${e.message}`) }) : () => {};
 
   // ---------- HTTP ----------
@@ -1302,6 +1306,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         hw?.stop();
         clearInterval(keepAlive);
         stopSupervisor();
+        syncing?.stop();
         daemon?.close();
         for (const s of streams) s.end();
         server.closeAllConnections?.();

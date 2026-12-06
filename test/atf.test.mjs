@@ -2510,7 +2510,7 @@ n = 2
   const tpl = fs.readFileSync(made.file, 'utf8');
   assert.match(tpl, /^# tool = "git"$/m);
   assert.match(tpl, /^# terminal = \["toast", "bell", "progress"\]/m);
-  assert.deepEqual(parseToml(tpl), { person: {}, people: {}, web: {}, coordinator: {}, diff: {}, notify: {}, sessions: {} }, 'all defaults: nothing set');
+  assert.deepEqual(parseToml(tpl), { person: {}, people: {}, team: {}, web: {}, coordinator: {}, diff: {}, notify: {}, sessions: {} }, 'all defaults: nothing set');
   fs.rmSync(path.join(plugin, 'config.toml'));
   assert.deepEqual(parseToml(fs.readFileSync(run(['config', 'init', 'plugin']).file, 'utf8')), {});
   // the project's: written by atf init, commented; ATF's own changes keep the comments
@@ -4184,10 +4184,13 @@ test('a shared plan: local first, synced at once; an outage works on; what two p
   const B = (args) => b.run([...args, '--plan', plan]);
   assert.equal(B(['plan', 'sync']).fetched, 3);
   assert.deepEqual(Object.keys(B(['plan', 'show']).tasks), ['T1', 'T2']);
-  // in sync: each write fetches first, so numbers are never redone
+  // writes are local; a sync pushes them. Greg's first: Lea's note goes after his
   B(['note', 'T1', '-m', 'from greg']);
   a.run(['note', 'T2', '-m', 'from lea']);
+  B(['plan', 'sync']);
   const seqs = (root) => fs.readFileSync(path.join(root, 'plans', plan, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l).id);
+  const lea = a.run(['plan', 'sync']);
+  assert.deepEqual([lea.pushed, lea.fetched, lea.rewritten, lea.conflicts.length], [1, 1, true, 0], 'notes add: no conflict');
   assert.deepEqual(seqs(rootA), seqs(rootB).concat(seqs(rootA).slice(-1)), 'Lea has Greg\'s note before her own');
   B(['plan', 'sync']);
   assert.deepEqual(seqs(rootA), seqs(rootB), 'one order everywhere');
@@ -4213,6 +4216,7 @@ test('a shared plan: local first, synced at once; an outage works on; what two p
   assert.ok(JSON.stringify(inboxFor(a.run)).includes('"conflict":"C1"'), 'Lea sees it');
   assert.ok(JSON.stringify(inboxFor(B)).includes('"conflict":"C1"'), 'Greg sees it');
   B(['conflict', 'resolve', 'C1', '-m', 'w2 takes it, Lea agreed']);
+  B(['plan', 'sync']);
   a.run(['plan', 'sync']);
   assert.deepEqual(a.run(['conflict', 'list']), []);
   assert.equal(a.run(['conflict', 'list', '--all'])[0].note, 'w2 takes it, Lea agreed');
@@ -4235,4 +4239,99 @@ test('a remote numbers a push again only when someone wrote in between; a repeat
   assert.equal(conflictsOf([st('s1', 'p@x')], [st('s2', 'q@x')]).length, 1);
   assert.deepEqual(conflictsOf([st('s1', 'p@x')], [st('s2', 'p@x')]), []);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('Postgres: each devpod\'s sync process pushes writes at once and gets others\' by NOTIFY; a new token per connection; an outage, then a conflict for both', async (t) => {
+  const { startPg } = await import('./pg-server.mjs');
+  const pg = await startPg();
+  if (!pg) return t.skip('no PostgreSQL to run (Homebrew postgresql@16, or $ATF_TEST_PG_BIN)');
+  const { startSync } = await import('../src/syncd.mjs');
+  const { setRemote, syncState } = await import('../src/sync.mjs');
+  const { schemaSql } = await import('../src/remotes/postgres.mjs');
+  const syncs = [];
+  try {
+    // the team's setup, once: the schema, two people (Lea: SCRAM; Greg: a token as at work)
+    pg.psql(schemaSql());
+    pg.psql(`create role lea login password 'lea-pw'; create role greg login password 'tok-1'; grant atf_team to lea, greg;
+      insert into atf_people values ('lea', 'lead@example.test', 'Lea'), ('greg', 'greg@example.test', 'Greg');`);
+    const a = sandbox();
+    const b = sandbox();
+    execFileSync('git', ['init', '-q'], { cwd: b.dir });
+    execFileSync('git', ['config', 'user.email', 'greg@example.test'], { cwd: b.dir });
+    const rootA = path.join(a.dir, '.atf');
+    const rootB = path.join(b.dir, '.atf');
+    const plan = fs.readFileSync(path.join(rootA, 'current'), 'utf8').trim();
+    const tokenFile = path.join(b.dir, 'token');
+    fs.writeFileSync(tokenFile, 'tok-1');
+    const remote = (user, token_command) => ({ kind: 'postgres', host: '127.0.0.1', port: pg.port, database: 'postgres', user, ssl: 'require', token_command });
+    a.run(['add', 'Build it']);
+    a.run(['add', 'Test it']);
+    setRemote(rootA, plan, remote('lea', 'echo lea-pw'));
+    setRemote(rootB, plan, remote('greg', `cat ${JSON.stringify(tokenFile)}`));
+    const until = async (f, ms = 15_000) => {
+      for (const t0 = Date.now(); Date.now() - t0 < ms; await new Promise((r) => setTimeout(r, 100))) if (f()) return true;
+      return false;
+    };
+    const log = (root) => {
+      try {
+        return fs.readFileSync(path.join(root, 'plans', plan, 'events.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+      } catch {
+        return [];
+      }
+    };
+    const ids = (root) => log(root).map((e) => `${e.seq}:${e.id}`).join(' ');
+    const opts = { lock: false, maxRetryMs: 500, pgCatchUpMs: 60_000 };
+    const sa = startSync({ ...opts, roots: () => [rootA] });
+    syncs.push(sa);
+    await sa.ready;
+    assert.ok(await until(() => syncState(rootA, plan).synced === 3), 'Lea\'s log pushed');
+    const sb = startSync({ ...opts, roots: () => [rootB] });
+    syncs.push(sb);
+    await sb.ready;
+    assert.ok(await until(() => ids(rootB) === ids(rootA)), 'Greg\'s devpod has the plan');
+    // a write is local; the sync process pushes it, the other gets it by NOTIFY
+    const B = (args) => b.run([...args, '--plan', plan]);
+    B(['note', 'T1', '-m', 'from greg']);
+    assert.ok(await until(() => log(rootA).some((e) => e.data?.message === 'from greg')), 'Lea sees Greg\'s note');
+    assert.equal(log(rootA).at(-1).actor.person, 'greg@example.test', 'stamped by the database');
+    // Greg's token changes; his connection drops: a new one with a new token
+    pg.psql(`alter role greg password 'tok-2'; select pg_terminate_backend(pid) from pg_stat_activity where usename = 'greg';`);
+    fs.writeFileSync(tokenFile, 'tok-2');
+    B(['note', 'T2', '-m', 'after the new token']);
+    assert.ok(await until(() => log(rootA).some((e) => e.data?.message === 'after the new token')), 'reconnected with the new token');
+    // an outage: both work on, on the same task
+    await pg.pause();
+    a.run(['start', 'T1']);
+    B(['assign', 'T1', 'w2']);
+    assert.ok(await until(() => syncState(rootA, plan).error && syncState(rootB, plan).error), 'not synced, since when: recorded');
+    assert.match(execFileSync('node', [ATF, 'plan', 'show'], { cwd: a.dir, env: a.env }).toString(), /not synced since/);
+    await pg.resume();
+    assert.ok(await until(() => ids(rootA) === ids(rootB) && log(rootA).some((e) => e.type === 'plan.conflict')), 'in sync again, with the conflict');
+    const conflicts = a.run(['conflict', 'list']);
+    assert.deepEqual(conflicts.map((c) => [c.id, c.item, c.persons.sort()]), [['C1', 'T1', ['greg@example.test', 'lead@example.test']]]);
+    assert.deepEqual(B(['conflict', 'list']).map((c) => c.id), ['C1'], 'Greg has it too');
+    assert.equal(syncState(rootA, plan).error, null);
+  } finally {
+    for (const s of syncs) await s.stop();
+    await pg.stop();
+  }
+});
+
+test('atf team check: the token, the connection, who you are, LISTEN/NOTIFY', async (t) => {
+  const { startPg } = await import('./pg-server.mjs');
+  const pg = await startPg();
+  if (!pg) return t.skip('no PostgreSQL to run');
+  try {
+    const { schemaSql } = await import('../src/remotes/postgres.mjs');
+    pg.psql(schemaSql());
+    pg.psql(`create role "greg@example.test" login password 'tok'; grant atf_team to "greg@example.test";`);
+    const { run } = sandbox();
+    const args = ['team', 'check', '--host', '127.0.0.1', '--port', String(pg.port), '--user', 'greg@example.test', '--ssl', 'require'];
+    const r = run(args, { ATF_PG_PASSWORD: 'tok' }); // (no token_command: the password from the environment)
+    assert.equal(r.ok, true, JSON.stringify(r.steps));
+    assert.ok(r.steps.some((x) => /ATF knows you as greg@example\.test/.test(x.what)), 'a role named by email');
+    assert.ok(r.steps.some((x) => /LISTEN\/NOTIFY works/.test(x.what)));
+  } finally {
+    await pg.stop();
+  }
 });

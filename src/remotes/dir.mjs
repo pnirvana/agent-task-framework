@@ -62,7 +62,6 @@ export function dirRemote({ path: base }) {
         const have = read(plan);
         const byId = new Map(have.map((e) => [e.id, e]));
         let last = have.length ? have.at(-1).seq : 0;
-        const keep = last === basedOn;
         const out = [];
         const add = [];
         for (const e of events) {
@@ -70,8 +69,7 @@ export function dirRemote({ path: base }) {
             out.push(byId.get(e.id));
             continue;
           }
-          const n = { ...e, seq: keep ? e.seq : ++last };
-          if (keep) last = e.seq;
+          const n = { ...e, seq: ++last }; // after the last: the same numbers when nobody pushed since basedOn
           add.push(n);
           out.push(n);
         }

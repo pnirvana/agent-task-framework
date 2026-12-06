@@ -112,6 +112,38 @@ note) is handled by people: Marc tells Tom. Or Marc's coordinator, knowing the w
 notices the impact on Tom's task and suggests a feature-level item linked to it; Marc
 decides.
 
+### A directory per task
+
+The feature is the plan; what used to be a sub-plan is a task with subtasks, the same kind
+of work as a plan today (any number of repositories). A person's coordinator works at
+feature level and starts lower when it implements a task. Each task someone implements
+gets what a plan gets today: a directory of its own in the feature's project folder, with
+a worktree per repository it touches, one branch name for the task in all of them
+(`~/atf/projects/fee-rules/T3-cancellation/payment-service`, branch `atf/fee-rules/T3`).
+Its agents start there, so tasks done in parallel (by one person or several) never share
+files. The task records its branch and repositories (by remote URL, not local path), so
+whoever continues it on another devpod rebuilds the directory from the pushed branches; the
+directories stay local. A command makes and records it (`atf workspace T3 --repo …`):
+branch names and the record do not depend on a coordinator following the skill. The
+feature's `.atf/plans/<id>/` (log, documents, scratch) stays the feature's.
+
+The coordinator coordinates all of this, so it must be very aware of it; as with
+documents, being told is not enough:
+
+- **ATF does the mechanics.** `atf spawn` / `atf dispatch` start an agent in its task's
+  directory (the nearest task up the tree that has one: T3.2 runs in T3's); the
+  coordinator passes no path. Starting an agent for a task being implemented without a
+  directory is flagged, with the command to make one.
+- **The coordinator always sees the layout.** Its prompt and `atf plan show` list the
+  task directories: task, branch, repositories, whose devpod ("T3 · atf/fee-rules/T3 ·
+  payment-service, web-app · Pascal"); a restarted coordinator has it from the plan alone.
+  Another task touching the same repository at the same time is shown too (the earliest
+  warning of a merge to come).
+- **The skill covers judgment only:** which level it works at (shaping the feature or
+  implementing a task), when work deserves a directory of its own rather than being a
+  subtask, and that two tasks changing one repository in parallel is worth telling its
+  person.
+
 ### The cockpit
 
 - **Needs you:** what is addressed to you, and what your own coordinator and agents ask
@@ -139,6 +171,19 @@ decides.
   Then the local log is rewritten in the database's order (readers already cope with a
   log replaced). During an outage ATF works on, showing since when it is not synced, and
   pushes when the server is back.
+- **A sync process per devpod** (in ATF's session daemon and atf-web, or `atf sync`; one
+  per machine) does the network part: writes stay local and instant, it pushes them the
+  moment they land and writes in what others push as soon as Postgres notifies (one
+  connection per server, `LISTEN`). Not running: shared plans work locally and say so.
+- **Login: an Entra token as the password**, printed by `token_command` ([team] in the
+  person's config, e.g. `az account get-access-token --resource-type oss-rdbms`), run
+  again for every connection (an open one outlives the token). The role is the person's
+  email, so the database knows who pushed without a mapping (`atf_people` for others).
+- **ATF's own small Postgres client** (TLS, password / SCRAM, statements, `LISTEN`): no
+  dependency to fetch through the company's npm repository; one connection and a few
+  statements need none of a library's optimizations. A push is one round trip
+  (`atf_push`: lock, number, stamp the person, store, notify). `atf team setup` prints
+  the schema (once per team), `atf team check` tries a devpod's access.
 - **Conflicts are shown, not resolved:** two people changing the same item while out of
   sync (both start T4; one marks done what the other just blocked) keep both events in
   the database's order; the plan shows the conflict and it is in Needs you for both. ATF

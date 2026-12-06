@@ -1,25 +1,27 @@
 // A shared plan's local copy, kept in sync with its remote (docs/team-plans.md, Storage):
-// local first, synced at once. Each write fetches what is new, appends locally, pushes. A
-// private plan has no remote and none of this runs.
+// local first, synced at once. Writes are local only (the store never waits for the
+// network); a sync process on each devpod (src/syncd.mjs) pushes them the moment they are
+// written and writes in what others pushed as soon as the remote tells. A private plan has
+// no remote and none of this runs.
 //
-//   .atf/plans/<id>/remote.json   where the plan is shared: {kind: 'dir', path} (Postgres:
-//                                 step 3)
+//   .atf/plans/<id>/remote.json   where the plan is shared: {kind: 'postgres', host, …}
+//                                 (src/remotes/postgres.mjs) or {kind: 'dir', path} (a
+//                                 shared folder: tests)
 //   .atf/plans/<id>/sync.json     {synced: the last seq the remote numbered, at: the last
 //                                 contact, error, since: not synced since}
 //
 // The local log is the remote's events up to `synced`, then this devpod's pending ones
-// (numbered on from there, provisionally). A push says which number it was based on; when
-// nobody wrote in between, the remote keeps the numbers and only sync.json changes. Else
-// the local log is rewritten in the remote's order (a new file: readers read it again),
-// wait cursors are moved back to before the change, and what two people changed on the same
-// item meanwhile is a conflict, shown to both (ATF picks no winner).
+// (numbered on from there, provisionally). A push lands after the remote's last event;
+// when nobody pushed in between, those are the numbers it had, and only sync.json changes.
+// Else the local log is rewritten in the remote's order (a new file: readers read it
+// again), events written locally meanwhile numbered after it, wait cursors moved back to
+// before the change; what two people changed on the same item meanwhile is a conflict,
+// shown to both (ATF picks no winner).
 import fs from 'node:fs';
 import path from 'node:path';
 import { fold } from './core.mjs';
 import { dirRemote } from './remotes/dir.mjs';
 import { eventsPath, planDir, readEvents, withLock } from './store.mjs';
-
-const REMOTES = { dir: dirRemote };
 
 const remoteFile = (root, plan) => path.join(planDir(root, plan), 'remote.json');
 const syncFile = (root, plan) => path.join(planDir(root, plan), 'sync.json');
@@ -35,22 +37,39 @@ const writeJson = (f, v) => {
   fs.renameSync(f + '.' + process.pid, f);
 };
 
-/** The plan's remote, or null (a private plan). */
-export function remoteOf(root, plan) {
+/** Where plan `plan` is shared ({kind, …}), or null: a private plan. */
+export function remoteConfig(root, plan) {
   const cfg = readJson(remoteFile(root, plan), null);
-  if (!cfg?.kind) return null;
-  const make = REMOTES[cfg.kind];
-  if (!make) throw new Error(`unknown remote kind ${cfg.kind} (${remoteFile(root, plan)})`);
-  return make(cfg);
+  return cfg?.kind ? cfg : null;
+}
+/** A shared plan? */
+export const isShared = (root, plan) => !!remoteConfig(root, plan);
+
+/** Share plan `plan` through a remote: {kind, ...} (atf plan share). */
+export function setRemote(root, plan, cfg) {
+  fs.mkdirSync(planDir(root, plan), { recursive: true });
+  writeJson(remoteFile(root, plan), cfg);
 }
 
-/** Share plan `plan` through a remote: {kind, ...}. (atf plan share: step 3.) */
-export function setRemote(root, plan, cfg) {
-  writeJson(remoteFile(root, plan), cfg);
+/**
+ * A remote for a one-off sync (`atf plan sync`): {remote, close()}. The sync process keeps
+ * its own connections (src/syncd.mjs).
+ */
+export async function openRemote(cfg) {
+  if (cfg.kind === 'dir') return { remote: dirRemote(cfg), close: () => {} };
+  if (cfg.kind === 'postgres') return (await import('./remotes/postgres.mjs')).postgresOnce(cfg);
+  throw new Error(`unknown remote kind ${cfg.kind}`);
 }
 
 /** {synced, at, error, since} */
 export const syncState = (root, plan) => readJson(syncFile(root, plan), { synced: 0, at: null, error: null, since: null });
+/** Not reachable: recorded, with since when (the first failure after the last contact). */
+export function syncFailed(root, plan, err) {
+  const s = syncState(root, plan);
+  writeJson(syncFile(root, plan), { ...s, error: String(err?.message ?? err), since: s.since ?? new Date().toISOString() });
+}
+/** Events written here, not pushed yet. */
+export const pendingOf = (root, plan) => readEvents(root, plan).filter((e) => e.seq > syncState(root, plan).synced);
 
 /** Events that change an item (not just add to it): what two people doing at once conflicts. */
 const CHANGES = new Set(['task.status', 'task.assigned', 'task.updated', 'question.answered', 'question.dropped', 'question.reopened', 'question.updated', 'plan.status', 'plan.updated']);
@@ -82,29 +101,36 @@ export function conflictsOf(ours, theirs) {
 }
 
 /**
- * Bring a shared plan's local copy in sync: push what is pending, fetch what is new.
- * Never throws: an unreachable remote is recorded (sync.json: error, since) and the plan
- * works on locally. Returns {ok, pushed, fetched, rewritten, conflicts, error}.
+ * Bring a shared plan's local copy in sync: push what is pending, fetch what is new. The
+ * network part runs outside the plan's lock (writes go on meanwhile); the local log is
+ * merged under it. Never throws: an unreachable remote is recorded (sync.json: error,
+ * since) and the plan works on locally. Returns {ok, pushed, fetched, rewritten, conflicts}.
  */
-export function syncPlan(root, plan, remote = remoteOf(root, plan)) {
-  if (!remote) return { ok: true, private: true };
+export async function syncPlan(root, plan, remote) {
+  const s = syncState(root, plan);
+  const pending = readEvents(root, plan).filter((e) => e.seq > s.synced);
+  let fresh;
+  try {
+    if (pending.length) await remote.push(plan, pending, s.synced);
+    fresh = await remote.pull(plan, s.synced);
+  } catch (e) {
+    syncFailed(root, plan, e);
+    return { ok: false, error: String(e?.message ?? e), pending: pending.length };
+  }
   return withLock(root, plan, () => {
-    const s = syncState(root, plan);
+    if (syncState(root, plan).synced !== s.synced) return { ok: true, raced: true }; // another sync merged first
     const local = readEvents(root, plan);
     const confirmed = local.filter((e) => e.seq <= s.synced);
-    const pending = local.filter((e) => e.seq > s.synced);
-    let fresh;
-    try {
-      if (pending.length) remote.push(plan, pending, s.synced);
-      fresh = remote.pull(plan, s.synced);
-    } catch (e) {
-      writeJson(syncFile(root, plan), { ...s, error: String(e?.message ?? e), since: s.since ?? s.at ?? new Date().toISOString() });
-      return { ok: false, error: String(e?.message ?? e), pending: pending.length };
-    }
-    const unchanged = fresh.length === pending.length && fresh.every((e, i) => e.id === pending[i].id && e.seq === pending[i].seq);
+    const tail = local.filter((e) => e.seq > s.synced);
+    const got = new Set(fresh.map((e) => e.id));
+    const last = fresh.length ? fresh.at(-1).seq : s.synced;
+    // written here while this sync was on the network: still pending, numbered after
+    const later = tail.filter((e) => !got.has(e.id)).map((e, i) => ({ ...e, seq: last + 1 + i }));
+    const next = fresh.concat(later);
+    const unchanged = next.length === tail.length && next.every((e, i) => e.id === tail[i].id && e.seq === tail[i].seq && e.actor?.person === tail[i].actor?.person);
     let conflicts = [];
     if (!unchanged) {
-      const all = confirmed.concat(fresh);
+      const all = confirmed.concat(next);
       const file = eventsPath(root, plan);
       fs.writeFileSync(file + '.sync', all.map((e) => JSON.stringify(e)).join('\n') + (all.length ? '\n' : ''));
       fs.renameSync(file + '.sync', file); // a new file: readers (atf-web, wait) read it again
@@ -118,9 +144,8 @@ export function syncPlan(root, plan, remote = remoteOf(root, plan)) {
         );
       }
     }
-    const last = fresh.length ? fresh.at(-1).seq : s.synced;
     writeJson(syncFile(root, plan), { synced: last, at: new Date().toISOString(), error: null, since: null });
-    return { ok: true, pushed: pending.length, fetched: fresh.length - pending.length, rewritten: !unchanged, conflicts };
+    return { ok: true, pushed: pending.length, fetched: fresh.filter((e) => !pending.some((p) => p.id === e.id)).length, rewritten: !unchanged, conflicts };
   });
 }
 

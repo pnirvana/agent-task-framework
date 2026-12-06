@@ -44,6 +44,15 @@ export const USER_TEMPLATE = `# ATF: your own settings (atf config shows the fil
 # Short names for others, for --for and --assign (until a shared plan's store holds them):
 # greg = "greg@example.com"
 
+[team]
+# The team's Postgres, for shared plans (atf team check tries it; the sync process uses it).
+# host = "atf-team.postgres.database.azure.com"
+# database = "atf"
+# user = "you@example.com"        # at work: your Entra login
+# token_command = "az account get-access-token --resource-type oss-rdbms --query accessToken -o tsv"
+#                                 # prints the password: run again for every connection
+# ssl = "verify-full"             # or "require" (TLS without checking the certificate)
+
 [web]
 # theme = "macchiato"   # the cockpit's default (a browser can pick its own): macchiato, mocha,
 #                       # frappe, latte, intellij-dark, intellij-light, darcula, intellij-classic,

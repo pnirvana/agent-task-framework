@@ -40,7 +40,7 @@ import {
   getCurrentPlan,
   setCurrentPlan,
   docsDir,
-  syncShared,
+  recordConflicts,
   scratchDir,
   loadPlan,
   readEvents,
@@ -68,7 +68,8 @@ import { configPlaces, initConfigFile, pluginConfigDir, userConfigDir } from '..
 import { agentsFor, agentsText } from '../src/agents.mjs';
 import { currentPerson, resolvePerson, personName, showPersons } from '../src/person.mjs';
 import { recordedContent } from '../src/writes.mjs';
-import { remoteOf, syncState } from '../src/sync.mjs';
+import { isShared, remoteConfig, openRemote, syncPlan, syncState, pendingOf } from '../src/sync.mjs';
+import { startSync, syncRunning } from '../src/syncd.mjs';
 import { humanAction } from '../src/actions.mjs';
 
 const HELP = `atf — Agent Task Framework
@@ -83,8 +84,14 @@ Setup / plans
   atf plan files [<path> [--version N]]  what coordinators and agents wrote outside the code
                                         and the documents folder (recorded by their harness),
                                         or one of them in full
-  atf plan sync                         a shared plan: push what is pending, fetch what is new
-                                        (each write does it too; says since when it is not synced)
+  atf plan sync                         a shared plan, now: push what is pending, fetch what is
+                                        new (the sync process does it all along)
+  atf sync                              the sync process in the foreground (atf-web and
+                                        atf-sessions run it): pushes what is written here at once,
+                                        writes in what others push
+  atf team check                        the team's Postgres ([team] in your config): the token,
+                                        the connection, who you are there, LISTEN/NOTIFY
+  atf team setup                        the SQL to run once per team (tables, atf_push)
   atf conflict list [--all] | show <C> | resolve <C> [-m "…"]
                                         what two people changed at once while out of sync: both
                                         kept, shown to both; whoever checks it settles it
@@ -406,7 +413,7 @@ function ctx({ needPlan = true } = {}) {
   const planId = FLAGS.plan || getCurrentPlan(root);
   if (needPlan) {
     if (!planId) die('no current plan (use --plan, $ATF_PLAN, or `atf plan new`)');
-    if (!fs.existsSync(eventsPath(root, planId)) && !remoteOf(root, planId)) die(`plan not found: ${planId}`); // (a shared plan not fetched yet: atf plan sync)
+    if (!fs.existsSync(eventsPath(root, planId)) && !isShared(root, planId)) die(`plan not found: ${planId}`); // (a shared plan not fetched yet: atf plan sync)
   }
   const actor = resolveActor({ id: FLAGS.as, role: FLAGS.role });
   if (actor.id === HUMAN && !FLAGS.role) actor.role = 'human'; // whatever $ATF_ROLE the shell has
@@ -727,9 +734,15 @@ function renderPlan(state) {
   const L = [renderStatus(state).split('\n').slice(0, 3).join('\n')];
   L.push(dim(`created ${state.created_at?.slice(0, 16).replace('T', ' ')} by ${state.created_by ?? '?'} · updated ${ago(state.updated_at)} · ${state.parent_review ? 'parent_review: parents with criteria are reviewed when their subtasks are done' : 'parents are containers (atf plan update --parent-review on)'}`));
   // a shared plan (src/sync.mjs): since when it is not synced, and conflicts to check
-  if (ROOT && state.id && remoteOf(ROOT, state.id)) {
+  if (ROOT && state.id && isShared(ROOT, state.id)) {
     const s = syncState(ROOT, state.id);
-    L.push(s.error ? yellow(`shared · not synced since ${s.since?.slice(0, 16).replace('T', ' ')}: ${s.error}`) : dim(`shared · synced up to #${s.synced}${s.at ? ` ${ago(s.at)}` : ''}`));
+    const waiting = pendingOf(ROOT, state.id).length;
+    L.push(
+      s.error
+        ? yellow(`shared · not synced since ${s.since?.slice(0, 16).replace('T', ' ')}: ${s.error}`)
+        : dim(`shared · synced up to #${s.synced}${s.at ? ` ${ago(s.at)}` : ''}${waiting ? ` · ${waiting} to push` : ''}`),
+    );
+    if (!syncRunning()) L.push(yellow('the sync process is not running: what you write stays here, what others write does not come in') + dim(' (atf sync, or atf-web / atf-sessions start)'));
   }
   const openConflicts = Object.values(state.conflicts ?? {}).filter((c) => c.status === 'open');
   if (openConflicts.length) L.push(yellow(`conflicts: ${openConflicts.map((c) => `${c.id} ${c.item}`).join(', ')}`) + dim(' (changed by two people at once: atf conflict show <C>)'));
@@ -1136,14 +1149,28 @@ const commands = {
       return out({ ok: true, plan: id }, `created plan ${bold(id)} (now current)\n${dim(`export ATF_PLAN=${id}`)}`);
     }
     if (sub === 'sync') {
-      // a shared plan: push what is pending, fetch what is new (each write does this too)
+      // a shared plan, now: push what is pending, fetch what is new (the sync process does
+      // this all along: src/syncd.mjs)
       if (pos[0]) FLAGS.plan = pos[0];
-      const { root, planId } = ctx();
-      if (!remoteOf(root, planId)) return out({ ok: true, private: true }, dim('a private plan: nothing to sync'));
-      const r = syncShared(root, planId, ctx().actor);
-      const s = syncState(root, planId);
+      const { root, planId, actor } = ctx();
+      const cfg = remoteConfig(root, planId);
+      if (!cfg) return out({ ok: true, private: true }, dim('a private plan: nothing to sync'));
+      return (async () => {
+        let r;
+        const { remote, close } = await openRemote(cfg).catch((e) => ({ remote: { push: () => Promise.reject(e), pull: () => Promise.reject(e) }, close: () => {} }));
+        try {
+          r = await syncPlan(root, planId, remote);
+          if (r.ok && r.conflicts?.length) {
+            recordConflicts(root, planId, actor, r.conflicts);
+            await syncPlan(root, planId, remote);
+          }
+        } finally {
+          close();
+        }
+        const s = syncState(root, planId);
       if (!r.ok) return out({ ...r, since: s.since }, yellow(`not synced since ${s.since}: ${r.error}`) + (r.pending ? dim(` (${r.pending} events wait to be pushed)`) : ''));
       return out({ ...r, synced: s.synced }, `synced up to #${s.synced}${r.pushed ? ` · pushed ${r.pushed}` : ''}${r.fetched ? ` · fetched ${r.fetched}` : ''}${r.conflicts?.length ? yellow(` · ${r.conflicts.length} conflict(s): atf conflict list`) : ''}`);
+      })();
     }
     if (sub === 'scratch') {
       // temporary artifacts: not documents, not recorded, local to this machine (docs/team-plans.md)
@@ -1313,6 +1340,65 @@ const commands = {
       return out({ ok: true }, `plan ${planId}: ${pos[0]}`);
     }
     die(`unknown plan subcommand: ${sub}`);
+  },
+
+  async sync() {
+    // the sync process in the foreground (atf-web and the session daemon run it themselves)
+    const other = syncRunning();
+    if (other) return out({ ok: false, running: other }, `the sync process runs already (pid ${other})`);
+    const say = (m) => process.stdout.write(`${new Date().toLocaleTimeString()} ${m}\n`);
+    const s = startSync({ log: say });
+    if (!s) return out({ ok: false }, 'the sync process runs already');
+    await s.ready;
+    say(`syncing ${s.entries.size} shared plan(s); ctrl-c ends`);
+    await new Promise((res) => process.once('SIGINT', res).once('SIGTERM', res));
+    await s.stop();
+    process.exit(0);
+  },
+
+  async team(pos) {
+    // the team's Postgres (docs/team-plans.md, Storage): [team] in your config
+    const sub = pos.shift() || 'check';
+    const pg = await import('../src/remotes/postgres.mjs');
+    if (sub === 'setup') {
+      // what someone allowed to create tables runs once per team (psql -f, or paste it)
+      return process.stdout.write(pg.schemaSql());
+    }
+    if (sub === 'check') {
+      // the first contact: who the database says you are, how far it is, whether it tells of new events
+      const s = pg.pgSettings({ host: FLAGS.host, port: FLAGS.port, database: FLAGS.database, user: FLAGS.user, ssl: FLAGS.ssl });
+      const steps = [];
+      const step = (ok, what) => (steps.push({ ok, what }), process.stdout.write(FLAGS.json ? '' : `${ok ? green('✓') : red('✗')} ${what}\n`));
+      let c = null;
+      try {
+        let t0 = Date.now();
+        const token = await pg.fetchToken(s);
+        step(true, `token_command printed a token (${token.length} characters, ${Date.now() - t0} ms)`);
+        t0 = Date.now();
+        let heard = null;
+        const { connect } = await import('../src/pg/client.mjs');
+        c = await connect({ host: s.host, port: Number(s.port ?? 5432), user: s.user, database: s.database ?? 'postgres', password: token, ssl: s.ssl, ...(s.ca ? { ca: fs.readFileSync(s.ca) } : {}), onNotify: (ch, p) => (heard = p) });
+        step(true, `connected to ${s.host} as ${s.user} (${s.ssl ?? 'verify-full'}, ${Date.now() - t0} ms)`);
+        t0 = Date.now();
+        await c.query('select 1');
+        step(true, `a round trip: ${Date.now() - t0} ms`);
+        const who = (await c.query("select session_user::text as role, (select atf_person()) as person, to_regclass('atf_events') is not null as schema")).rows[0];
+        step(!!who.person, who.person ? `ATF knows you as ${who.person}` : `the database does not know who ${who.role} is in ATF: atf_people, or a role named by email`);
+        step(who.schema, who.schema ? 'the ATF tables are there' : 'no ATF tables yet: atf team setup (once per team)');
+        await c.listen('atf_check');
+        await c.query("select pg_notify('atf_check', 'hello')");
+        await new Promise((r) => setTimeout(r, 300));
+        step(heard === 'hello', heard === 'hello' ? 'LISTEN/NOTIFY works: new events arrive at once' : 'no notification arrived: events would only come in by catching up');
+      } catch (e) {
+        step(false, e.message);
+      } finally {
+        c?.close();
+      }
+      if (FLAGS.json) return out({ ok: steps.every((x) => x.ok), steps });
+      process.exitCode = steps.every((x) => x.ok) ? 0 : 1;
+      return;
+    }
+    die('atf team check | setup');
   },
 
   conflict(pos) {
@@ -2121,9 +2207,6 @@ const commands = {
   wait() {
     const { root, planId, actor } = ctx();
     const p = eventsPath(root, planId);
-    // a shared plan: what others wrote comes in by syncing (Postgres: LISTEN/NOTIFY, step 3)
-    const remote = remoteOf(root, planId);
-    if (remote) syncShared(root, planId, actor);
     const explicit = !!(FLAGS.task || FLAGS.status);
     const tasks = FLAGS.task ? FLAGS.task.split(',') : null;
     const statuses = (FLAGS.status || 'done,failed,blocked,review').split(',');
@@ -2267,7 +2350,6 @@ const commands = {
       process.exit(0);
     }
     fs.watchFile(p, { interval: 300 }, evaluate);
-    if (remote) setInterval(() => syncShared(root, planId, actor), 3000).unref();
     if (timeout)
       setTimeout(() => {
         fs.unwatchFile(p);
