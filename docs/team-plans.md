@@ -1,7 +1,7 @@
 # Team plans: one feature, several people
 
-Status: idea, discussed 2026-12-06. Nothing built yet. The model below is agreed; the
-technical questions at the end are open.
+Status: idea, discussed 2026-12-06. Nothing built yet. The model and the storage below are
+agreed; the questions at the end are open.
 
 Today a plan belongs to one person: their coordinator, their devpod, their cockpit. This
 note is about sharing one plan for a feature among the 3–5 people of a team, from the
@@ -136,9 +136,58 @@ decides.
   feature is installed on a devpod. The database maps its users to emails and emails to
   names, and stamps each event with the email of the user who wrote it: the trace cannot
   claim to be someone else.
-- **Documents, what coordinators write, and stashes** are stored in Postgres too, for now.
+- **What coordinators write elsewhere, and stashes** are stored in Postgres too, for now.
+  Documents: Postgres or git on GitLab (open, below).
 - **Stays local:** live command output, terminals, harness sessions, open permission
   requests.
+
+### Private plans, and sharing one
+
+Plans stay private (local) unless shared: experiments, spikes, anything personal. A plan
+can be created shared, or shared later by its person (asking the coordinator, or `atf plan
+share`): its event log moves in its order and becomes the shared plan's beginning, marked
+as imported; `human` becomes the person's email and their agents get their person
+(`w1` → `greg/w1`); its documents are copied into the plan's document folder, finished
+tasks' stashes with them. Live output, terminals and sessions stay local. The local plan
+is the synced copy from then on; the coordinator carries on. Sharing is not undone.
+
+### Documents
+
+- **Plan documents** (call notes, summaries, requirements, approaches, design, decisions)
+  live with the plan; documents that ship with the code are code. Moving something from
+  the plan into the repo is work someone asks for. Pages of GitLab wikis may later be
+  linked from a plan.
+- **A folder per plan** in each devpod's local copy, with subfolders. Coordinators and
+  agents use plain file tools; whatever is written there is a plan document, nothing to
+  attach (coordinators cannot be relied on to attach: seen often). Plan folder =
+  document, repo = code, anything else is recorded in the trace.
+- **Versioned, any file format**, each version with its person. A conflict that cannot be
+  merged goes to that person's Needs you; their coordinator merges when asked.
+- **Storage adapters, possibly both offered, chosen per team:**
+  - *Postgres, beside the events:* a save is an event, its content in a blob table, the
+    folder synced like the events. One store, order and trace; the plan shows a document
+    as of any event. A save records the version it was based on; if another landed
+    meanwhile, both are kept (`git merge-file` merges text; for binaries a person
+    picks). History, diffs and browsing only in ATF (atf-web needs a version list and a
+    diff per document).
+  - *A GitLab wiki's repository as plain storage* (a normal repository's main is
+    protected: merge requests with mandatory reviews): one folder per feature, no
+    branches. ATF commits each write with the person as author, pushes, and pulls what
+    others wrote. The document is pushed first, then the event with the commit hash is
+    written; commits without an event (a crash in between) are found and recorded by the
+    sync; commit messages carry the plan and the person. Visible to everyone in GitLab,
+    part of the company's documentation (scanned for secrets and sensitive data), and
+    outlives ATF; only its page formats show as pages, a bonus (an agent can write
+    Markdown pages linking the rest). Executables and zips are blocked, a size limit
+    applies.
+  - (Considered: a documents repository with a branch per feature, a merge request to
+    main at the end if the team wants: branches to keep track of, worse to browse.)
+
+  Postgres is cleaner technically (conflicts never block); the wiki is the better home
+  for the documents themselves, at the price of a git sync in the background (stuck
+  merges). Events stay in Postgres either way: writing and reading them must be quick
+  (events in git: a commit and push per event, no notifications, collisions between
+  busy coordinators).
 
 ### Example: a question promoted
 
@@ -167,12 +216,9 @@ telling her. The question stays linked to Tom's task.
 
 ## Open (technical)
 
-- **What a coordinator writes itself:** where the line between a document and code lies
-  (a guess: under the repo's tracked paths is code, anything else a document; to be checked
-  against how coordinators actually write files).
-- **Documents:** shared with the plan, versioned; how they relate to the code repo. Today
-  a plan's documents are paths to files in the project (shown with their relative path),
-  so they live on one devpod. Shared, they need folders to be organised meaningfully.
-  Coordinators cannot be relied on to attach what they write (seen often: documents left
-  on disk until the human reminded it).
-- **Moving a solo plan to the team.**
+- Whether a GitLab wiki accepts PDF and XLSX pushed into its repository.
+- The git sync for the wiki adapter: when to commit (batched), when to pull, a merge git
+  cannot finish.
+- Where stashes of finished tasks live (Postgres for now, or beside the documents).
+- Different ATF versions writing the same plan: older ones must ignore what they do not
+  understand; schema migrations.
