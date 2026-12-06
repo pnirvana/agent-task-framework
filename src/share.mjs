@@ -10,7 +10,8 @@ import { userConfigDir } from './config.mjs';
 import { readConfigFile } from './toml.mjs';
 import { currentPerson, NO_PERSON } from './person.mjs';
 import { docsDir, eventsPath, initRoot, loadPlan, planDir, readEvents, registerRoot, resolveActor, scratchDir, setCurrentPlan, transact, withLock, ROOT_NAME } from './store.mjs';
-import { openRemote, remoteConfig, setRemote, syncPlan } from './sync.mjs';
+import { openRemote, remoteConfig, setRemote } from './sync.mjs';
+import { syncShared } from './docsync.mjs';
 
 /** A remote named on the command line: `dir:<path>`, else the team's Postgres ([team]). */
 export async function remoteFromArg(arg) {
@@ -64,7 +65,7 @@ export async function sharePlan({ root, planId, remoteCfg, actor = resolveActor(
       { type: 'plan.shared', data: { kind: remoteCfg.kind, ...(copied.length ? { copied } : {}) } },
     ]);
     setRemote(root, planId, remoteCfg);
-    const r = await syncPlan(root, planId, remote);
+    const r = await syncShared(root, planId, remote, actor, me); // the log and the documents
     if (!r.ok) throw new Error(`shared, but not pushed yet: ${r.error} (the sync process pushes it when it can)`);
     return { copied, missing, pushed: r.pushed };
   } finally {
@@ -106,9 +107,9 @@ export async function joinPlan({ planId, remoteCfg, dir = null }) {
     const root = fs.existsSync(path.join(folder, ROOT_NAME)) ? path.join(folder, ROOT_NAME) : initRoot(folder);
     if (fs.existsSync(eventsPath(root, planId))) throw new Error(`${planId} is here already: ${planDir(root, planId)}`);
     setRemote(root, planId, remoteCfg);
-    const r = await syncPlan(root, planId, remote);
-    if (!r.ok) throw new Error(r.error);
     fs.mkdirSync(docsDir(root, planId), { recursive: true });
+    const r = await syncShared(root, planId, remote, resolveActor({ id: 'human', role: 'human' }), currentPerson(root)); // the log and the documents
+    if (!r.ok) throw new Error(r.error);
     fs.mkdirSync(scratchDir(root, planId), { recursive: true });
     registerRoot(root);
     setCurrentPlan(root, planId);

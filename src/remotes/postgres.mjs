@@ -75,6 +75,15 @@ export function postgresRemote(cfg, conn) {
       const c = await conn();
       return (await c.query('select atf_push($1, $2, $3::jsonb) as stored', [plan, basedOn, JSON.stringify(events)])).rows[0].stored;
     },
+    /** Content by its sha256: stored once (a document version, a recorded file). */
+    async putBlob(sha, buf) {
+      const c = await conn();
+      await c.query('insert into atf_blobs (sha, data, size) values ($1, $2::bytea, $3) on conflict (sha) do nothing', [sha, buf, buf.length]);
+    },
+    async getBlob(sha) {
+      const c = await conn();
+      return (await c.query('select data from atf_blobs where sha = $1', [sha])).rows[0]?.data ?? null;
+    },
   };
 }
 

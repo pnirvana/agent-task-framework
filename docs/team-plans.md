@@ -274,6 +274,19 @@ is the synced copy from then on; the coordinator carries on. Sharing is not undo
   (events in git: a commit and push per event, no notifications, collisions between
   busy coordinators).
 
+**Built: Postgres** (`src/docsync.mjs`). The sync process notices a change in a shared
+plan's documents folder (a second at most), uploads the content (`atf_blobs`, by its
+sha256), then writes `plan.doc_saved` / `plan.doc_deleted` with the version it was based
+on; what others saved is written into the folder, unless it was changed here too. Two
+versions based on the same one: the devpod whose version came first in the log merges,
+text with `git merge-file` (a clean merge is saved as a new version), otherwise its own
+stays and the other is written beside it (`design (greg).md`), a conflict (C…) for both;
+a person settles it (their coordinator merges when asked), deleting the one not wanted.
+Sharing and joining carry the documents; documents over 50 MB stay local (the sync
+process says so). Recorded writes' contents go up too: `atf plan files` and atf-web show
+one written on another devpod. Still open: a document as of an event, and the version
+list and diff in atf-web.
+
 ### Example: a question promoted
 
 Tom's agent, implementing cancellations, asks: does a partial cancellation refund the
@@ -319,3 +332,5 @@ telling her. The question stays linked to Tom's task.
 - atf-web: Share (a plan's menu) and Join plan (with New plan's choice of folder); a
   `human` item of another person named as theirs, as the CLI does.
 - `atf plan new --share`: a plan created shared.
+- atf-web: a document's versions (who, when) and a diff between two.
+- The schema gained `atf_blobs`: run `atf team setup`'s output again on the team's server.

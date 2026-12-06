@@ -7,8 +7,10 @@
 // they are not synced.
 import fs from 'node:fs';
 import path from 'node:path';
-import { eventsPath, knownRoots, listPlanIds, recordConflicts, registryPath, resolveActor } from './store.mjs';
-import { pendingOf, remoteConfig, syncFailed, syncPlan } from './sync.mjs';
+import { eventsPath, knownRoots, listPlanIds, registryPath, resolveActor } from './store.mjs';
+import { pendingOf, remoteConfig, syncFailed } from './sync.mjs';
+import { docsSignature, syncShared } from './docsync.mjs';
+import { currentPerson } from './person.mjs';
 import { dirRemote } from './remotes/dir.mjs';
 
 const lockFile = () => path.join(path.dirname(registryPath()), 'sync.pid');
@@ -66,13 +68,12 @@ export function startSync({ log = () => {}, roots = () => knownRoots(), rescanMs
     }
     e.running = (async () => {
       try {
-        const r = await syncPlan(e.root, e.plan, e.remote);
+        // the log and the documents folder (src/docsync.mjs); conflicts recorded and pushed
+        const r = await syncShared(e.root, e.plan, e.remote, actor, currentPerson(e.root));
         e.last = Date.now();
-        if (r.ok && r.conflicts?.length) {
-          recordConflicts(e.root, e.plan, actor, r.conflicts);
-          log(`${e.plan}: ${r.conflicts.length} conflict(s)`);
-          e.again = true; // pushed next
-        }
+        e.docsig = docsSignature(e.root, e.plan);
+        if (r.ok && r.conflicts?.length) log(`${e.plan}: ${r.conflicts.length} conflict(s)`);
+        if (r.docs?.big?.length) log(`${e.plan}: too large to share, kept here: ${r.docs.big.join(', ')}`);
         if (!r.ok) log(`${e.plan}: not synced: ${r.error}`);
         return r;
       } catch (err) {
@@ -181,7 +182,11 @@ export function startSync({ log = () => {}, roots = () => knownRoots(), rescanMs
   // a shared folder tells nobody: looked at often; Postgres notifies, a catch-up now and then
   const tick = () => {
     const now = Date.now();
-    for (const e of entries.values()) if (now - e.last >= (e.cfg.kind === 'dir' ? dirPollMs : pgCatchUpMs)) run(e);
+    for (const e of entries.values()) {
+      if (now - e.last >= (e.cfg.kind === 'dir' ? dirPollMs : pgCatchUpMs)) run(e);
+      // a document written in the plan's documents folder: saved at once
+      else if (!e.running && e.docsig !== undefined && docsSignature(e.root, e.plan) !== e.docsig) run(e);
+    }
   };
   const timers = [setInterval(() => scan().catch((e) => log(e.message)), rescanMs), setInterval(tick, Math.min(dirPollMs, 1000))];
   timers.forEach((t) => t.unref?.());

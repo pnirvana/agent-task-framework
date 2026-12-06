@@ -20,6 +20,7 @@ const SSL_REQUEST = 80877103;
 
 const TYPES = {
   16: (v) => v === 't', // bool
+  17: (v) => Buffer.from(v.startsWith('\\x') ? v.slice(2) : v, 'hex'), // bytea (hex output)
   20: (v) => Number(v), // int8 (event numbers stay far below 2^53)
   21: (v) => Number(v),
   23: (v) => Number(v),
@@ -196,7 +197,8 @@ export function connect(opts) {
     const next = () => {
       if (!ready || current || !queue.length) return;
       current = { ...queue.shift(), fields: null, rows: [], command: null, error: null };
-      const vals = current.params.map((v) => (v === null || v === undefined ? null : Buffer.from(typeof v === 'object' ? JSON.stringify(v) : String(v), 'utf8')));
+      // a Buffer goes as bytea (hex text input), an object as JSON
+      const vals = current.params.map((v) => (v === null || v === undefined ? null : Buffer.isBuffer(v) ? Buffer.from('\\x' + v.toString('hex'), 'utf8') : Buffer.from(typeof v === 'object' ? JSON.stringify(v) : String(v), 'utf8')));
       send(
         Buffer.concat([
           msg('P', Buffer.concat([cstr(''), cstr(current.text), i16(0)])),

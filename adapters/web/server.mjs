@@ -79,6 +79,8 @@ import { herdrSocket, herdrWatch } from './herdr.mjs';
 import { fork } from 'node:child_process';
 import { startStats } from './stats.mjs';
 import { recordedContent } from '../../src/writes.mjs';
+import { openRemote, remoteConfig } from '../../src/sync.mjs';
+import { recordedBlob } from '../../src/docsync.mjs';
 import { startSync } from '../../src/syncd.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -1117,7 +1119,17 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         const f = plan(root, q.plan).files?.[q.path];
         if (!f) return json(res, 404, { error: 'not recorded on this plan' });
         const v = f.versions[(q.version ? Number(q.version) : f.versions.length) - 1];
-        const buf = v?.stored ? recordedContent(root, q.plan, v.sha) : null;
+        let buf = v?.stored ? recordedContent(root, q.plan, v.sha) : null;
+        if (v?.stored && !buf && remoteConfig(root, q.plan)) {
+          // written on another devpod: from the shared plan's remote (kept here from then on)
+          const { remote, close } = await openRemote(remoteConfig(root, q.plan)).catch(() => ({ remote: null, close: () => {} }));
+          try {
+            buf = remote ? await recordedBlob(root, q.plan, v.sha, remote).catch(() => null) : null;
+          } finally {
+            close();
+          }
+          if (!buf) return json(res, 404, { error: 'written on another devpod; its content is not here yet' });
+        }
         if (!buf) return json(res, 404, { error: v ? 'too big: its content was not kept' : 'no such version' });
         const binary = buf.subarray(0, 8192).includes(0);
         const name = path.basename(f.path);

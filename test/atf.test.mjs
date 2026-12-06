@@ -4311,6 +4311,13 @@ test('Postgres: each devpod\'s sync process pushes writes at once and gets other
     assert.deepEqual(conflicts.map((c) => [c.id, c.item, c.persons.sort()]), [['C1', 'T1', ['greg@example.test', 'lead@example.test']]]);
     assert.deepEqual(B(['conflict', 'list']).map((c) => c.id), ['C1'], 'Greg has it too');
     assert.equal(syncState(rootA, plan).error, null);
+    // a document written in the documents folder: saved at once, its content in Postgres (bytea)
+    const bin = Buffer.from([0, 1, 2, 0xff, 0x5c, 0x78, 10]);
+    fs.mkdirSync(path.join(rootA, 'plans', plan, 'docs'), { recursive: true });
+    fs.writeFileSync(path.join(rootA, 'plans', plan, 'docs', 'sketch.bin'), bin);
+    const there = path.join(rootB, 'plans', plan, 'docs', 'sketch.bin');
+    assert.ok(await until(() => fs.existsSync(there)), 'Greg has Lea\'s document');
+    assert.deepEqual([...fs.readFileSync(there)], [...bin]);
   } finally {
     for (const s of syncs) await s.stop();
     await pg.stop();
@@ -4537,6 +4544,7 @@ test('atf plan share / join: the log is the shared plan\'s beginning; listed doc
   assert.equal(j.dir, greg);
   const G = (args) => JSON.parse(execFileSync('node', [ATF, ...args, '--json'], { cwd: greg, env: b.env }).toString());
   assert.deepEqual(Object.keys(G(['plan', 'show']).tasks), ['T1']);
+  assert.equal(fs.readFileSync(path.join(greg, '.atf', 'plans', plan, 'docs', 'design.md'), 'utf8'), '# design', 'the documents came with it');
   // Lea's coordinator asked Lea: hers, not Greg's
   const inbox = (run) => run(['inbox', '--for', 'human']).filter((i) => i.plan === plan);
   assert.deepEqual(inbox(a.run).map((i) => [i.kind, i.task, i.person]), [['question', 'T1', 'lead@example.test']]);
@@ -4556,5 +4564,60 @@ test('atf plan share / join: the log is the shared plan\'s beginning; listed doc
   const c = sandbox();
   const j2 = JSON.parse(execFileSync('node', [ATF, 'plan', 'join', plan, '--from', `dir:${remoteDir}`, '--json'], { cwd: c.dir, env: { ...c.env, XDG_CONFIG_HOME: path.join(b.dir, 'xdg-config') } }).toString());
   assert.equal(j2.dir, path.join(projects, 'test-plan'));
+  fs.rmSync(remoteDir, { recursive: true, force: true });
+});
+
+test('a shared plan\'s documents: saved, fetched, merged; saved at once in both places both kept and a conflict', async () => {
+  const a = sandbox(); // Lea
+  const b = sandbox(); // Greg
+  execFileSync('git', ['init', '-q'], { cwd: b.dir });
+  execFileSync('git', ['config', 'user.email', 'greg@example.test'], { cwd: b.dir });
+  const remoteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-remote-'));
+  const plan = fs.readFileSync(path.join(a.dir, '.atf', 'current'), 'utf8').trim();
+  a.run(['plan', 'share', '--to', `dir:${remoteDir}`]);
+  const greg = path.join(b.dir, 'fees');
+  execFileSync('node', [ATF, 'plan', 'join', plan, '--from', `dir:${remoteDir}`, '--dir', greg], { cwd: b.dir, env: b.env });
+  const G = (args) => JSON.parse(execFileSync('node', [ATF, ...args, '--json'], { cwd: greg, env: b.env }).toString());
+  const docsA = path.join(a.dir, '.atf', 'plans', plan, 'docs');
+  const docsB = path.join(greg, '.atf', 'plans', plan, 'docs');
+  const syncA = () => a.run(['plan', 'sync']);
+  const syncB = () => G(['plan', 'sync']);
+  // Lea writes one (in a subfolder): Greg has it
+  fs.mkdirSync(path.join(docsA, 'notes'), { recursive: true });
+  fs.writeFileSync(path.join(docsA, 'notes', 'design.md'), 'one\ntwo\nthree\nfour\nfive\n');
+  assert.equal(syncA().docs.saved, 1);
+  syncB();
+  assert.equal(fs.readFileSync(path.join(docsB, 'notes', 'design.md'), 'utf8'), 'one\ntwo\nthree\nfour\nfive\n');
+  // both change it, different lines: merged
+  fs.writeFileSync(path.join(docsA, 'notes', 'design.md'), 'ONE (lea)\ntwo\nthree\nfour\nfive\n');
+  fs.writeFileSync(path.join(docsB, 'notes', 'design.md'), 'one\ntwo\nthree\nfour\nFIVE (greg)\n');
+  syncA();
+  syncB(); // Greg's version is based on the same one: Lea's devpod (first in the log) merges
+  assert.deepEqual(syncA().docs.merged, ['notes/design.md']);
+  syncB();
+  const merged = 'ONE (lea)\ntwo\nthree\nfour\nFIVE (greg)\n';
+  assert.equal(fs.readFileSync(path.join(docsA, 'notes', 'design.md'), 'utf8'), merged);
+  assert.equal(fs.readFileSync(path.join(docsB, 'notes', 'design.md'), 'utf8'), merged);
+  // both change the same line: both kept, a conflict for both
+  fs.writeFileSync(path.join(docsA, 'notes', 'design.md'), merged.replace('two', 'two: lea says'));
+  fs.writeFileSync(path.join(docsB, 'notes', 'design.md'), merged.replace('two', 'two: greg disagrees'));
+  syncA();
+  syncB();
+  assert.deepEqual(syncA().docs.kept, ['notes/design.md']);
+  syncB();
+  for (const d of [docsA, docsB]) {
+    assert.match(fs.readFileSync(path.join(d, 'notes', 'design.md'), 'utf8'), /lea says/);
+    assert.match(fs.readFileSync(path.join(d, 'notes', 'design (greg).md'), 'utf8'), /greg disagrees/);
+  }
+  const conflicts = (run) => Object.values(run(['plan', 'show']).conflicts).filter((c) => c.status === 'open').map((c) => c.item);
+  assert.deepEqual(conflicts(a.run), ['docs/notes/design.md']);
+  assert.deepEqual(conflicts(G), ['docs/notes/design.md']);
+  // a delete goes too; a binary file as it is
+  fs.rmSync(path.join(docsB, 'notes', 'design (greg).md'));
+  fs.writeFileSync(path.join(docsB, 'diagram.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2, 3]));
+  syncB();
+  syncA();
+  assert.ok(!fs.existsSync(path.join(docsA, 'notes', 'design (greg).md')));
+  assert.deepEqual([...fs.readFileSync(path.join(docsA, 'diagram.png'))], [0x89, 0x50, 0x4e, 0x47, 0, 1, 2, 3]);
   fs.rmSync(remoteDir, { recursive: true, force: true });
 });

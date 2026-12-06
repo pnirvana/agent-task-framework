@@ -30,6 +30,14 @@ create table if not exists atf_events (
   unique (plan, id)
 );
 
+-- document and recorded-file contents, by their sha256 (docs/team-plans.md, Documents)
+create table if not exists atf_blobs (
+  sha text primary key,
+  data bytea not null,
+  size integer not null,
+  at timestamptz not null default now()
+);
+
 -- who the logged-in person is: atf_people, else the role itself when it is an email
 create or replace function atf_person() returns text language sql stable security definer set search_path = public as $$
   select coalesce((select email from atf_people where role = session_user),
@@ -68,8 +76,9 @@ begin
   return stored;
 end $$;
 
-revoke all on atf_events, atf_people from public;
+revoke all on atf_events, atf_people, atf_blobs from public;
 grant select on atf_events, atf_people to atf_team;
+grant select, insert on atf_blobs to atf_team; -- content is addressed by its hash: added, never changed
 revoke all on function atf_push(text, bigint, jsonb) from public;
 grant execute on function atf_push(text, bigint, jsonb), atf_person() to atf_team;
 

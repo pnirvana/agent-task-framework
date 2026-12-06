@@ -72,6 +72,7 @@ import { isShared, remoteConfig, openRemote, syncPlan, syncState, pendingOf } fr
 import { startSync, syncRunning } from '../src/syncd.mjs';
 import { makeWorkspace, workspaceDir, workspaceOf, workspacesOf } from '../src/workspace.mjs';
 import { sharePlan, joinPlan, remoteFromArg } from '../src/share.mjs';
+import { syncShared, recordedBlob } from '../src/docsync.mjs';
 import { humanAction } from '../src/actions.mjs';
 
 const HELP = `atf — Agent Task Framework
@@ -1224,11 +1225,7 @@ const commands = {
         let r;
         const { remote, close } = await openRemote(cfg).catch((e) => ({ remote: { push: () => Promise.reject(e), pull: () => Promise.reject(e) }, close: () => {} }));
         try {
-          r = await syncPlan(root, planId, remote);
-          if (r.ok && r.conflicts?.length) {
-            recordConflicts(root, planId, actor, r.conflicts);
-            await syncPlan(root, planId, remote);
-          }
+          r = await syncShared(root, planId, remote, actor, currentPerson(root)); // the log and the documents
         } finally {
           close();
         }
@@ -1279,7 +1276,21 @@ const commands = {
         const f = files.find((x) => x.path === want || x.rel === pos[0] || x.path.endsWith(path.sep + pos[0])) ?? die(`not recorded: ${pos[0]} (atf plan files lists what is)`);
         const n = FLAGS.version !== undefined ? Number(FLAGS.version) : f.versions.length;
         const v = f.versions[n - 1] ?? die(`${f.rel ?? f.path} has versions 1–${f.versions.length}`);
-        const buf = v.stored ? recordedContent(root, planId, v.sha) : null;
+        let buf = v.stored ? recordedContent(root, planId, v.sha) : null;
+        if (v.stored && !buf && remoteConfig(root, planId)) {
+          // written on another devpod: its content from the shared plan's remote (kept here)
+          return (async () => {
+            const { remote, close } = await openRemote(remoteConfig(root, planId));
+            try {
+              buf = await recordedBlob(root, planId, v.sha, remote);
+            } finally {
+              close();
+            }
+            if (!buf) die(`${f.rel ?? f.path} version ${n}: its content is not there yet (written on another devpod and not synced)`);
+            if (FLAGS.json) return out({ ...f, version: n, content: buf.subarray(0, 8192).includes(0) ? null : buf.toString('utf8') });
+            return process.stdout.write(buf.toString('utf8'));
+          })();
+        }
         if (FLAGS.json) return out({ ...f, version: n, content: buf && !buf.subarray(0, 8192).includes(0) ? buf.toString('utf8') : null });
         if (!buf) return out(null, dim(`${f.rel ?? f.path} version ${n}: ${v.size} bytes, not kept (too big)`));
         if (buf.subarray(0, 8192).includes(0)) return out(null, dim(`${f.rel ?? f.path} version ${n}: a binary file of ${v.size} bytes`));

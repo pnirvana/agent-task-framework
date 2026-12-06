@@ -232,6 +232,15 @@ function foldInto(plan, events) {
           if (n.kind === 'checkpoint') plan.checkpoint = n;
           break;
         }
+        case 'plan.doc_saved':
+        case 'plan.doc_deleted': {
+          // a shared plan's document versions (src/docsync.mjs): the content by its sha256, the
+          // version it was based on; two based on the same one were saved at the same time
+          if (!d.path) break;
+          plan.docvers ??= {};
+          (plan.docvers[d.path] ??= []).push({ seq: ev.seq, ts: ev.ts, actor: ev.actor?.id ?? null, ...personOf(ev), sha: ev.type === 'plan.doc_saved' ? d.sha : null, size: d.size ?? null, base: d.base ?? null, deleted: ev.type === 'plan.doc_deleted' });
+          break;
+        }
         case 'plan.shared':
           // a private plan made shared (src/share.mjs): what came before is its beginning
           plan.shared = { ts: ev.ts, seq: ev.seq, actor: ev.actor?.id ?? null, ...personOf(ev), kind: d.kind ?? null };

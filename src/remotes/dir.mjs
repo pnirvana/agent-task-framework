@@ -47,6 +47,23 @@ export function dirRemote({ path: base }) {
   return {
     kind: 'dir',
     where: base,
+    /** Content by its sha256 (documents, recorded files). */
+    putBlob(sha, buf) {
+      if (!fs.existsSync(base)) throw new Error(`remote not reachable: ${base}`);
+      const f = path.join(base, 'blobs', sha);
+      if (fs.existsSync(f)) return;
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(f + '.' + process.pid, buf);
+      fs.renameSync(f + '.' + process.pid, f);
+    },
+    getBlob(sha) {
+      if (!fs.existsSync(base)) throw new Error(`remote not reachable: ${base}`);
+      try {
+        return fs.readFileSync(path.join(base, 'blobs', sha));
+      } catch {
+        return null;
+      }
+    },
     /** The plan's events numbered after `after`, in order. */
     pull(plan, after = 0) {
       if (!fs.existsSync(base)) throw new Error(`remote not reachable: ${base}`);
