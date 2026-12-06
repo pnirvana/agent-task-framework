@@ -218,9 +218,18 @@ documents, being told is not enough:
 Plans stay private (local) unless shared: experiments, spikes, anything personal. A plan
 can be created shared, or shared later by its person (asking the coordinator, or `atf plan
 share`): its event log moves in its order and becomes the shared plan's beginning, marked
-as imported; `human` becomes the person's email and their agents get their person
-(`w1` → `greg/w1`); its documents are copied into the plan's document folder, finished
-tasks' stashes with them. Live output, terminals and sessions stay local. The local plan
+as imported; events from before people were recorded get the person (`w1` →
+`greg/w1`); its listed documents are copied into the plan's document folder, finished
+tasks' stashes with them. Others take part with `atf plan join`, choosing where the plan
+lives on their devpod.
+
+**`human` is the writer's person.** Agents, coordinators and atf-web go on writing
+`human` ("for the human", a review or a task for the human, a permission request, the
+human's own actions); in the log it means the person of whoever wrote the event (Greg's
+agent asks the human: Greg). A question or task for someone else names them (`--for
+greg`). Nothing is rewritten when a plan is shared, and a private plan is unchanged (every
+event's person is you); Needs you, your tasks and notifications show a `human` item only
+to its person, and the views name them. Live output, terminals and sessions stay local. The local plan
 is the synced copy from then on; the coordinator carries on. Sharing is not undone.
 
 ### Documents
@@ -307,3 +316,6 @@ telling her. The question stays linked to Tom's task.
 - atf-web's plan page: the task directories (as `atf plan show`: branch, repositories,
   person, not on this devpod, two open tasks changing one repository).
 - A shared plan's sync on a real Azure server (`atf team check` first).
+- atf-web: Share (a plan's menu) and Join plan (with New plan's choice of folder); a
+  `human` item of another person named as theirs, as the CLI does.
+- `atf plan new --share`: a plan created shared.

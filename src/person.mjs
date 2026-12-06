@@ -74,6 +74,11 @@ export const isPerson = (x) => x === HUMAN || (typeof x === 'string' && x.includ
 
 /** Is `x` for you: `human` (whoever runs this ATF), or your email. */
 export const forMe = (x, me) => x === HUMAN || (!!me?.email && x === me.email);
+/**
+ * An inbox item for you: for `human` (whose: its `person`, the writer's person, when the
+ * plan records it: docs/team-plans.md) or for your email.
+ */
+export const itemForMe = (it, me) => forMe(it.for, me) && !(it.for === HUMAN && it.person && me?.email && it.person !== me.email);
 
 /**
  * How to show a person: the short name you gave them, else (you) your git name's first

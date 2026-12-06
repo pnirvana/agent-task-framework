@@ -71,6 +71,7 @@ import { recordedContent } from '../src/writes.mjs';
 import { isShared, remoteConfig, openRemote, syncPlan, syncState, pendingOf } from '../src/sync.mjs';
 import { startSync, syncRunning } from '../src/syncd.mjs';
 import { makeWorkspace, workspaceDir, workspaceOf, workspacesOf } from '../src/workspace.mjs';
+import { sharePlan, joinPlan, remoteFromArg } from '../src/share.mjs';
 import { humanAction } from '../src/actions.mjs';
 
 const HELP = `atf — Agent Task Framework
@@ -91,6 +92,11 @@ Setup / plans
                                         agents start there. Without --repo: rebuilds a recorded
                                         one here (another devpod's task) from your clones and the
                                         pushed branch. No task: the plan's task directories
+  atf plan share [--to postgres|dir:<path>]  share this plan with your team ([team] in your
+                                        config): its log is the shared plan's beginning
+  atf plan join <id> [--dir <folder>] [--from postgres|dir:<path>]
+                                        take part in a shared plan: where it lives here is
+                                        yours (default: a new project in your projects folder)
   atf plan sync                         a shared plan, now: push what is pending, fetch what is
                                         new (the sync process does it all along)
   atf sync                              the sync process in the foreground (atf-web and
@@ -754,6 +760,7 @@ function renderPlan(state) {
   // a shared plan (src/sync.mjs): since when it is not synced, and conflicts to check
   if (ROOT && state.id && isShared(ROOT, state.id)) {
     const s = syncState(ROOT, state.id);
+    if (state.shared) L.push(dim(`shared ${state.shared.ts.slice(0, 10)} by ${shown(state.shared.actor, state.shared.person)}`));
     const waiting = pendingOf(ROOT, state.id).length;
     L.push(
       s.error
@@ -840,7 +847,7 @@ function renderTask(t, state) {
   if (t.followups?.length) L.push(`follow-ups:   ${t.followups.map((id) => `${id}(${state.tasks[id].status})`).join(', ')}`);
   if (t.children.length)
     L.push(`subtasks: ${t.children.map((id) => `${id}(${state.tasks[id].rollup_status ?? state.tasks[id].status}${state.tasks[id].owner && state.tasks[id].owner !== t.owner ? ' @' + state.tasks[id].owner : ''})`).join(', ')}`);
-  if (t.status === 'blocked' && !t.blocked_on.length) L.push(`question for: ${t.blocked_for === 'human' ? magenta('the human') : 'the coordinator'}${t.answered ? green('  (answered)') : ''}`);
+  if (t.status === 'blocked' && !t.blocked_on.length) L.push(`question for: ${t.blocked_for === 'human' ? magenta(t.blocked_person && VIEW && showPersons(VIEW, meHere()) ? shown(HUMAN, t.blocked_person) : 'the human') : 'the coordinator'}${t.answered ? green('  (answered)') : ''}`);
   if (t.recommend) L.push(`recommended: ${t.recommend} ${dim('(the coordinator)')}`);
   if (t.human_input?.length) L.push(`human input: ${magenta(t.human_input.map((n) => n.message).join(' | '))} ${dim('(for the coordinator, not handled yet)')}`);
   if (t.blocked_on.length) L.push(`blocked on: ${t.blocked_on.map((d) => `${d}(${state.tasks[d]?.rollup_status ?? state.tasks[d]?.status ?? state.fquestions?.[d]?.status ?? '?'})`).join(', ')}${t.can_resume ? green('  → can resume') : ''}`);
@@ -1168,6 +1175,43 @@ const commands = {
       fs.mkdirSync(scratchDir(root, id), { recursive: true }); // and its scratch folder
       setCurrentPlan(root, id);
       return out({ ok: true, plan: id }, `created plan ${bold(id)} (now current)\n${dim(`export ATF_PLAN=${id}`)}`);
+    }
+    if (sub === 'share') {
+      // a private plan made shared (docs/team-plans.md): with the team's Postgres, or dir:<path>
+      if (pos[0]) FLAGS.plan = pos[0];
+      const { root, planId, actor } = ctx();
+      return (async () => {
+        let r;
+        try {
+          r = await sharePlan({ root, planId, remoteCfg: await remoteFromArg(FLAGS.to), actor });
+        } catch (e) {
+          die(e.message);
+        }
+        return out(
+          { ok: true, plan: planId, ...r },
+          [
+            `${bold(planId)} is shared: ${r.pushed} events pushed. Others join it with ${bold(`atf plan join ${planId}`)}.`,
+            ...r.copied.map((c) => dim(`  ${c.from} copied into its documents folder: ${c.to}`)),
+            ...r.missing.map((m) => yellow(`  ${m}: listed, but not found here: not copied`)),
+            syncRunning() ? '' : yellow('the sync process is not running: what you write now stays here (atf sync, or atf-web / atf-sessions start)'),
+          ]
+            .filter(Boolean)
+            .join('\n'),
+        );
+      })();
+    }
+    if (sub === 'join') {
+      // a shared plan, here: in --dir (a project), else a new project in your projects folder
+      const id = pos[0] ?? die('atf plan join <plan id> [--dir <folder>] [--from dir:<path>]');
+      return (async () => {
+        let r;
+        try {
+          r = await joinPlan({ planId: id, remoteCfg: await remoteFromArg(FLAGS.from), dir: FLAGS.dir ?? null });
+        } catch (e) {
+          die(e.message);
+        }
+        return out({ ok: true, plan: id, ...r }, `joined ${bold(r.title)} (${id}): ${r.events} events, in ${r.dir}\n${dim(`cd ${r.dir}; the sync process keeps it current (atf sync, or atf-web / atf-sessions start)`)}`);
+      })();
     }
     if (sub === 'sync') {
       // a shared plan, now: push what is pending, fetch what is new (the sync process does
@@ -2109,12 +2153,13 @@ const commands = {
         // what needs someone now, then the human's own tasks (theirs to do, listed after)
         const me = currentPerson(root)?.email;
         // --for human: yours (`human` or your email); --for greg: theirs
-        const wanted = (x) => !FLAGS.for || (FLAGS.for === HUMAN ? x === HUMAN || (me && x === me) : x === resolvePerson(FLAGS.for));
-        for (const it of [...driverInbox(st), ...humanTasks(st, me)]) if (wanted(it.for)) items.push({ project: projectName(root), root, plan: id, plan_title: st.title, title: it.task ? st.tasks[it.task].title : null, ...it });
+        // --for human: yours (`human` is the writer's person: another person's is theirs)
+        const wanted = (it) => !FLAGS.for || (FLAGS.for === HUMAN ? (it.for === HUMAN && (!it.person || !me || it.person === me)) || (me && it.for === me) : it.for === resolvePerson(FLAGS.for) || (it.for === HUMAN && it.person === resolvePerson(FLAGS.for)));
+        for (const it of [...driverInbox(st), ...humanTasks(st, me)]) if (wanted(it)) items.push({ project: projectName(root), root, plan: id, plan_title: st.title, title: it.task ? st.tasks[it.task].title : null, ...it });
       }
     items.sort((a, b) => (a.kind === 'your-task') - (b.kind === 'your-task') || (a.ts || '').localeCompare(b.ts || ''));
     const color = { permission: yellow, review: magenta, 'your-review': magenta, question: red, 'plan-question': red, 'feature-question': red, 'plan-reply': cyan, failed: red, finished: green, 'your-task': cyan };
-    const line = (i) => `${(color[i.kind] || String)(i.kind.padEnd(16))} ${(i.for === 'coordinator' ? dim : magenta)(('for ' + i.for).padEnd(16))} ${dim(i.project + ' / ' + i.plan_title)}  ${i.task ? bold(i.task) + ' ' + i.title : i.question ? bold(i.question) : ''}${i.kind === 'your-task' ? (i.waiting.length ? dim(` — ${i.waiting.join(', ')} wait${i.waiting.length === 1 ? 's' : ''} on it`) : '') : i.message ? dim(' — ' + i.message) : ''} ${dim(ago(i.ts))}`;
+    const line = (i) => `${(color[i.kind] || String)(i.kind.padEnd(16))} ${(i.for === 'coordinator' ? dim : magenta)(('for ' + (i.for === HUMAN && i.person && i.person !== currentPerson(i.root)?.email ? personName(i.person, meHere()) : String(i.for).includes('@') ? personName(i.for, meHere()) : i.for)).padEnd(16))} ${dim(i.project + ' / ' + i.plan_title)}  ${i.task ? bold(i.task) + ' ' + i.title : i.question ? bold(i.question) : ''}${i.kind === 'your-task' ? (i.waiting.length ? dim(` — ${i.waiting.join(', ')} wait${i.waiting.length === 1 ? 's' : ''} on it`) : '') : i.message ? dim(' — ' + i.message) : ''} ${dim(ago(i.ts))}`;
     out(items, items.map(line).join('\n') || 'inbox empty');
   },
 

@@ -4502,3 +4502,59 @@ test('snapshots: a task with a directory covers only its repositories, others sk
   fs.rmSync(remotes, { recursive: true, force: true });
   fs.rmSync(seed, { recursive: true, force: true });
 });
+
+test('atf plan share / join: the log is the shared plan\'s beginning; listed documents copied; human is the writer\'s person', async () => {
+  const a = sandbox(); // Lea
+  const b = sandbox(); // Greg: his own repository config says who he is
+  execFileSync('git', ['init', '-q'], { cwd: b.dir });
+  execFileSync('git', ['config', 'user.email', 'greg@example.test'], { cwd: b.dir });
+  const remoteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-remote-'));
+  const rootA = path.join(a.dir, '.atf');
+  const plan = fs.readFileSync(path.join(rootA, 'current'), 'utf8').trim();
+  // Lea's plan: a listed document; her agent asks her; an event from before people were recorded
+  fs.writeFileSync(path.join(a.dir, 'design.md'), '# design');
+  a.run(['plan', 'update', '--doc', 'design.md']);
+  a.run(['add', 'Fees']);
+  a.run(['dispatch', 'T1', '--name', 'w1']);
+  a.run(['start', 'T1'], { ATF_ACTOR: 'w1', ATF_ROLE: 'subagent' });
+  a.run(['block', 'T1', '--for', 'human', '-m', 'which fee for students?']); // (her coordinator escalates)
+  const evf = path.join(rootA, 'plans', plan, 'events.jsonl');
+  const lines = fs.readFileSync(evf, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  delete lines[0].actor.person;
+  fs.writeFileSync(evf, lines.map((e) => JSON.stringify(e)).join('\n') + '\n');
+  // shared
+  const r = a.run(['plan', 'share', '--to', `dir:${remoteDir}`]);
+  assert.deepEqual(r.copied.map((c) => c.from), ['design.md']);
+  assert.ok(fs.existsSync(path.join(rootA, 'plans', plan, 'docs', 'design.md')), 'in the documents folder');
+  const st = a.run(['plan', 'show']);
+  assert.equal(st.shared.person, 'lead@example.test');
+  assert.ok(st.documents.some((d) => d.endsWith(path.join('docs', 'design.md'))));
+  assert.equal(JSON.parse(fs.readFileSync(evf, 'utf8').split('\n')[0]).actor.person, 'lead@example.test', 'the old event got its person');
+  assert.equal(a.runFail(['plan', 'share', '--to', `dir:${remoteDir}`]).ok, false, 'shared already');
+  // Greg joins, in a folder of his choice
+  const greg = path.join(b.dir, 'work', 'fees');
+  const j = JSON.parse(execFileSync('node', [ATF, 'plan', 'join', plan, '--from', `dir:${remoteDir}`, '--dir', greg, '--json'], { cwd: b.dir, env: b.env }).toString());
+  assert.equal(j.dir, greg);
+  const G = (args) => JSON.parse(execFileSync('node', [ATF, ...args, '--json'], { cwd: greg, env: b.env }).toString());
+  assert.deepEqual(Object.keys(G(['plan', 'show']).tasks), ['T1']);
+  // Lea's coordinator asked Lea: hers, not Greg's
+  const inbox = (run) => run(['inbox', '--for', 'human']).filter((i) => i.plan === plan);
+  assert.deepEqual(inbox(a.run).map((i) => [i.kind, i.task, i.person]), [['question', 'T1', 'lead@example.test']]);
+  assert.deepEqual(inbox(G), [], 'another person\'s human is theirs');
+  assert.match(execFileSync('node', [ATF, 'show', 'T1'], { cwd: greg, env: b.env }).toString(), /question for: lea/);
+  // Greg's own task for "human": his
+  execFileSync('node', [ATF, 'add', 'Ask the stakeholders', '--assign', 'human'], { cwd: greg, env: b.env });
+  const t2 = G(['plan', 'show']).tasks.T2;
+  assert.equal(t2.owner_person, 'greg@example.test');
+  assert.deepEqual(inbox(G).map((i) => [i.kind, i.task]), [['your-task', 'T2']]);
+  // joining again, or a plan that is not there
+  assert.throws(() => execFileSync('node', [ATF, 'plan', 'join', 'nope-1234', '--from', `dir:${remoteDir}`, '--dir', path.join(b.dir, 'x')], { cwd: b.dir, env: b.env, stdio: 'pipe' }), /no shared plan/);
+  // the default folder: a new project in the projects folder
+  const projects = path.join(b.dir, 'projects');
+  fs.mkdirSync(path.join(b.dir, 'xdg-config', 'atf'), { recursive: true });
+  fs.writeFileSync(path.join(b.dir, 'xdg-config', 'atf', 'config.toml'), `[web]\nprojects_dir = ${JSON.stringify(projects)}\n`);
+  const c = sandbox();
+  const j2 = JSON.parse(execFileSync('node', [ATF, 'plan', 'join', plan, '--from', `dir:${remoteDir}`, '--json'], { cwd: c.dir, env: { ...c.env, XDG_CONFIG_HOME: path.join(b.dir, 'xdg-config') } }).toString());
+  assert.equal(j2.dir, path.join(projects, 'test-plan'));
+  fs.rmSync(remoteDir, { recursive: true, force: true });
+});

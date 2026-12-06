@@ -181,7 +181,7 @@ function foldInto(plan, events) {
     if (ev.type.startsWith('permission.')) {
       const p = d.id && plan.permissions[d.id];
       if (ev.type === 'permission.asked' && d.id && !p)
-        plan.permissions[d.id] = { id: d.id, seq: ev.seq, ts: ev.ts, actor: ev.actor?.id ?? null, task: d.task ?? null, kind: d.kind ?? null, text: d.text ?? '', intention: d.intention ?? null, read_only: !!d.read_only, session: d.session ?? null, harness: d.harness ?? null, for: d.for === 'coordinator' ? 'coordinator' : 'human', status: 'pending' };
+        plan.permissions[d.id] = { id: d.id, seq: ev.seq, ts: ev.ts, actor: ev.actor?.id ?? null, task: d.task ?? null, kind: d.kind ?? null, text: d.text ?? '', intention: d.intention ?? null, read_only: !!d.read_only, session: d.session ?? null, harness: d.harness ?? null, for: d.for === 'coordinator' ? 'coordinator' : 'human', person: ev.actor?.person ?? null, status: 'pending' };
       else if (ev.type === 'permission.passed' && p?.status === 'pending') Object.assign(p, { for: 'human', passed_by: ev.actor?.id ?? null, passed_note: d.message ?? null });
       else if (ev.type === 'permission.answered' && p?.status === 'pending')
         Object.assign(p, { status: d.decision === 'allow' ? 'allowed' : d.decision === 'gone' ? 'gone' : 'denied', answered_by: ev.actor?.id ?? null, answered_at: ev.ts, for_session: !!d.session, source: d.source ?? null, message: d.message ?? null });
@@ -232,6 +232,10 @@ function foldInto(plan, events) {
           if (n.kind === 'checkpoint') plan.checkpoint = n;
           break;
         }
+        case 'plan.shared':
+          // a private plan made shared (src/share.mjs): what came before is its beginning
+          plan.shared = { ts: ev.ts, seq: ev.seq, actor: ev.actor?.id ?? null, ...personOf(ev), kind: d.kind ?? null };
+          break;
         case 'plan.conflict':
           // shown to everyone involved until one of them settles it; ATF picks no winner
           if (d.id && !plan.conflicts?.[d.id]) (plan.conflicts ??= {})[d.id] = { id: d.id, item: d.item ?? null, events: d.events ?? [], persons: d.persons ?? [], ts: ev.ts, actor: ev.actor?.id ?? null, status: 'open', note: null };
@@ -275,6 +279,9 @@ function foldInto(plan, events) {
       }
       plan.tasks[id] = Object.assign(newTask(id, ev), pick(d, TASK_FIELDS));
       if (d.assignee) plan.tasks[id].assignee = d.assignee;
+      // `human` is the writer's person (docs/team-plans.md): whose human it is, kept beside it
+      if (d.assignee === HUMAN) plan.tasks[id].assignee_person = ev.actor?.person ?? null;
+      if (d.reviewer === HUMAN) plan.tasks[id].reviewer_person = ev.actor?.person ?? null;
       plan.order.push(id);
       continue;
     }
@@ -289,9 +296,11 @@ function foldInto(plan, events) {
     switch (ev.type) {
       case 'task.updated':
         Object.assign(t, pick(d, TASK_FIELDS));
+        if ('reviewer' in d) t.reviewer_person = d.reviewer === HUMAN ? (ev.actor?.person ?? null) : null;
         break;
       case 'task.assigned':
         t.assignee = d.assignee ?? null;
+        t.assignee_person = t.assignee === HUMAN ? (ev.actor?.person ?? null) : null;
         t.history.push({ ...entry, type: 'assigned', assignee: t.assignee });
         break;
       case 'task.status': {
@@ -313,6 +322,7 @@ function foldInto(plan, events) {
         t.blocked_on = d.status === 'blocked' && Array.isArray(d.on) ? d.on : [];
         t.blocked_seq = d.status === 'blocked' ? ev.seq : null;
         t.blocked_for = d.status === 'blocked' && !t.blocked_on.length ? (d.for === 'human' ? 'human' : 'coordinator') : null;
+        t.blocked_person = t.blocked_for === 'human' ? (ev.actor?.person ?? null) : null; // whose human: the asker's person
         // the coordinator's view on a question it escalates to the human (§13.4)
         t.recommend = d.status === 'blocked' && d.recommend ? d.recommend : null;
         t.history.push({ ...entry, type: 'status', from, to: d.status, message: d.message ?? null, ...(d.changes ? { changes: true } : {}) });
@@ -439,6 +449,8 @@ export function derive(plan) {
     for (let p = t.parent, guard = 0; p && tasks[p] && guard < 32; p = tasks[p].parent, guard++) t.path.unshift(p);
     t.depth = t.path.length;
     t.owner = t.assignee ?? [...t.path].reverse().map((id) => tasks[id].assignee).find(Boolean) ?? null;
+    const from = t.assignee ? t : [...t.path].reverse().map((id) => tasks[id]).find((x) => x.assignee);
+    t.owner_person = t.owner === HUMAN ? (from?.assignee_person ?? null) : null;
   }
 
   // Parent tasks are containers: their status/percent roll up from children.
@@ -616,12 +628,12 @@ export function driverInbox(plan) {
     if (t.children.length && t.status !== 'review') continue; // a parent: only its own review
     if (t.status === 'review') {
       const human = !!t.reviewer && t.reviewer !== 'coordinator';
-      items.push({ kind: human ? 'your-review' : 'review', for: t.reviewer === HUMAN ? 'human' : human ? t.reviewer : 'coordinator', task: id, ts: since(t, 'review'), actor: t.owner, message: t.last_message, reviewer: t.reviewer });
-    } else if (t.status === 'blocked' && !t.blocked_on.length && !t.answered) items.push({ kind: 'question', for: t.blocked_for ?? 'coordinator', task: id, ts: since(t, 'blocked'), actor: t.owner, message: t.last_message });
+      items.push({ kind: human ? 'your-review' : 'review', for: t.reviewer === HUMAN ? 'human' : human ? t.reviewer : 'coordinator', ...(t.reviewer === HUMAN && t.reviewer_person ? { person: t.reviewer_person } : {}), task: id, ts: since(t, 'review'), actor: t.owner, message: t.last_message, reviewer: t.reviewer });
+    } else if (t.status === 'blocked' && !t.blocked_on.length && !t.answered) items.push({ kind: 'question', for: t.blocked_for ?? 'coordinator', ...(t.blocked_for === 'human' && t.blocked_person ? { person: t.blocked_person } : {}), task: id, ts: since(t, 'blocked'), actor: t.owner, message: t.last_message });
     else if (t.status === 'failed') items.push({ kind: 'failed', for: 'coordinator', task: id, ts: since(t, 'failed'), actor: t.owner, message: t.last_message });
   }
-  for (const p of pendingPermissions(plan)) items.push({ kind: 'permission', for: p.for, task: p.task, ts: p.ts, actor: p.actor, message: p.text, permission: p.id, intention: p.intention, session: p.session ?? null });
-  for (const q of plan.questions ?? []) items.push({ kind: 'plan-question', for: 'human', task: null, ts: q.ts, actor: q.actor, message: q.message });
+  for (const p of pendingPermissions(plan)) items.push({ kind: 'permission', for: p.for, ...(p.for === 'human' && p.person ? { person: p.person } : {}), task: p.task, ts: p.ts, actor: p.actor, message: p.text, permission: p.id, intention: p.intention, session: p.session ?? null });
+  for (const q of plan.questions ?? []) items.push({ kind: 'plan-question', for: 'human', ...(q.person ? { person: q.person } : {}), task: null, ts: q.ts, actor: q.actor, message: q.message });
   // feature-level questions for someone (nobody's: the team's, listed with the plan, not here)
   for (const id of plan.open_questions ?? []) {
     const q = plan.fquestions[id];
@@ -632,7 +644,7 @@ export function driverInbox(plan) {
     if (c.status === 'open')
       for (const person of c.persons)
         items.push({ kind: 'conflict', for: person, task: plan.tasks[c.item] ? c.item : null, conflict: c.id, ts: c.ts, actor: null, message: `${c.item} was changed by ${c.persons.join(' and ')} at the same time (out of sync): check it is as it should be` });
-  if (plan.reply) items.push({ kind: 'plan-reply', for: 'human', task: null, ts: plan.reply.ts, actor: plan.reply.actor, message: plan.reply.message });
+  if (plan.reply) items.push({ kind: 'plan-reply', for: 'human', ...(plan.reply.person ? { person: plan.reply.person } : {}), task: null, ts: plan.reply.ts, actor: plan.reply.actor, message: plan.reply.message });
   const leaves = plan.order.filter((id) => !plan.tasks[id].children.length);
   if (plan.status === 'active' && leaves.length && leaves.every((id) => TERMINAL.has(plan.tasks[id].status)) && !plan.order.some((id) => plan.tasks[id].status === 'review'))
     items.push({ kind: 'finished', for: 'human', task: null, ts: plan.updated_at, actor: null, message: 'all tasks finished; close the plan' });
@@ -649,10 +661,12 @@ export function humanTasks(plan, me = null) {
   const items = [];
   for (const id of plan.order) {
     const t = plan.tasks[id];
-    if (t.children.length || !(t.owner === HUMAN || (me && t.owner === me)) || TERMINAL.has(t.status) || t.status === 'review') continue;
+    // yours: for `human` written by you (or before people were recorded), or for your email
+    const yours = (t.owner === HUMAN && (!me || !t.owner_person || t.owner_person === me)) || (me && t.owner === me);
+    if (t.children.length || !yours || TERMINAL.has(t.status) || t.status === 'review') continue;
     const waiting = plan.order.filter((x) => plan.tasks[x].waiting_on?.includes(id) || (plan.tasks[x].status === 'blocked' && plan.tasks[x].blocked_on.includes(id)));
     const since = [...t.history].reverse().find((h) => h.type === 'assigned')?.ts ?? t.created_at;
-    items.push({ kind: 'your-task', for: 'human', task: id, ts: since, actor: t.created_by, message: t.description || t.title, waiting });
+    items.push({ kind: 'your-task', for: 'human', ...(t.owner === HUMAN && t.owner_person ? { person: t.owner_person } : {}), task: id, ts: since, actor: t.created_by, message: t.description || t.title, waiting });
   }
   return items;
 }

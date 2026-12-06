@@ -15,7 +15,7 @@
 // question in its prompt); `idle`/`done` that it finished its turn.
 import { TERMINAL, driverInbox, humanTasks, pendingPermissions, HUMAN } from './core.mjs';
 import { hasLiveWaiter } from './store.mjs';
-import { currentPerson, forMe, isPerson } from './person.mjs';
+import { currentPerson, itemForMe, isPerson } from './person.mjs';
 
 export const STALE_MS = 90_000; // task in_progress but its agent idle for this long => flag
 export const WAITING_MS = 8000; // coordinator idle this long while its plan is active => waits for you
@@ -97,9 +97,10 @@ export function attentionOf(lv, p) {
   const me = currentPerson(p.root);
   for (const it of inboxOf(lv, p)) {
     // for you: `human`, or your email; for another person: theirs, neither yours nor the coordinator's
-    const yours = forMe(it.for, me);
-    // (a feature-level question is always for a person, by whatever name it was given)
-    if (!yours && (isPerson(it.for) || it.kind === 'feature-question' || it.kind === 'conflict')) continue;
+    const yours = itemForMe(it, me);
+    // (a feature-level question is always for a person, by whatever name it was given;
+    // another person's `human` is theirs)
+    if (!yours && (isPerson(it.for) || it.kind === 'feature-question' || it.kind === 'conflict' || it.for === 'human')) continue;
     // items for the human, and the coordinator's own when no coordinator handles them
     const human = yours || !handles;
     (human ? mine : queued).push(at(it));

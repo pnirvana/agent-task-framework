@@ -24,7 +24,7 @@ import { fileURLToPath } from "node:url";
 import { Text, matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { driverInbox, humanTasks, brief } from "../../src/core.mjs";
 import { loadPlan, eventsPath } from "../../src/store.mjs";
-import { currentPerson, forMe } from "../../src/person.mjs";
+import { currentPerson, itemForMe } from "../../src/person.mjs";
 import { writtenFile, recordWrite } from "../../src/writes.mjs";
 import { harnessWhere } from "../../src/permissions.mjs";
 import { writeAgentStatus } from "../../src/live.mjs";
@@ -174,7 +174,7 @@ export default function (pi: any) {
 			planState = null;
 		}
 		const me = currentPerson(arm.root);
-		const its = planState ? driverInbox(planState).filter((i: any) => forMe(i.for, me)) : [];
+		const its = planState ? driverInbox(planState).filter((i: any) => itemForMe(i, me)) : [];
 		todos = planState ? humanTasks(planState, me?.email ?? null) : [];
 		// the plan's own requests (its questions, "finished") are one entry, `plan`: one reply
 		// in the chat answers all open plan questions

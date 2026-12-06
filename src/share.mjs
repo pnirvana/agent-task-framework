@@ -1,0 +1,119 @@
+// Sharing a plan, and joining a shared one (docs/team-plans.md, Private plans, and sharing
+// one). A plan is private until its person shares it: its log goes to the remote in its
+// order and is the shared plan's beginning; nothing in it is rewritten but the person on
+// events from before people were recorded (the sharer's). `human` stays `human`: it is the
+// writer's person. Others join it, choosing where it lives on their devpod.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { userConfigDir } from './config.mjs';
+import { readConfigFile } from './toml.mjs';
+import { currentPerson, NO_PERSON } from './person.mjs';
+import { docsDir, eventsPath, initRoot, loadPlan, planDir, readEvents, registerRoot, resolveActor, scratchDir, setCurrentPlan, transact, withLock, ROOT_NAME } from './store.mjs';
+import { openRemote, remoteConfig, setRemote, syncPlan } from './sync.mjs';
+
+/** A remote named on the command line: `dir:<path>`, else the team's Postgres ([team]). */
+export async function remoteFromArg(arg) {
+  if (arg && String(arg).startsWith('dir:')) return { kind: 'dir', path: path.resolve(String(arg).slice(4)) };
+  if (arg && arg !== 'postgres' && arg !== true) throw new Error(`where to share: postgres (the team's: [team] in your config) or dir:<path>`);
+  const { pgSettings } = await import('./remotes/postgres.mjs');
+  const s = pgSettings({}); // checks [team] has what it needs
+  // where the plan is: pinned on the plan; who you are and your token stay in your config
+  return { kind: 'postgres', host: s.host, ...(s.port ? { port: s.port } : {}), ...(s.database ? { database: s.database } : {}), ...(s.ssl ? { ssl: s.ssl } : {}) };
+}
+
+/** Share a private plan. Returns {copied, missing, pushed}; throws when it cannot. */
+export async function sharePlan({ root, planId, remoteCfg, actor = resolveActor() }) {
+  if (remoteConfig(root, planId)) throw new Error(`${planId} is shared already (atf plan sync)`);
+  const me = currentPerson(root);
+  if (!me) throw new Error(NO_PERSON);
+  const { remote, close } = await openRemote(remoteCfg);
+  try {
+    if ((await remote.pull(planId, 0)).length) throw new Error(`a shared plan ${planId} is there already: join it (atf plan join ${planId}), or share another`);
+    // events from before people were recorded: the sharer's
+    withLock(root, planId, () => {
+      const evs = readEvents(root, planId);
+      if (evs.every((e) => e.actor?.person)) return;
+      const file = eventsPath(root, planId);
+      const out = evs.map((e) => (e.actor?.person ? e : { ...e, actor: { ...(e.actor ?? {}), person: me.email } }));
+      fs.writeFileSync(file + '.share', out.map((e) => JSON.stringify(e)).join('\n') + '\n');
+      fs.renameSync(file + '.share', file);
+    });
+    // listed documents (paths into this project): copied into the plan's documents folder
+    const st = loadPlan(root, planId);
+    const proj = path.dirname(root);
+    const docs = docsDir(root, planId);
+    fs.mkdirSync(docs, { recursive: true });
+    const copied = [];
+    const missing = [];
+    for (const d of st.docs ?? []) {
+      const src = path.resolve(proj, d);
+      if (src.startsWith(docs + path.sep)) continue;
+      if (!fs.existsSync(src) || !fs.statSync(src).isFile()) {
+        missing.push(d);
+        continue;
+      }
+      const rel = src.startsWith(proj + path.sep) ? path.relative(proj, src) : path.basename(src);
+      const dest = path.join(docs, rel);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      if (!fs.existsSync(dest)) fs.copyFileSync(src, dest);
+      copied.push({ from: d, to: path.relative(proj, dest) });
+    }
+    transact(root, planId, actor, () => [
+      ...((st.docs ?? []).length ? [{ type: 'plan.updated', data: { docs: missing } }] : []),
+      { type: 'plan.shared', data: { kind: remoteCfg.kind, ...(copied.length ? { copied } : {}) } },
+    ]);
+    setRemote(root, planId, remoteCfg);
+    const r = await syncPlan(root, planId, remote);
+    if (!r.ok) throw new Error(`shared, but not pushed yet: ${r.error} (the sync process pushes it when it can)`);
+    return { copied, missing, pushed: r.pushed };
+  } finally {
+    close();
+  }
+}
+
+/** Where New plan makes projects ([web] projects_dir, ~/atf/projects). */
+export function projectsDir() {
+  let d = '~/atf/projects';
+  try {
+    d = readConfigFile(userConfigDir()).data?.web?.projects_dir || d;
+  } catch {}
+  return path.resolve(d.replace(/^~(?=$|\/)/, os.homedir()));
+}
+const slug = (t) =>
+  String(t || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter(Boolean)
+    .slice(0, 4)
+    .join('-');
+
+/**
+ * Join a shared plan: its log fetched into `dir` (a project: made an ATF project if it is
+ * not one), else a new project named after the plan in your projects folder. Returns
+ * {root, dir, title, events}.
+ */
+export async function joinPlan({ planId, remoteCfg, dir = null }) {
+  const { remote, close } = await openRemote(remoteCfg);
+  try {
+    const evs = await remote.pull(planId, 0);
+    if (!evs.length) throw new Error(`there is no shared plan ${planId}`);
+    const title = evs.find((e) => e.type === 'plan.created')?.data?.title ?? planId;
+    const folder = path.resolve(dir ?? path.join(projectsDir(), slug(title) || planId));
+    fs.mkdirSync(folder, { recursive: true });
+    const root = fs.existsSync(path.join(folder, ROOT_NAME)) ? path.join(folder, ROOT_NAME) : initRoot(folder);
+    if (fs.existsSync(eventsPath(root, planId))) throw new Error(`${planId} is here already: ${planDir(root, planId)}`);
+    setRemote(root, planId, remoteCfg);
+    const r = await syncPlan(root, planId, remote);
+    if (!r.ok) throw new Error(r.error);
+    fs.mkdirSync(docsDir(root, planId), { recursive: true });
+    fs.mkdirSync(scratchDir(root, planId), { recursive: true });
+    registerRoot(root);
+    setCurrentPlan(root, planId);
+    return { root, dir: folder, title, events: evs.length };
+  } finally {
+    close();
+  }
+}
