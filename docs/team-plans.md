@@ -321,16 +321,23 @@ telling her. The question stays linked to Tom's task.
 - Different ATF versions writing the same plan: older ones must ignore what they do not
   understand; schema migrations.
 
+## Trying it on one machine
+
+`node scripts/devpods.mjs [--people lea,greg]` starts a local Postgres as the team's server
+and a devpod per person: a home folder of their own (git identity, ATF config with
+`[team]`, projects, registry, sync process, sessions) and its own atf-web (7421, 7422, …).
+Open each URL in its own browser tab: share in one, join in the other, write in both. The
+folder (`~/atf-devpods`) stays, so started again everything is where it was; `reset`
+removes it. Your harness logins are linked into each home, so coordinators and agents run.
+
 ## To do
 
-- atf-web's diff view: mark a changeset taken from a task's pushed branch (`elsewhere`,
-  `branch`: its snapshots were made on another devpod), as `atf diff` does ("worked on
-  another devpod: its pushed branch …").
-- atf-web's plan page: the task directories (as `atf plan show`: branch, repositories,
-  person, not on this devpod, two open tasks changing one repository).
 - A shared plan's sync on a real Azure server (`atf team check` first).
-- atf-web: Share (a plan's menu) and Join plan (with New plan's choice of folder); a
-  `human` item of another person named as theirs, as the CLI does.
 - `atf plan new --share`: a plan created shared.
-- atf-web: a document's versions (who, when) and a diff between two.
+- atf-web's task directories and "another devpod" diffs, seen in a browser (built and
+  covered by the server's data; not tried with real repositories in scripts/devpods.mjs).
+- Coordinators of a shared plan in atf-web: named with their person (lea/coordinator).
+- Later (decided 2026-12-06: Postgres first): the GitLab wiki adapter for documents, the
+  same folder sync with git as the store (a commit per save, the event with the commit
+  hash; a local bare repository for the tests); recorded writes stay in Postgres.
 - The schema gained `atf_blobs`: run `atf team setup`'s output again on the team's server.

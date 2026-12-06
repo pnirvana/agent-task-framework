@@ -247,7 +247,7 @@ function foldInto(plan, events) {
           break;
         case 'plan.conflict':
           // shown to everyone involved until one of them settles it; ATF picks no winner
-          if (d.id && !plan.conflicts?.[d.id]) (plan.conflicts ??= {})[d.id] = { id: d.id, item: d.item ?? null, events: d.events ?? [], persons: d.persons ?? [], ts: ev.ts, actor: ev.actor?.id ?? null, status: 'open', note: null };
+          if (d.id && !plan.conflicts?.[d.id]) (plan.conflicts ??= {})[d.id] = { id: d.id, item: d.item ?? null, events: d.events ?? [], persons: d.persons ?? [], beside: d.beside ?? null, ts: ev.ts, actor: ev.actor?.id ?? null, status: 'open', note: null };
           break;
         case 'plan.conflict_resolved': {
           const c = plan.conflicts?.[d.id];
@@ -652,7 +652,9 @@ export function driverInbox(plan) {
   for (const c of Object.values(plan.conflicts ?? {}))
     if (c.status === 'open')
       for (const person of c.persons)
-        items.push({ kind: 'conflict', for: person, task: plan.tasks[c.item] ? c.item : null, conflict: c.id, ts: c.ts, actor: null, message: `${c.item} was changed by ${c.persons.join(' and ')} at the same time (out of sync): check it is as it should be` });
+        items.push({ kind: 'conflict', for: person, task: plan.tasks[c.item] ? c.item : null, conflict: c.id, ts: c.ts, actor: null, message: c.beside
+          ? `${c.item} was saved by ${c.persons.map((p) => String(p).split('@')[0]).join(' and ')} at the same time and could not be merged: one version is in it, the other beside it in ${c.beside}. Keep what is right (delete the other, or merge them), then Settled`
+          : `${c.item} was changed by ${c.persons.map((p) => String(p).split('@')[0]).join(' and ')} at the same time (out of sync): check it is as it should be` });
   if (plan.reply) items.push({ kind: 'plan-reply', for: 'human', ...(plan.reply.person ? { person: plan.reply.person } : {}), task: null, ts: plan.reply.ts, actor: plan.reply.actor, message: plan.reply.message });
   const leaves = plan.order.filter((id) => !plan.tasks[id].children.length);
   if (plan.status === 'active' && leaves.length && leaves.every((id) => TERMINAL.has(plan.tasks[id].status)) && !plan.order.some((id) => plan.tasks[id].status === 'review'))

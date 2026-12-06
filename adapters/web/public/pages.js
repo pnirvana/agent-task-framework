@@ -29,6 +29,8 @@ export function tabTitle(t) {
       return { label: `${t.task} live`, icon: h('span', { class: 'c-cyan' }, '⚙'), tip: `live: ${t.task} ${p?.st?.tasks[t.task]?.title ?? ''}` };
     case 'file':
       return { label: base(t.path), icon: '📄', tip: t.path };
+    case 'docvers':
+      return { label: `${base(t.path)} versions`, icon: '🕘', tip: `the versions of ${t.path}` };
     case 'diff':
       return { label: t.file ? base(t.file) : `${t.task ?? 'plan'} changes`, icon: h('span', { class: 'c-green' }, '±'), tip: `changes: ${t.file ?? t.task ?? ctx.planTitle(p)}` };
     case 'term':
@@ -56,6 +58,7 @@ export function renderTab(t, el) {
   else if (t.kind === 'live') page = livePage(t, p);
   else if (t.kind === 'file') page = filePage(t, p);
   else if (t.kind === 'diff') page = diffPage(t, p);
+  else if (t.kind === 'docvers') page = docVersPage(t, p);
   el.replaceChildren(page);
   if (typing) {
     const nta = el.querySelector('textarea');
@@ -146,8 +149,9 @@ function taskPage(tab, p) {
     { class: 'facts' },
     h('span', { class: `chip s-${t.rollup_status ?? t.status}` }, `${STATUS_ICON[t.rollup_status ?? t.status] ?? ''} ${(t.rollup_status ?? t.status).replace('_', ' ')}`),
     h('a', { onclick: () => ctx.openPlan(p, { preview: false }) }, `▣ ${ctx.planTitle(p)}`),
-    t.owner ? h('span', {}, 'owner ', agent ? h('a', { onclick: () => ctx.showTerminal(agent.handle, true, p) }, h('span', { class: `dot ${agent.status}` }), ' ', t.owner) : t.owner === ctx.human ? 'you' : t.owner) : t.children.length ? '' : h('span', {}, t.ready ? 'ready, not started' : 'not started'),
-    t.reviewer ? h('span', {}, `reviewer ${t.reviewer === ctx.human ? 'you' : t.reviewer}`) : '',
+    t.owner ? h('span', {}, 'owner ', agent ? h('a', { onclick: () => ctx.showTerminal(agent.handle, true, p) }, h('span', { class: `dot ${agent.status}` }), ' ', t.owner) : ctx.whoOf(p, t.owner, t.owner_person)) : t.children.length ? '' : h('span', {}, t.ready ? 'ready, not started' : 'not started'),
+    t.reviewer ? h('span', {}, `reviewer ${ctx.whoOf(p, t.reviewer, t.reviewer_person)}`) : '',
+    t.workspace ? h('span', { class: 'mono', title: `its directory: ${t.workspace.name}, on branch ${t.workspace.branch}` }, `⎇ ${t.workspace.branch}`) : '',
     modelFact(t, agent),
     t.status === 'in_progress' && t.percent != null ? h('span', {}, `${t.percent}%`) : '',
     h('span', {}, `updated ${ago(t.updated_at)} ago`),
@@ -157,7 +161,7 @@ function taskPage(tab, p) {
   out.push(h('div', { class: 'toolbar' }, ctx.actionsFor({ p, task: t.id, tab }).map(btn)));
   out.push(composer(tab));
   if (b?.question)
-    out.push(h('div', { class: 'card ask' }, h('h3', {}, b.question.for === ctx.human ? 'Question for you' : 'Question for the coordinator'), prose(b.question.message), h('p', { class: 'meta' }, `asked by ${b.question.asked_by ?? '?'} · ${ago(b.question.ts)} ago`), b.question.recommend ? h('p', {}, h('b', {}, 'Recommended: '), b.question.recommend) : '', b.question.original ? h('p', { class: 'meta' }, `originally from ${b.question.original.actor}: ${b.question.original.message}`) : ''));
+    out.push(h('div', { class: 'card ask' }, h('h3', {}, b.question.for === ctx.human ? `Question for ${ctx.whoOf(p, ctx.human, t.blocked_person)}` : 'Question for the coordinator'), prose(b.question.message), h('p', { class: 'meta' }, `asked by ${b.question.asked_by ?? '?'} · ${ago(b.question.ts)} ago`), b.question.recommend ? h('p', {}, h('b', {}, 'Recommended: '), b.question.recommend) : '', b.question.original ? h('p', { class: 'meta' }, `originally from ${b.question.original.actor}: ${b.question.original.message}`) : ''));
   if (b?.review)
     out.push(h('div', { class: 'card review' }, h('h3', {}, `Submitted for review${b.review.round > 1 ? ` · round ${b.review.round}` : ''}`), prose(b.review.submitted?.message), h('p', { class: 'meta' }, b.review.submitted ? `by ${b.review.submitted.actor} · ${ago(b.review.submitted.ts)} ago` : ''), ...b.review.notes.map((n) => h('p', {}, h('span', { class: 'dim' }, `${n.kind}: `), n.message)), b.review.assessment ? h('p', {}, h('b', {}, 'Coordinator: '), b.review.assessment) : ''));
   if (b?.failure) out.push(h('div', { class: 'card fail' }, h('h3', {}, 'Failed'), prose(b.failure.message)));
@@ -184,6 +188,7 @@ function taskPage(tab, p) {
     out.push(
       sec(
         `Changes · ${ch.totals.files} file${ch.totals.files === 1 ? '' : 's'}`,
+        elsewhereNote(ch.sets),
         h('div', { class: 'rows' }, ch.sets.flatMap((s) => s.files.map((f) => h('div', { class: 'r click', onclick: () => ctx.openDiff(p, t.id, f.project) }, h('span', { class: 'dim mono' }, f.status ?? ''), h('span', { class: 'm mono' }, f.project), h('span', { class: 'mono' }, h('span', { class: 'c-green' }, `+${f.added ?? 0}`), ' ', h('span', { class: 'c-red' }, `−${f.removed ?? 0}`)))))),
         h('p', {}, h('a', { onclick: () => ctx.openDiff(p, t.id) }, 'all changes of the task')),
       ),
@@ -268,7 +273,29 @@ function planPage(tab, p) {
       ),
     );
   const docs = st.documents ?? st.docs ?? [];
-  if (docs.length) out.push(sec('Documents', h('div', { class: 'rows' }, docs.map((d) => h('div', { class: 'r click', onclick: () => ctx.openFile(p, d) }, h('span', {}, '📄'), h('span', { class: 'm' }, docName(d)), h('span', { class: 'dim' }, 'open'))))));
+  // a shared plan's document in its folder: its versions (who, when), a diff between them
+  const inFolder = `.atf/plans/${p.id}/docs/`;
+  const versOf = (d) => (d.startsWith(inFolder) ? st.docvers?.[d.slice(inFolder.length)] : null);
+  if (docs.length)
+    out.push(
+      sec(
+        'Documents',
+        h('div', { class: 'rows' }, docs.map((d) => {
+          const vers = versOf(d);
+          const last = vers?.at(-1);
+          return h(
+            'div',
+            { class: 'r click', onclick: () => ctx.openFile(p, d) },
+            h('span', {}, '📄'),
+            h('span', { class: 'm' }, docName(d)),
+            vers?.length
+              ? h('a', { class: 'dim', title: 'its versions, and what changed', onclick: (e) => (e.stopPropagation(), ctx.openDocVers(p, d.slice(inFolder.length))) }, `${vers.length} version${vers.length === 1 ? '' : 's'} · ${ctx.whoOf(p, last.person ?? last.actor)} ${ago(last.ts)} ago`)
+              : h('span', { class: 'dim' }, 'open'),
+          );
+        })),
+      ),
+    );
+  out.push(...teamSections(p));
   out.push(
     sec(
       'Tasks',
@@ -282,6 +309,87 @@ function planPage(tab, p) {
   );
   if (st.notes.length) out.push(sec('Notes', ...notes(st.notes, 15)));
   return h('div', { class: 'page' }, out);
+}
+
+/** A plan's people side: shared or private (Share), its task directories. */
+function teamSections(p) {
+  const tm = p.team;
+  if (!tm) return [];
+  const out = [];
+  const s = tm.shared;
+  if (s)
+    out.push(
+      sec(
+        'Shared',
+        h('p', {}, `With your team${s.kind === 'dir' ? ` (a shared folder: ${s.where})` : ` (${s.where})`}${s.by ? `, by ${ctx.whoOf(p, s.by)}` : ''}${s.at ? ` on ${String(s.at).slice(0, 10)}` : ''}.`),
+        s.error
+          ? h('p', { class: 'c-yellow' }, `Not synced since ${String(s.since ?? '').slice(0, 16).replace('T', ' ')}: ${s.error}. You work on as before; it is pushed when the server is back.`)
+          : h('p', { class: 'meta' }, `synced up to #${s.synced}${s.syncedAt ? ` ${ago(s.syncedAt)} ago` : ''}${s.pending ? ` · ${s.pending} to push` : ''}`),
+        s.running ? '' : h('p', { class: 'c-yellow' }, 'The sync process does not run: what you write stays here, what others write does not come in (atf sync, or restart atf-web).'),
+        Object.keys(tm.names ?? {}).length > 1 ? h('p', { class: 'meta' }, `people: ${Object.keys(tm.names).map((e) => (e === tm.me ? `${tm.names[e]} (you)` : tm.names[e])).join(', ')}`) : '',
+      ),
+    );
+  else if (p.open && ctx.shareAsked(p))
+    out.push(
+      h('div', { class: 'card ask' }, h('h3', {}, `Share “${ctx.planTitle(p)}” with your team?`),
+        h('p', {}, 'Its log, its documents folder and the documents it lists go to the team’s server. Everyone on the team can join it and work on it with you; what you and your agents write from then on is theirs to see. Live output, terminals and sessions stay here.'),
+        h('p', { class: 'meta' }, 'Sharing is not undone.'),
+        h('div', { class: 'toolbar' }, btn({ label: 'Share it', primary: true, run: () => ctx.sharePlan(p) }), btn({ label: 'Not now', run: () => ctx.shareNot(p) }))),
+    );
+  else if (p.open) out.push(sec('Private', h('p', { class: 'meta' }, 'Only on this devpod. Share it, and your team can join it and work on it with you (its log and documents go to the team’s server).'), h('div', { class: 'toolbar' }, btn({ label: 'Share with your team…', run: () => ctx.askShare(p) }))));
+  const ws = tm.workspaces ?? [];
+  if (ws.length)
+    out.push(
+      sec(
+        'Task directories',
+        h('div', { class: 'rows' }, ws.map((w) =>
+          h('div', { class: 'r click', onclick: () => ctx.openTask(p, w.task) },
+            h('span', { class: `s-${w.status}` }, STATUS_ICON[w.status] ?? ''),
+            h('span', { class: 'm' }, h('b', {}, w.task), ' ', h('span', { class: 'mono' }, w.name), h('span', { class: 'dim' }, `  ⎇ ${w.branch} · ${w.repos.map((r) => r.name).join(', ') || 'no repositories'}`)),
+            h('span', { class: w.here === false ? 'c-yellow' : 'dim' }, `${w.person ? ctx.whoOf(p, w.person) : ''}${w.here === false ? ' · not on this devpod' : ''}`),
+          ),
+        )),
+        ...(tm.sameRepo ?? []).map((x) => h('p', { class: 'c-yellow' }, `${x.repo}: changed by ${x.tasks.map((t) => `${t.task}${t.person ? ` (${ctx.whoOf(p, t.person)})` : ''}`).join(' and ')} at the same time`)),
+        ws.some((w) => w.here === false) ? h('p', { class: 'meta' }, 'Not on this devpod: `atf workspace <task>` makes it here from the pushed branch.') : '',
+      ),
+    );
+  return out;
+}
+/** Changes taken from a task's pushed branch (its snapshots were made on another devpod). */
+function elsewhereNote(sets) {
+  const away = (sets ?? []).filter((x) => x.elsewhere);
+  if (!away.length) return '';
+  return h('p', { class: 'meta' }, `Worked on another devpod: ${away.map((x) => `${x.rel || x.repo} from its pushed branch ${x.branch}`).join(', ')} (what it pushed, not what is there now).`);
+}
+
+/** A shared plan's document: its versions, newest first; one opened shows what it changed. */
+function docVersPage(tab, p) {
+  const rt = tab.rt;
+  const vers = [...(p.st.docvers?.[tab.path] ?? [])].map((v, i) => ({ ...v, n: i + 1 }));
+  rt.n ??= vers.length;
+  const want = `${rt.n}`;
+  if (rt.for !== want && !rt.loading && vers.length) {
+    rt.loading = true;
+    api(`docdiff?${q({ root: p.root, plan: p.id, path: tab.path, b: rt.n })}`)
+      .then((r) => Object.assign(rt, { diff: r, for: want, error: null }))
+      .catch((e) => Object.assign(rt, { error: e.message, for: want }))
+      .finally(() => ((rt.loading = false), ctx.refreshTab(tab)));
+  }
+  const head = h('div', { class: 'vhead' }, h('div', { class: 'vtitle' }, h('span', { class: 'dim' }, 'versions  '), h('b', {}, tab.path)), h('div', { class: 'vtools' }, h('button', { class: 'btn', onclick: () => ctx.openFile(p, `.atf/plans/${p.id}/docs/${tab.path}`) }, 'Open it')));
+  const list = h('div', { class: 'rows' }, [...vers].reverse().map((v) =>
+    h('div', { class: `r click${v.n === rt.n ? ' on' : ''}`, onclick: () => ((rt.n = v.n), ctx.refreshTab(tab)) },
+      h('span', { class: 'dim mono' }, `#${v.n}`),
+      h('span', { class: 'm' }, v.deleted ? h('span', { class: 'c-red' }, 'deleted') : `${v.size ?? '?'} bytes`, v.base === null && v.n > 1 && !v.deleted ? h('span', { class: 'dim' }, ' · new') : ''),
+      h('span', { class: 'dim' }, `${ctx.whoOf(p, v.person ?? v.actor)} · ${ago(v.ts)} ago`),
+    ),
+  ));
+  const body = h('div', { class: 'vbody' });
+  if (!vers.length) body.append(h('p', { class: 'meta' }, 'No versions recorded: it is not shared yet, or was never changed since.'));
+  else if (rt.error) body.append(h('p', { class: 'c-red' }, rt.error));
+  else if (!rt.diff || rt.for !== want) body.append(h('p', { class: 'meta' }, 'loading…'));
+  else if (rt.diff.binary) body.append(h('p', { class: 'meta' }, `A binary file: ${rt.diff.a} → ${rt.diff.b} bytes.`));
+  else body.append(h('p', { class: 'meta' }, `#${rt.n}${rt.n > 1 ? ` against #${rt.n - 1}` : ', the first'}`), rt.diff.text ? diffBlock(rt.diff.text, h) : h('p', { class: 'meta' }, 'no change in content'));
+  return h('div', {}, head, list, body);
 }
 
 // ---------------------------------------------------------------- files and diffs
@@ -343,6 +451,9 @@ function diffPage(tab, p) {
       tab.file ? (ctx.fileOpeners?.() || []).map((o) => h('button', { class: 'btn', title: `this diff in the ${o.title} workspace (the details close)`, onclick: () => o.run(p.root, tab.file, { diff: { key: p.key, task: tab.task ?? null } }) }, `${o.icon || '▣'} Open in ${o.title}`)) : '',
       tab.file ? h('button', { class: 'btn', onclick: () => ctx.openFile(p, tab.file, { preview: false }) }, 'Open file') : '', h('button', { class: 'btn', title: 'again', onclick: () => ((rt.text = null), ctx.refreshTab(tab)) }, '↻')));
   const body = h('div', { class: 'vbody' });
+  const c = ctx.changesOf(p);
+  const level = tab.task ? c?.tasks?.[tab.task] : c?.plan;
+  body.append(elsewhereNote(level?.sets) || '');
   if (rt.error) body.append(h('p', { class: 'c-red' }, rt.error));
   else if (rt.text == null) body.append(h('p', { class: 'meta' }, 'loading…'));
   else body.append(diffBlock(rt.text, h));

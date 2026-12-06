@@ -195,7 +195,7 @@ async function applyRemote(root, plan, remote, s, me) {
     if (theirs) write(beside(p, who), theirs);
     s.files[p] = { ...s.files[p], sha: latest.deleted ? null : latest.sha, mtime: -1 };
     out.kept.push(p);
-    out.conflicts.push({ item: `docs/${p}`, events: [], persons: [...new Set([me?.email, latest.person].filter(Boolean))] });
+    out.conflicts.push({ item: `docs/${p}`, events: [], persons: [...new Set([me?.email, latest.person].filter(Boolean))], ...(theirs ? { beside: `docs/${beside(p, who)}` } : {}) });
   }
   return out;
 }

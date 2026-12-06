@@ -216,7 +216,47 @@ function resetLayout() {
   location.reload();
 }
 /** New plan (in the details): where it goes, how it starts. */
-const openNewPlan = () => drawer.open({ key: 'newplan', kind: 'newplan' });
+function openNewPlan(how = null) {
+  drawer.open({ key: 'newplan', kind: 'newplan', ...(how ? { how } : {}) });
+  // open already (what you typed kept): the start asked for, chosen
+  const v = drawer.current();
+  if (how && v?.kind === 'newplan' && v.rt?.f && v.rt.f.how !== how) {
+    v.rt.f.how = how;
+    v.rt.stale = true;
+    drawer.refresh((x) => x.key === v.key);
+  }
+}
+/**
+ * Who `id` is, as you read it: `human` is the writer's person (docs/team-plans.md): you, or
+ * on a shared plan someone else's (`person`); an email: you, or their name.
+ */
+function whoOf(p, id, person = null) {
+  const tm = p?.team ?? {};
+  const name = (e) => (e && e !== tm.me ? tm.names?.[e] ?? String(e).split('@')[0] : 'you');
+  if (id === (S.ov?.human ?? 'human')) return person ? name(person) : 'you';
+  if (typeof id === 'string' && id.includes('@')) return name(id);
+  return id;
+}
+/** Asking to share: the plan page, its Share card open (sharing is not undone: said there first). */
+let shareAsked = null;
+function askShare(p) {
+  shareAsked = p.key;
+  openPlan(p);
+  refreshTab({ key: `plan#${p.key}` });
+}
+/** Share a private plan with the team (as `atf plan share`). */
+async function sharePlan(p) {
+  shareAsked = null;
+  toast('sharing…');
+  try {
+    const r = await api('share', { root: p.root, plan: p.id });
+    if (!r.ok) return toast(r.message || 'it did not work', true);
+    toast(`shared: ${r.pushed} events pushed${r.copied?.length ? `, ${r.copied.length} documents copied into its folder` : ''}${r.missing?.length ? ` (not found: ${r.missing.join(', ')})` : ''}`);
+    await freshLoad();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
 /** Settings (in the details): `scope` browser | user | herdr | project (`root`: the project's). */
 function openSettings(scope = 'user', root = null) {
   if (scope === 'project' && !root) root = currentPlan()?.root ?? projects()[0]?.root ?? null;
@@ -244,6 +284,7 @@ function focusMenu(p = currentPlan(), anchor = null) {
     { key: 'F', label: focused ? 'Show all plans again' : 'Focus here: only this plan shows', run: () => setFocus(focused ? null : p) },
     { key: 't', label: 'In a new browser tab, focused', run: () => planInTab(p) },
     { key: 'w', label: 'In a new window, focused (a second screen)', run: () => planInTab(p, true) },
+    ...(p.team && !p.team.shared && p.open ? [{ key: 's', label: 'Share with your team…', run: () => askShare(p) }] : []),
   ];
   const done = () => (closeMenu(), document.removeEventListener('keydown', onKey, true), removeEventListener('pointerdown', onAway, true));
   const onKey = (e) => {
@@ -490,6 +531,7 @@ function headOf(v) {
   if (v.kind === 'need') crumbs.push({ label: NEED_TITLE[v.snap?.kind] ?? 'Needs you' });
   if (v.kind === 'file') crumbs.push({ label: v.path });
   if (v.kind === 'diff' && v.file) crumbs.push({ label: v.file });
+  if (v.kind === 'docvers') crumbs.push({ label: `${v.path} · versions` });
   if (crumbs.length > 1) crumbs[crumbs.length - 1].run = null;
   let tabs = [];
   if (v.kind === 'need')
@@ -1560,7 +1602,7 @@ function treeRow(p, t, more = null) {
   const s = t.rollup_status ?? t.status;
   const kids = t.children.length;
   const fin = kids ? t.children.filter((id) => ['done', 'cancelled'].includes(p.st.tasks[id]?.rollup_status ?? p.st.tasks[id]?.status)).length : 0;
-  const who = t.owner === S.ov.human ? 'you' : t.owner ?? (t.ready ? 'ready' : '');
+  const who = t.owner ? whoOf(p, t.owner, t.owner_person) : t.ready ? 'ready' : '';
   // a leaf: its own activity; a parent: how many of its leaves are in progress, the most urgent first
   let act = activityOf(p, t);
   let side = kids ? `${fin}/${kids}` : who;
@@ -1758,7 +1800,7 @@ function stepTrack(steps, at, done) {
 function taskCard(p, t) {
   const agent = agentOf(p, t.owner);
   const hv = p.health?.[t.id];
-  const who = t.owner === S.ov.human ? 'you' : t.owner ?? '';
+  const who = t.owner ? whoOf(p, t.owner, t.owner_person) : '';
   const steps = t.steps || [];
   const at = steps.findIndex((s) => s.status === 'in_progress');
   const done = steps.filter((s) => s.status === 'done' || s.status === 'skipped').length;
@@ -1896,7 +1938,8 @@ function changesList(p) {
     const ch = c.tasks[id];
     if (!ch) continue;
     const t = p.st.tasks[id];
-    out.push(h('div', { class: 'item', onclick: () => openDiff(p, id) }, h('span', { class: `ic s-${t.status}` }, STATUS_ICON[t.status] ?? ''), h('span', { class: 't' }, h('b', {}, id), t.title), h('span', { class: 'side mono' }, h('span', { class: 'c-green' }, `+${ch.totals.added}`), ' ', h('span', { class: 'c-red' }, `−${ch.totals.removed}`))));
+    const away = ch.sets.find((x) => x.elsewhere);
+    out.push(h('div', { class: 'item', onclick: () => openDiff(p, id), title: away ? `worked on another devpod: its pushed branch ${away.branch}` : null }, h('span', { class: `ic s-${t.status}` }, STATUS_ICON[t.status] ?? ''), h('span', { class: 't' }, h('b', {}, id), t.title, away ? h('span', { class: 'dim' }, `  · another devpod: ${away.branch}`) : ''), h('span', { class: 'side mono' }, h('span', { class: 'c-green' }, `+${ch.totals.added}`), ' ', h('span', { class: 'c-red' }, `−${ch.totals.removed}`))));
     for (const set of ch.sets)
       for (const f of set.files) {
         const also = (f.tasks || []).filter((x) => x !== id);
@@ -1954,6 +1997,8 @@ function paletteItems(wide = false) {
   cmd(notifyOn() ? 'Turn off notifications' : 'Turn on notifications', 'system notifications when something needs you (this browser)', () => $('#bell').click());
   for (const t of THEMES) if (t.id !== themeNow()) cmd(`Theme: ${t.name}`, `${t.group} · ${t.light ? 'light' : 'dark'} · saved in your settings`, () => saveTheme(t.id), null, 3, swatch(t), 'theme colours colors scheme appearance look dark light');
   cmd('New plan', 'in one of your places, a project, any folder', () => openNewPlan(), null, 1, '+', 'create start begin project folder');
+  cmd('Join a shared plan', 'one your team shared: here, in a folder you choose', () => openNewPlan('join'), null, 1, '⇄', 'join shared team plan');
+  if (here?.team && !here.team.shared && here.open) cmd('Share this plan with your team', planTitle(here), () => askShare(here), null, 1, '⇄', 'share team publish');
   ws.list().forEach((w, i) => w.name !== ws.current() && cmd(`Workspace: ${w.title}`, w.builtin ? 'built in' : w.source || 'a workspace', () => ws.switchTo(w.name), i < 9 ? `ctrl+alt+${i + 1}` : null, 2, w.icon || '▣', 'workspace switch layout'));
   for (const c of wsCommands) {
     const at = c.ws === ws.current();
@@ -2503,6 +2548,7 @@ initNewPlan({
   openPlan: (key) => {
     const p = planByKey(key);
     if (p) openPlan(p);
+    return !!p;
   },
   showTerminal: (handle) => showTerminal(handle, true),
   refresh: (v) => drawer.refresh((x) => x.key === v.key),
@@ -2566,6 +2612,12 @@ initPages({
   openLive,
   openFile,
   openDiff,
+  openDocVers: (p, path) => insp().open({ key: `docvers#${p.key}#${path}`, kind: 'docvers', pk: p.key, path }),
+  whoOf,
+  sharePlan,
+  askShare,
+  shareAsked: (p) => shareAsked === p.key,
+  shareNot: (p) => ((shareAsked = null), refreshTab({ key: `plan#${p.key}` })),
   showTerminal: (handle, focus) => showTerminal(handle, focus),
   placeTerminal: () => {},
 });

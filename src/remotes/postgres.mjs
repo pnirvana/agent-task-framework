@@ -75,6 +75,17 @@ export function postgresRemote(cfg, conn) {
       const c = await conn();
       return (await c.query('select atf_push($1, $2, $3::jsonb) as stored', [plan, basedOn, JSON.stringify(events)])).rows[0].stored;
     },
+    /** The shared plans: [{plan, title, by, at, events}] (Join plan offers them). */
+    async listPlans() {
+      const c = await conn();
+      return (
+        await c.query(
+          `select e.plan, f.ev->'data'->>'title' as title, f.person as by, f.at::text as at, max(e.seq) as events
+             from atf_events e join atf_events f on f.plan = e.plan and f.seq = 1
+            group by e.plan, f.ev, f.person, f.at order by f.at desc`,
+        )
+      ).rows.map((r) => ({ plan: r.plan, title: r.title ?? r.plan, by: r.by, at: r.at, events: Number(r.events) }));
+    },
     /** Content by its sha256: stored once (a document version, a recorded file). */
     async putBlob(sha, buf) {
       const c = await conn();

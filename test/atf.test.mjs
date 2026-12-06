@@ -3159,7 +3159,7 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     assert.equal((await fetch(`${base}/api/overview`)).status, 401, 'no cookie, no data');
     const login = await fetch(`${base}/?token=tok`, { redirect: 'manual' });
     assert.equal(login.status, 302);
-    assert.match(login.headers.get('set-cookie'), /atf_token=tok; HttpOnly; SameSite=Strict/);
+    assert.match(login.headers.get('set-cookie'), /atf_token_\d+=tok; HttpOnly; SameSite=Strict/);
     assert.match(login.headers.get('set-cookie'), /Max-Age=31536000/, 'kept: the token URL once per browser');
     const http = await import('node:http');
     const rebound = await new Promise((resolve) => http.get({ host: '127.0.0.1', port: w.port, path: '/api/overview', headers: { ...H, host: `evil.example:${w.port}` } }, (r) => (r.resume(), resolve(r.statusCode))));
@@ -4620,4 +4620,53 @@ test('a shared plan\'s documents: saved, fetched, merged; saved at once in both 
   assert.ok(!fs.existsSync(path.join(docsA, 'notes', 'design (greg).md')));
   assert.deepEqual([...fs.readFileSync(path.join(docsA, 'diagram.png'))], [0x89, 0x50, 0x4e, 0x47, 0, 1, 2, 3]);
   fs.rmSync(remoteDir, { recursive: true, force: true });
+});
+
+test('atf-web: share a plan, who is whose, the team\'s shared plans, a document\'s versions and their diff', async () => {
+  const a = sandbox();
+  const remoteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-remote-'));
+  const plan = fs.readFileSync(path.join(a.dir, '.atf', 'current'), 'utf8').trim();
+  a.run(['add', 'Ask the bursar', '--assign', 'human']);
+  const saved = { ...process.env };
+  Object.assign(process.env, a.env, { ATF_ACTOR: '', ATF_ROLE: '', ATF_HERDR_SOCKET: '' });
+  const { startWebServer } = await import('../adapters/web/server.mjs');
+  const w = await startWebServer({ port: 0, token: 'tok', supervise: false, pollMs: 150, herdr: null });
+  const base = `http://127.0.0.1:${w.port}`;
+  const H = { cookie: 'atf_token=tok', 'Content-Type': 'application/json' };
+  const get = async (p) => (await fetch(base + p, { headers: H })).json();
+  const post = async (p, b) => (await fetch(base + p, { method: 'POST', headers: H, body: JSON.stringify(b) })).json();
+  const root = fs.realpathSync(path.join(a.dir, '.atf'));
+  const view = () => get(`/api/plan?${new URLSearchParams({ root, plan })}`);
+  try {
+    let v = await view();
+    assert.equal(v.team.me, 'lead@example.test');
+    assert.equal(v.team.shared, null, 'private');
+    assert.equal(v.st.tasks.T1.owner_person, 'lead@example.test', 'whose human: sent with the task');
+    const r = await post('/api/share', { root, plan, to: `dir:${remoteDir}` });
+    assert.equal(r.ok, true, r.message);
+    v = await view();
+    assert.equal(v.team.shared.kind, 'dir');
+    assert.equal(v.team.shared.by, 'lead@example.test');
+    // the team's shared plans: this one, here already
+    const s = await get(`/api/shared?from=${encodeURIComponent(`dir:${remoteDir}`)}`);
+    assert.deepEqual(s.plans.map((p) => [p.plan, !!p.here]), [[plan, true]]);
+    // a document, twice: its versions and what changed
+    const doc = path.join(root, 'plans', plan, 'docs', 'fees.md');
+    fs.writeFileSync(doc, 'one\n');
+    a.run(['plan', 'sync']);
+    fs.writeFileSync(doc, 'one\ntwo\n');
+    a.run(['plan', 'sync']);
+    const vers = await get(`/api/docvers?${new URLSearchParams({ root, plan, path: 'fees.md' })}`);
+    assert.deepEqual(vers.versions.map((x) => [x.n, x.person]), [[1, 'lead@example.test'], [2, 'lead@example.test']]);
+    const d = await get(`/api/docdiff?${new URLSearchParams({ root, plan, path: 'fees.md', b: '2' })}`);
+    assert.match(d.text, /^diff --git a\/fees\.md b\/fees\.md/m);
+    assert.match(d.text, /^\+two$/m);
+    // shared already: refused
+    assert.equal((await post('/api/share', { root, plan, to: `dir:${remoteDir}` })).ok, false);
+  } finally {
+    await w.close();
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+    fs.rmSync(remoteDir, { recursive: true, force: true });
+  }
 });

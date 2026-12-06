@@ -23,21 +23,27 @@ const freePort = () =>
     });
   });
 
-/** Start one: {port, dir, stop(), restart()}; null without a Postgres to run. */
-export async function startPg() {
+/**
+ * Start one: {port, dir, stop(), restart()}; null without a Postgres to run. `keep`: a
+ * folder of its own that outlives it (scripts/devpods.mjs), made once, with its port.
+ */
+export async function startPg({ keep = null, port: wantPort = null } = {}) {
   const bin = pgBin();
   if (!bin) return null;
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-pg-'));
+  const dir = keep ? (fs.mkdirSync(keep, { recursive: true }), keep) : fs.mkdtempSync(path.join(os.tmpdir(), 'atf-pg-'));
   const data = path.join(dir, 'data');
-  fs.writeFileSync(path.join(dir, 'pw'), 'admin-secret');
-  execFileSync(path.join(bin, 'initdb'), ['-D', data, '-U', 'admin', '--pwfile', path.join(dir, 'pw'), '-A', 'scram-sha-256', '--no-sync'], { stdio: 'ignore', env: { ...process.env, LC_ALL: 'en_US.UTF-8' } });
-  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost', '-keyout', path.join(data, 'server.key'), '-out', path.join(data, 'server.crt')], { stdio: 'ignore' });
-  fs.chmodSync(path.join(data, 'server.key'), 0o600);
-  fs.writeFileSync(
-    path.join(data, 'pg_hba.conf'),
-    ['local all all scram-sha-256', 'hostssl all greg 127.0.0.1/32 password', 'host all greg 127.0.0.1/32 reject', 'host all all 127.0.0.1/32 scram-sha-256', 'hostssl all all 127.0.0.1/32 scram-sha-256'].join('\n') + '\n',
-  );
-  const port = await freePort();
+  const fresh = !fs.existsSync(path.join(data, 'PG_VERSION'));
+  if (fresh) {
+    fs.writeFileSync(path.join(dir, 'pw'), 'admin-secret');
+    execFileSync(path.join(bin, 'initdb'), ['-D', data, '-U', 'admin', '--pwfile', path.join(dir, 'pw'), '-A', 'scram-sha-256', '--no-sync'], { stdio: 'ignore', env: { ...process.env, LC_ALL: 'en_US.UTF-8' } });
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', keep ? '3650' : '1', '-subj', '/CN=localhost', '-keyout', path.join(data, 'server.key'), '-out', path.join(data, 'server.crt')], { stdio: 'ignore' });
+    fs.chmodSync(path.join(data, 'server.key'), 0o600);
+    fs.writeFileSync(
+      path.join(data, 'pg_hba.conf'),
+      ['local all all scram-sha-256', 'hostssl all greg 127.0.0.1/32 password', 'host all greg 127.0.0.1/32 reject', 'host all all 127.0.0.1/32 scram-sha-256', 'hostssl all all 127.0.0.1/32 scram-sha-256'].join('\n') + '\n',
+    );
+  }
+  const port = wantPort ?? await freePort();
   let proc = null;
   const start = () =>
     new Promise((res, rej) => {
@@ -66,9 +72,10 @@ export async function startPg() {
     port,
     dir,
     psql,
+    fresh,
     stop: async () => {
       await stopNow();
-      fs.rmSync(dir, { recursive: true, force: true });
+      if (!keep) fs.rmSync(dir, { recursive: true, force: true });
     },
     pause: stopNow, // an outage
     resume: start,

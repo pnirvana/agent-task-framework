@@ -47,6 +47,19 @@ export function dirRemote({ path: base }) {
   return {
     kind: 'dir',
     where: base,
+    /** The shared plans: [{plan, title, by, at, events}]. */
+    listPlans() {
+      if (!fs.existsSync(base)) throw new Error(`remote not reachable: ${base}`);
+      return fs
+        .readdirSync(base)
+        .filter((p) => p !== 'blobs' && fs.existsSync(file(p)))
+        .map((p) => {
+          const evs = read(p);
+          const f = evs[0] ?? {};
+          return { plan: p, title: f.data?.title ?? p, by: f.actor?.person ?? null, at: f.ts ?? null, events: evs.length };
+        })
+        .sort((a, b) => String(b.at).localeCompare(String(a.at)));
+    },
     /** Content by its sha256 (documents, recorded files). */
     putBlob(sha, buf) {
       if (!fs.existsSync(base)) throw new Error(`remote not reachable: ${base}`);
