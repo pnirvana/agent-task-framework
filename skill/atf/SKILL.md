@@ -180,12 +180,21 @@ show it, or they ask you). Two rules make that work:
    notifications, closing finished agents). Both are safe to run again.
 1. **Documents first.** Larger work starts with a design discussion with the human (a
    "grill me" phase: ask until requirements, constraints and the approach are settled).
-   Write the result into human-readable files in the project, typically `design.md` (the
-   why: requirements, decisions and rejected alternatives, architecture, constraints) and
+   Write the result into human-readable files, typically `design.md` (the why:
+   requirements, decisions and rejected alternatives, architecture, constraints) and
    `plan.md` (approach and phases, and why; **no status or checkboxes**: ATF holds the
    status). They outlive the plan and carry the knowledge across coordinator sessions.
-2. **Create the plan** and link the documents:
-   `atf plan new "Add OAuth login" --goal "Users can sign in with GitHub" --doc design.md --doc plan.md`.
+   **Plan documents go in the plan's documents folder** (`atf plan docs` names it, once
+   the plan exists): call notes, summaries for meetings, requirements, approaches, design,
+   decisions, in any format, with subfolders as you like (`calls/2026-12-03-team-a.md`).
+   Everything there is a plan document, listed by `atf plan show`, read by every new
+   coordinator, shared with the plan: nothing to attach. Never leave such a document
+   elsewhere on disk. Documents that ship with the code (README, API docs) belong in the
+   repo; moving a plan document there is work your person asks for. Documents that exist
+   already in the project can be listed instead: `--doc <path>`.
+2. **Create the plan**, then write the documents into its folder:
+   `atf plan new "Add OAuth login" --goal "Users can sign in with GitHub"`, then
+   `atf plan docs --path --plan <id>` for the folder.
    It prints the plan id, and **you become its coordinator** (recorded on the plan). Use
    `--plan <id>` on your following commands and confirm with `atf whoami --plan <id>` that
    your role is `coordinator`. If the plan was created by someone else, ask for it to be

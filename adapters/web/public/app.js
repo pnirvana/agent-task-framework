@@ -8,7 +8,7 @@
 // Data: /api/overview (projects, open plans with their state, what needs you, live
 // glances, health, agents), loaded again when /api/stream says something changed. Writes:
 // /api/action as the human, /api/coordinator.
-import { $, h, ago, first, mdPlain, store, toast, api, q, menu, closeMenu, pressing, afterPress } from './util.js';
+import { $, h, ago, first, mdPlain, store, toast, api, q, menu, closeMenu, pressing, afterPress, docName } from './util.js';
 import { createTerms } from './terms.js';
 import { createDrawer } from './drawer.js';
 import { initPages, renderTab, compose, STATUS_ICON, runGlyph, runClass } from './pages.js';
@@ -1968,7 +1968,7 @@ function paletteItems(wide = false) {
       const x = S.search?.plans.get(p.key);
       if (!x) continue;
       for (const t of x.tasks) out.push({ kind: 'task', icon: STATUS_ICON[t.status] ?? '·', label: `${t.id} ${t.title}`, detail: `${planTitle(p)} · closed`, run: () => openTask(p, t.id), closed: true });
-      for (const d of x.docs) out.push({ kind: 'doc', icon: '📄', label: d, detail: `document · ${planTitle(p)} · closed`, run: () => openFile(p, d), closed: true });
+      for (const d of x.docs) out.push({ kind: 'doc', icon: '📄', label: docName(d), detail: `document · ${planTitle(p)} · closed`, run: () => openFile(p, d), closed: true });
       continue;
     }
     if (!p.st) continue;
@@ -1976,7 +1976,7 @@ function paletteItems(wide = false) {
       const t = p.st.tasks[id];
       out.push({ kind: 'task', icon: STATUS_ICON[t.status] ?? '·', label: `${id} ${t.title}`, detail: planTitle(p), run: () => openTask(p, id) });
     }
-    for (const d of p.st.docs || []) out.push({ kind: 'doc', icon: '📄', label: d, detail: `document · ${planTitle(p)}`, run: () => openFile(p, d) });
+    for (const d of p.st.documents ?? p.st.docs ?? []) out.push({ kind: 'doc', icon: '📄', label: docName(d), detail: `document · ${planTitle(p)}`, run: () => openFile(p, d) });
     for (const a of (p.agents || []).filter((x) => !x.exited)) out.push({ kind: 'terminal', icon: '⌨', label: a.name, detail: `terminal · ${a.task ?? a.role ?? ''} · ${planTitle(p)}`, run: () => showTerminal(a.handle, true) });
   }
   for (const sh of shells()) out.push({ kind: 'terminal', icon: '▭', label: `${sh.name} · ${shortPath(sh.cwd)}`, detail: sh.exited ? 'shell, exited' : 'shell', run: () => showTerminal(sh.id, !sh.exited) });

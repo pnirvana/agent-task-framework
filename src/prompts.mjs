@@ -110,10 +110,12 @@ export function coordinatorPrompt(s, mode, name) {
   const plan = `--plan ${s.id}`;
   if (mode === 'resume')
     return `[ATF] You are resumed as the coordinator of plan "${s.title}" (${plan}). Catch up: \`atf wait ${plan}\` reports what happened since your last wait, \`atf status ${plan}\` shows where things stand. Handle what needs you, then run \`atf wait ${plan}\` again (if it says you will be woken, end your turn). Follow the atf skill (coordinator part).`;
-  const docs = s.docs?.length ? ` the documents it lists (${s.docs.join(', ')}),` : '';
+  const listed = s.documents ?? s.docs ?? [];
+  const docs = listed.length ? ` its documents (${listed.join(', ')}),` : '';
   return (
     `You are "${name}", the coordinator of ATF plan "${s.title}" (${plan}), in a new session. Follow the atf skill, coordinator part: you make the decisions and start every subagent. ` +
     `Get up to speed first: \`atf plan show ${plan}\` (goal, documents, the plan checkpoint from the previous session),${docs} then \`atf status ${plan}\`. ` +
+    `The plan's documents (notes, summaries, requirements, approaches, design, decisions) go in its documents folder (\`atf plan docs ${plan}\` names it; subfolders as you like): whatever is there is a plan document, nothing to attach. ` +
     `Then handle what needs attention and run \`atf wait ${plan}\` (if it says you will be woken, end your turn; otherwise keep waiting in a loop). Your identity is set (ATF_ACTOR=${name}, ATF_ROLE=coordinator).`
   );
 }

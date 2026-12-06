@@ -3690,7 +3690,7 @@ test('every command of the package runs on its own (npm link: a #!/usr/bin/env n
 
 test('a growing plan log: read from where the last read ended, folded incrementally (atf-web, its supervisor)', async () => {
   const { foldMore } = await import('../src/core.mjs');
-  const { readEventsFrom, readEvents, eventsPath, listPlanIds } = await import('../src/store.mjs');
+  const { readEventsFrom, readEvents, eventsPath, listPlanIds, withDocuments } = await import('../src/store.mjs');
   const { planCache } = await import('../src/plancache.mjs');
   const { superviseOnce } = await import('../src/supervisor.mjs');
   const { dir, run } = sandbox();
@@ -3698,7 +3698,7 @@ test('a growing plan log: read from where the last read ended, folded incrementa
   const id = listPlanIds(root)[0];
   const file = eventsPath(root, id);
   const cache = planCache();
-  const same = (st) => assert.deepEqual(JSON.parse(JSON.stringify(st)), JSON.parse(JSON.stringify(fold(readEvents(root, id)))));
+  const same = (st) => assert.deepEqual(JSON.parse(JSON.stringify(st)), JSON.parse(JSON.stringify(withDocuments(root, id, fold(readEvents(root, id))))));
   // an assignee that has written nothing yet (derive() lists it), then writes: as a full fold
   run(['add', 'one']);
   run(['add', 'two', '--parent', 'T1']);
@@ -4047,4 +4047,38 @@ test('people: a plan of yours alone shows its agents as before', () => {
   const status = execFileSync('node', [ATF, 'status'], { cwd: dir, env }).toString();
   assert.match(status, /@w1\b/);
   assert.doesNotMatch(status, /lea\//);
+});
+
+test('a plan\'s documents folder: whatever is written there is a plan document (any format, subfolders); listed ones stay', async () => {
+  const { dir, run } = sandbox();
+  const root = path.join(dir, '.atf');
+  const planId = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  const folder = run(['plan', 'docs', '--path']).dir;
+  assert.equal(fs.realpathSync(folder), fs.realpathSync(path.join(root, 'plans', planId, 'docs')));
+  assert.ok(fs.statSync(folder).isDirectory(), 'made with the plan');
+  fs.writeFileSync(path.join(dir, 'design.md'), '# design');
+  run(['plan', 'update', '--doc', 'design.md']);
+  fs.mkdirSync(path.join(folder, 'calls'));
+  fs.writeFileSync(path.join(folder, 'requirements.md'), '# what they need');
+  fs.writeFileSync(path.join(folder, 'calls', '2026-12-03-team-a.md'), 'notes');
+  fs.writeFileSync(path.join(folder, 'estimate.xlsx'), Buffer.from([0x50, 0x4b, 0, 1]));
+  fs.writeFileSync(path.join(folder, '.DS_Store'), 'x');
+  const rel = (f) => path.join('.atf', 'plans', planId, 'docs', f);
+  const expected = ['design.md', rel('calls/2026-12-03-team-a.md'), rel('estimate.xlsx'), rel('requirements.md')];
+  assert.deepEqual(run(['plan', 'show']).documents, expected, 'listed first, then the folder; hidden files are not documents');
+  assert.deepEqual(run(['plan', 'show']).docs, ['design.md'], 'the listed ones, as before');
+  assert.deepEqual(run(['brief', 'plan']).docs, expected);
+  const d = run(['plan', 'docs']);
+  assert.deepEqual(d.folder, expected.slice(1));
+  assert.deepEqual(d.listed, ['design.md']);
+  // atf-web's cached plan sees a new document without a new event
+  const { planCache } = await import('../src/plancache.mjs');
+  const cache = planCache();
+  const a = cache.get(root, planId);
+  const sigBefore = a.sig;
+  assert.equal(a.st.documents.length, 4);
+  fs.writeFileSync(path.join(folder, 'summary.md'), 'for the meeting');
+  const b = cache.get(root, planId);
+  assert.notEqual(b.sig, sigBefore, 'its signature changes');
+  assert.ok(b.st.documents.includes(rel('summary.md')));
 });

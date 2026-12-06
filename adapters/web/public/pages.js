@@ -1,7 +1,7 @@
 // The inspector's views: a task, a plan, a task's live view, a file, a diff. Each renders
 // into the inspector's body from the page's state (ctx, from app.js) and keeps its own
 // runtime state in view.rt (a draft being written, the live view's data, …).
-import { h, ago, first, api, q, toast } from './util.js';
+import { h, ago, first, api, q, toast, docName } from './util.js';
 import { renderMarkdown, codeBlock, diffBlock, langOf, prose } from './viewer.js';
 
 export const STATUS_ICON = { todo: '○', in_progress: '◐', blocked: '⊘', review: '◎', done: '●', failed: '✗', cancelled: '–' };
@@ -253,7 +253,8 @@ function planPage(tab, p) {
   if (st.checkpoint) out.push(sec('Where it stands', prose(st.checkpoint.message), h('p', { class: 'meta' }, `${st.checkpoint.actor} · ${ago(st.checkpoint.ts)} ago`)));
   if (st.goal) out.push(sec('Goal', h('p', {}, st.goal)));
   if (st.description) out.push(sec('Description', prose(st.description)));
-  if (st.docs?.length) out.push(sec('Documents', h('div', { class: 'rows' }, st.docs.map((d) => h('div', { class: 'r click', onclick: () => ctx.openFile(p, d) }, h('span', {}, '📄'), h('span', { class: 'm' }, d), h('span', { class: 'dim' }, 'open'))))));
+  const docs = st.documents ?? st.docs ?? [];
+  if (docs.length) out.push(sec('Documents', h('div', { class: 'rows' }, docs.map((d) => h('div', { class: 'r click', onclick: () => ctx.openFile(p, d) }, h('span', {}, '📄'), h('span', { class: 'm' }, docName(d)), h('span', { class: 'dim' }, 'open'))))));
   out.push(
     sec(
       'Tasks',

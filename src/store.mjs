@@ -50,6 +50,43 @@ export function initRoot(dir = process.cwd()) {
 }
 
 export const planDir = (root, planId) => path.join(root, 'plans', planId);
+/**
+ * The plan's documents folder (docs/team-plans.md): whatever is written there, in any
+ * format and subfolder, is a plan document, with nothing to attach.
+ */
+export const docsDir = (root, planId) => path.join(planDir(root, planId), 'docs');
+const MAX_DOCS = 500;
+/** The files in the plan's documents folder: paths relative to the project, sorted. */
+export function folderDocs(root, planId) {
+  const base = docsDir(root, planId);
+  const proj = path.dirname(root);
+  const out = [];
+  const walk = (dir) => {
+    let ents;
+    try {
+      ents = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of ents.sort((a, b) => a.name.localeCompare(b.name))) {
+      if (e.name.startsWith('.') || out.length >= MAX_DOCS) continue;
+      const f = path.join(dir, e.name);
+      if (e.isDirectory()) walk(f);
+      else if (e.isFile()) out.push(path.relative(proj, f));
+    }
+  };
+  walk(base);
+  return out;
+}
+/**
+ * The plan's documents (`documents` on its state): those it lists (`docs`: paths in the
+ * project, atf plan update --doc), then every file in its documents folder (`folder`:
+ * the folder's files, when already read).
+ */
+export function withDocuments(root, planId, st, folder = folderDocs(root, planId)) {
+  st.documents = [...new Set([...(st.docs ?? []), ...folder])];
+  return st;
+}
 export const eventsPath = (root, planId) => path.join(planDir(root, planId), 'events.jsonl');
 
 export function listPlanIds(root) {
@@ -135,7 +172,7 @@ export function readEventsFrom(root, planId, offset = 0, ino = null) {
 }
 
 export function loadPlan(root, planId) {
-  return fold(readEvents(root, planId));
+  return withDocuments(root, planId, fold(readEvents(root, planId)));
 }
 
 // ---------- locking ----------

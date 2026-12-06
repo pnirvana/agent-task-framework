@@ -1046,7 +1046,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
           for (const id of listPlanIds(root)) {
             const e = entry(root, id);
             if (['active', 'paused'].includes(e.st.status)) continue;
-            e.search ??= { key: `${root}#${id}`, title: e.st.title, status: e.st.status, docs: e.st.docs || [], tasks: e.st.order.map((tid) => ({ id: tid, title: e.st.tasks[tid].title, status: e.st.tasks[tid].status })) };
+            e.search ??= { key: `${root}#${id}`, title: e.st.title, status: e.st.status, docs: e.st.documents ?? e.st.docs ?? [], tasks: e.st.order.map((tid) => ({ id: tid, title: e.st.tasks[tid].title, status: e.st.tasks[tid].status })) };
             out.push(e.search);
           }
         return json(res, 200, { plans: out });
@@ -1108,7 +1108,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         const root = known(q.root, q.plan);
         const st = plan(root, q.plan);
         // only the plan's own documents, inside the project
-        if (!st.docs.includes(q.doc)) return json(res, 404, { error: 'not a document of this plan' });
+        if (!(st.documents ?? st.docs).includes(q.doc)) return json(res, 404, { error: 'not a document of this plan' });
         const file = path.resolve(path.dirname(root), q.doc);
         if (!file.startsWith(path.dirname(root) + path.sep)) return json(res, 403, { error: 'outside the project' });
         return json(res, 200, { doc: q.doc, text: fs.readFileSync(file, 'utf8') });

@@ -775,7 +775,7 @@ export function findCycles(plan) {
  */
 export function brief(plan, taskId = null) {
   if (!taskId)
-    return { kind: 'plan', plan: plan.id, title: plan.title, goal: plan.goal ?? null, docs: plan.docs ?? [], questions: (plan.questions ?? []).map((q) => ({ ts: q.ts, actor: q.actor, message: q.message })), finished: driverInbox(plan).some((i) => i.kind === 'finished'), checkpoint: plan.checkpoint?.message ?? null };
+    return { kind: 'plan', plan: plan.id, title: plan.title, goal: plan.goal ?? null, docs: plan.documents ?? plan.docs ?? [], questions: (plan.questions ?? []).map((q) => ({ ts: q.ts, actor: q.actor, message: q.message })), finished: driverInbox(plan).some((i) => i.kind === 'finished'), checkpoint: plan.checkpoint?.message ?? null };
   // a feature-level question (Q2): the question, who asked it, its links
   const fq = plan.fquestions?.[taskId];
   if (fq) return { kind: 'feature-question', for: fq.for, plan: plan.id, id: fq.id, status: fq.status, question: { for: fq.for, message: fq.message, asked_by: fq.actor, ts: fq.ts }, answer: fq.answer, links: fq.links, linked_from: fq.linked_from ?? [] };

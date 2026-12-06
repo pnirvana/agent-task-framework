@@ -39,6 +39,7 @@ import {
   listPlanIds,
   getCurrentPlan,
   setCurrentPlan,
+  docsDir,
   loadPlan,
   readEvents,
   transact,
@@ -74,6 +75,9 @@ Setup / plans
                                         numbered under their parent (T6.2), unless --ids flat
                                         (--doc: the plan's documents, read by every new coordinator)
   atf plan list | use <id>
+  atf plan docs [--path]               the plan's documents folder: whatever is written there
+                                        (any format, subfolders) is a plan document; with its
+                                        documents (--path: the folder only)
   atf plan show [id]                    plan overview: structure, ownership, decisions, artifacts
   atf plan new <title> ... [--coordinator NAME]   (default: you become its coordinator)
   atf plan new <title> ... [--harness KIND] [--coordinator-model M] …   as for plan update
@@ -266,7 +270,7 @@ Global flags
 `;
 
 // ---------- args ----------
-const BOOL = new Set(['add', 'json', 'force', 'follow', 'ready', 'mine', 'help', 'all', 'watch', 'package', 'closed', 'fresh', 'early', 'review', 'new', 'live', 'active', 'no-refresh', 'open', 'patch', 'session', 'feature']);
+const BOOL = new Set(['add', 'json', 'force', 'follow', 'ready', 'mine', 'help', 'all', 'watch', 'package', 'closed', 'fresh', 'early', 'review', 'new', 'live', 'active', 'no-refresh', 'open', 'patch', 'session', 'feature', 'path']);
 const MULTI = new Set(['accept', 'dep', 'label', 'doc', 'link']);
 const SHORT = { m: 'message', n: 'limit', h: 'help', j: 'json' };
 
@@ -709,7 +713,8 @@ function renderPlan(state) {
   L.push(dim(`created ${state.created_at?.slice(0, 16).replace('T', ' ')} by ${state.created_by ?? '?'} · updated ${ago(state.updated_at)} · ${state.parent_review ? 'parent_review: parents with criteria are reviewed when their subtasks are done' : 'parents are containers (atf plan update --parent-review on)'}`));
   if (state.status_message) L.push('', bold('status: ') + state.status_message);
   if (state.description) L.push('', state.description);
-  if (state.docs?.length) L.push('', bold('documents:') + dim(' (read these first: the plan\'s design and approach)'), ...state.docs.map((d) => `  ${d}`));
+  const docs = state.documents ?? state.docs ?? [];
+  if (docs.length) L.push('', bold('documents:') + dim(' (read these first: the plan\'s design and approach; atf plan docs: its documents folder)'), ...docs.map((d) => `  ${d}`));
   if (state.checkpoint) L.push('', bold('plan checkpoint') + dim(` (${state.checkpoint.actor ?? '?'}, ${ago(state.checkpoint.ts)}):`), state.checkpoint.message);
   if (state.questions?.length) L.push('', bold('open questions for the human:'), ...state.questions.map((q) => `  ${q.message}`));
   const pnotes = state.notes.filter((n) => n.kind !== 'checkpoint' && !(state.questions ?? []).includes(n));
@@ -1100,8 +1105,30 @@ const commands = {
       if (FLAGS.ids !== undefined && !['flat', 'outline'].includes(FLAGS.ids)) die('--ids must be flat or outline');
       data.outline_ids = FLAGS.ids !== 'flat';
       transact(root, id, actor, () => [{ type: 'plan.created', data }]);
+      fs.mkdirSync(docsDir(root, id), { recursive: true }); // its documents folder
       setCurrentPlan(root, id);
       return out({ ok: true, plan: id }, `created plan ${bold(id)} (now current)\n${dim(`export ATF_PLAN=${id}`)}`);
+    }
+    if (sub === 'docs') {
+      // the plan's documents folder (docs/team-plans.md): whatever is written there is a plan document
+      if (pos[0]) FLAGS.plan = pos[0];
+      const { root, planId } = ctx();
+      const dir = docsDir(root, planId);
+      fs.mkdirSync(dir, { recursive: true });
+      if (FLAGS.path) return out({ dir }, dir);
+      const st = loadPlan(root, planId);
+      const proj = path.dirname(root);
+      const listed = (st.docs ?? []).filter((d) => !path.resolve(proj, d).startsWith(dir + path.sep));
+      const inFolder = st.documents.filter((d) => path.resolve(proj, d).startsWith(dir + path.sep));
+      return out(
+        { dir, documents: st.documents, listed, folder: inFolder },
+        [
+          `${bold('documents folder:')} ${dir}`,
+          dim('  write the plan\'s documents here (any format, subfolders as you like): everything in it is a plan document'),
+          ...(inFolder.length ? inFolder.map((d) => `  ${path.relative(dir, path.resolve(proj, d))}`) : [dim('  (empty)')]),
+          ...(listed.length ? ['', bold('listed documents') + dim(' (atf plan update --doc):'), ...listed.map((d) => `  ${d}`)] : []),
+        ].join('\n'),
+      );
     }
     if (sub === 'list') {
       const { root } = ctx({ needPlan: false });
