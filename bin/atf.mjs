@@ -40,6 +40,7 @@ import {
   getCurrentPlan,
   setCurrentPlan,
   docsDir,
+  syncShared,
   scratchDir,
   loadPlan,
   readEvents,
@@ -67,6 +68,8 @@ import { configPlaces, initConfigFile, pluginConfigDir, userConfigDir } from '..
 import { agentsFor, agentsText } from '../src/agents.mjs';
 import { currentPerson, resolvePerson, personName, showPersons } from '../src/person.mjs';
 import { recordedContent } from '../src/writes.mjs';
+import { remoteOf, syncState } from '../src/sync.mjs';
+import { humanAction } from '../src/actions.mjs';
 
 const HELP = `atf — Agent Task Framework
 
@@ -80,6 +83,11 @@ Setup / plans
   atf plan files [<path> [--version N]]  what coordinators and agents wrote outside the code
                                         and the documents folder (recorded by their harness),
                                         or one of them in full
+  atf plan sync                         a shared plan: push what is pending, fetch what is new
+                                        (each write does it too; says since when it is not synced)
+  atf conflict list [--all] | show <C> | resolve <C> [-m "…"]
+                                        what two people changed at once while out of sync: both
+                                        kept, shown to both; whoever checks it settles it
   atf plan scratch [--path | --clear]   the plan's scratch folder: temporary artifacts, not plan
                                         documents, not recorded, never shared; kept until cleared
   atf plan docs [--path]               the plan's documents folder: whatever is written there
@@ -398,7 +406,7 @@ function ctx({ needPlan = true } = {}) {
   const planId = FLAGS.plan || getCurrentPlan(root);
   if (needPlan) {
     if (!planId) die('no current plan (use --plan, $ATF_PLAN, or `atf plan new`)');
-    if (!fs.existsSync(eventsPath(root, planId))) die(`plan not found: ${planId}`);
+    if (!fs.existsSync(eventsPath(root, planId)) && !remoteOf(root, planId)) die(`plan not found: ${planId}`); // (a shared plan not fetched yet: atf plan sync)
   }
   const actor = resolveActor({ id: FLAGS.as, role: FLAGS.role });
   if (actor.id === HUMAN && !FLAGS.role) actor.role = 'human'; // whatever $ATF_ROLE the shell has
@@ -718,6 +726,13 @@ function renderPlan(state) {
   view(state);
   const L = [renderStatus(state).split('\n').slice(0, 3).join('\n')];
   L.push(dim(`created ${state.created_at?.slice(0, 16).replace('T', ' ')} by ${state.created_by ?? '?'} · updated ${ago(state.updated_at)} · ${state.parent_review ? 'parent_review: parents with criteria are reviewed when their subtasks are done' : 'parents are containers (atf plan update --parent-review on)'}`));
+  // a shared plan (src/sync.mjs): since when it is not synced, and conflicts to check
+  if (ROOT && state.id && remoteOf(ROOT, state.id)) {
+    const s = syncState(ROOT, state.id);
+    L.push(s.error ? yellow(`shared · not synced since ${s.since?.slice(0, 16).replace('T', ' ')}: ${s.error}`) : dim(`shared · synced up to #${s.synced}${s.at ? ` ${ago(s.at)}` : ''}`));
+  }
+  const openConflicts = Object.values(state.conflicts ?? {}).filter((c) => c.status === 'open');
+  if (openConflicts.length) L.push(yellow(`conflicts: ${openConflicts.map((c) => `${c.id} ${c.item}`).join(', ')}`) + dim(' (changed by two people at once: atf conflict show <C>)'));
   if (state.status_message) L.push('', bold('status: ') + state.status_message);
   if (state.description) L.push('', state.description);
   const docs = state.documents ?? state.docs ?? [];
@@ -1120,6 +1135,16 @@ const commands = {
       setCurrentPlan(root, id);
       return out({ ok: true, plan: id }, `created plan ${bold(id)} (now current)\n${dim(`export ATF_PLAN=${id}`)}`);
     }
+    if (sub === 'sync') {
+      // a shared plan: push what is pending, fetch what is new (each write does this too)
+      if (pos[0]) FLAGS.plan = pos[0];
+      const { root, planId } = ctx();
+      if (!remoteOf(root, planId)) return out({ ok: true, private: true }, dim('a private plan: nothing to sync'));
+      const r = syncShared(root, planId, ctx().actor);
+      const s = syncState(root, planId);
+      if (!r.ok) return out({ ...r, since: s.since }, yellow(`not synced since ${s.since}: ${r.error}`) + (r.pending ? dim(` (${r.pending} events wait to be pushed)`) : ''));
+      return out({ ...r, synced: s.synced }, `synced up to #${s.synced}${r.pushed ? ` · pushed ${r.pushed}` : ''}${r.fetched ? ` · fetched ${r.fetched}` : ''}${r.conflicts?.length ? yellow(` · ${r.conflicts.length} conflict(s): atf conflict list`) : ''}`);
+    }
     if (sub === 'scratch') {
       // temporary artifacts: not documents, not recorded, local to this machine (docs/team-plans.md)
       if (pos[0]) FLAGS.plan = pos[0];
@@ -1288,6 +1313,36 @@ const commands = {
       return out({ ok: true }, `plan ${planId}: ${pos[0]}`);
     }
     die(`unknown plan subcommand: ${sub}`);
+  },
+
+  conflict(pos) {
+    // what two people changed at once while out of sync (src/sync.mjs): shown, never resolved by ATF
+    const sub = pos.shift() || 'list';
+    const { root, planId, actor } = ctx();
+    const st = loadPlan(root, planId);
+    view(st);
+    const all = Object.values(st.conflicts ?? {});
+    if (sub === 'list') {
+      const open = FLAGS.all ? all : all.filter((c) => c.status === 'open');
+      return out(
+        open,
+        open.length
+          ? open.map((c) => `${bold(c.id)} ${c.item} ${dim(`${c.persons.map((p) => shown(p)).join(' and ')} · ${ago(c.ts)}${c.status === 'open' ? '' : ' · settled'}`)}${c.note ? `\n  ${c.note}` : ''}`).join('\n')
+          : dim('no conflicts'),
+      );
+    }
+    if (sub === 'show') {
+      const c = st.conflicts?.[String(pos[0] ?? '').toUpperCase()] ?? die(`unknown conflict: ${pos[0] ?? '(none given)'} (atf conflict list)`);
+      const evs = readEvents(root, planId).filter((e) => c.events.includes(e.id));
+      return out({ ...c, events: evs }, [`${bold(c.id)} ${c.item}: changed by ${c.persons.map((p) => shown(p)).join(' and ')} at the same time, out of sync`, ...evs.map((e) => '  ' + renderEvent(e)), c.status === 'open' ? dim('check it is as it should be, then: atf conflict resolve ' + c.id + ' [-m "what you did"]') : dim(`settled${c.note ? ': ' + c.note : ''}`)].join('\n'));
+    }
+    if (sub === 'resolve') {
+      const id = String(pos[0] ?? '').toUpperCase();
+      const r = humanAction(root, planId, 'resolve-conflict', { id, message: FLAGS.message }, actor);
+      if (!r.ok) die(r.message);
+      return out({ ok: true, id }, r.message);
+    }
+    die(`atf conflict list [--all] | show <C> | resolve <C> [-m "…"]`);
   },
 
   question(pos) {
@@ -2066,6 +2121,9 @@ const commands = {
   wait() {
     const { root, planId, actor } = ctx();
     const p = eventsPath(root, planId);
+    // a shared plan: what others wrote comes in by syncing (Postgres: LISTEN/NOTIFY, step 3)
+    const remote = remoteOf(root, planId);
+    if (remote) syncShared(root, planId, actor);
     const explicit = !!(FLAGS.task || FLAGS.status);
     const tasks = FLAGS.task ? FLAGS.task.split(',') : null;
     const statuses = (FLAGS.status || 'done,failed,blocked,review').split(',');
@@ -2209,6 +2267,7 @@ const commands = {
       process.exit(0);
     }
     fs.watchFile(p, { interval: 300 }, evaluate);
+    if (remote) setInterval(() => syncShared(root, planId, actor), 3000).unref();
     if (timeout)
       setTimeout(() => {
         fs.unwatchFile(p);

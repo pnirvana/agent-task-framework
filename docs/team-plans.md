@@ -132,6 +132,17 @@ decides.
   events of a plan; a devpod's own events are pending until numbered. Most events add
   something, so concurrent writes are just two events in some order. `LISTEN/NOTIFY` tells
   `atf wait` of new events at once.
+- **Local first, synced at once** (not written straight to Postgres: a database outage
+  must not stop the team's work). A write fetches what is new first, checks against it,
+  appends locally and pushes right away; a push says which number it was based on, so an
+  event keeps its place unless someone wrote in between (the same moment, or an outage).
+  Then the local log is rewritten in the database's order (readers already cope with a
+  log replaced). During an outage ATF works on, showing since when it is not synced, and
+  pushes when the server is back.
+- **Conflicts are shown, not resolved:** two people changing the same item while out of
+  sync (both start T4; one marks done what the other just blocked) keep both events in
+  the database's order; the plan shows the conflict and it is in Needs you for both. ATF
+  picks no winner.
 - **A database user per person**, created by a script run against Azure when the team
   feature is installed on a devpod. The database maps its users to emails and emails to
   names, and stamps each event with the email of the user who wrote it: the trace cannot

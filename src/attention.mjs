@@ -99,7 +99,7 @@ export function attentionOf(lv, p) {
     // for you: `human`, or your email; for another person: theirs, neither yours nor the coordinator's
     const yours = forMe(it.for, me);
     // (a feature-level question is always for a person, by whatever name it was given)
-    if (!yours && (isPerson(it.for) || it.kind === 'feature-question')) continue;
+    if (!yours && (isPerson(it.for) || it.kind === 'feature-question' || it.kind === 'conflict')) continue;
     // items for the human, and the coordinator's own when no coordinator handles them
     const human = yours || !handles;
     (human ? mine : queued).push(at(it));

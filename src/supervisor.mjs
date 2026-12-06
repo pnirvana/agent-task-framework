@@ -6,7 +6,8 @@
 //   - the lifecycle sweep (src/launch.mjs): close subagents that finished, nudge an idle
 //     coordinator that has something to handle, report a plan without a coordinator;
 //   - forget subagent sessions that exited by themselves a while ago.
-import { listPlanIds, readEventsFrom } from './store.mjs';
+import { listPlanIds, readEventsFrom, syncShared } from './store.mjs';
+import { remoteOf } from './sync.mjs';
 import { lifecycleSweep, recordSessionsForEvents, linkNewPlan, readRegistry } from './launch.mjs';
 
 const EXITED_KEEP_MS = 5 * 60_000;
@@ -24,6 +25,9 @@ export function superviseOnce(backend, seen = new Map(), { sessions = null, load
   for (const root of roots) {
     try {
       for (const planId of listPlanIds(root)) {
+        // a shared plan: what others wrote comes in (src/sync.mjs); an unreachable remote is recorded
+        const remote = remoteOf(root, planId);
+        if (remote) syncShared(root, planId);
         const key = `${root}#${planId}`;
         const before = seen.get(key);
         const r = readEventsFrom(root, planId, before?.offset ?? 0, before?.ino ?? null);

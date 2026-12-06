@@ -24,7 +24,7 @@ export function saveCoordinatorHarness(root, planId, { kind, model, thinking }, 
   });
 }
 
-export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'plan-seen', 'finish', 'close-plan', 'reopen-plan', 'pause-plan', 'resume-plan', 'allow', 'deny', 'answer-question'];
+export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'plan-seen', 'finish', 'close-plan', 'reopen-plan', 'pause-plan', 'resume-plan', 'allow', 'deny', 'answer-question', 'resolve-conflict'];
 
 /**
  * Do `action` on plan `planId` as the human. Returns {ok, message} (message: what to tell
@@ -42,6 +42,7 @@ export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'plan-seen', 
  *                                 (session: what the request names, for the rest of its session)
  *   deny       {id, message?}    it may not (the message: why, for the record)
  *   answer-question {id, message}  a feature-level question (Q2): answered (docs/team-plans.md)
+ *   resolve-conflict {id, message?}  a conflict (C1, src/sync.mjs): checked, settled
  */
 export function humanAction(root, planId, action, opts = {}, actor = humanActor()) {
   const text = String(opts.message ?? '').trim();
@@ -89,6 +90,12 @@ export function humanAction(root, planId, action, opts = {}, actor = humanActor(
       if (!text) return { ok: false, message: 'what is the answer?' };
       const waiting = st.order.filter((x) => st.tasks[x].status === 'blocked' && st.tasks[x].blocked_on.includes(q.id));
       return write([{ type: 'question.answered', data: { id: q.id, message: text } }], `answered ${q.id}${waiting.length ? `: ${waiting.join(', ')} can go on` : ''}`);
+    }
+    case 'resolve-conflict': {
+      const c = st.conflicts?.[String(opts.id ?? '')];
+      if (!c) return { ok: false, message: opts.id ? `unknown conflict ${opts.id}` : 'which conflict?' };
+      if (c.status !== 'open') return { ok: false, message: `${c.id} is already settled` };
+      return write([{ type: 'plan.conflict_resolved', data: { id: c.id, ...(text ? { message: text } : {}) } }], `${c.id} settled`);
     }
     case 'plan-seen':
       if (!st.reply) return { ok: true, message: 'nothing to dismiss' };

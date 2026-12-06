@@ -1,0 +1,84 @@
+// A remote plan store in a shared folder (src/sync.mjs): <dir>/<plan>/events.jsonl, numbered
+// here. For tests and for a folder several devpods mount; Postgres is the team's remote
+// (docs/team-plans.md). Synchronous, like the store.
+import fs from 'node:fs';
+import path from 'node:path';
+
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+export function dirRemote({ path: base }) {
+  if (!base) throw new Error('a dir remote needs a path');
+  const file = (plan) => path.join(base, plan, 'events.jsonl');
+  const read = (plan) => {
+    try {
+      return fs
+        .readFileSync(file(plan), 'utf8')
+        .split('\n')
+        .filter((l) => l.trim())
+        .map((l) => JSON.parse(l));
+    } catch (e) {
+      if (e.code === 'ENOENT') return [];
+      throw e;
+    }
+  };
+  const locked = (plan, fn) => {
+    if (!fs.existsSync(base)) throw new Error(`remote not reachable: ${base}`);
+    const lock = path.join(base, plan, '.lock');
+    fs.mkdirSync(path.dirname(lock), { recursive: true });
+    for (const t0 = Date.now(); ; ) {
+      try {
+        fs.mkdirSync(lock);
+        break;
+      } catch (e) {
+        if (e.code !== 'EEXIST') throw e;
+        try {
+          if (Date.now() - fs.statSync(lock).mtimeMs > 30_000) fs.rmSync(lock, { recursive: true, force: true });
+        } catch {}
+        if (Date.now() - t0 > 10_000) throw new Error(`remote busy: ${lock}`);
+        sleep(10 + Math.random() * 20);
+      }
+    }
+    try {
+      return fn();
+    } finally {
+      fs.rmSync(lock, { recursive: true, force: true });
+    }
+  };
+  return {
+    kind: 'dir',
+    where: base,
+    /** The plan's events numbered after `after`, in order. */
+    pull(plan, after = 0) {
+      if (!fs.existsSync(base)) throw new Error(`remote not reachable: ${base}`);
+      return read(plan).filter((e) => e.seq > after);
+    },
+    /**
+     * Number `events` (a devpod's pending ones, in its order): kept as they are when nothing
+     * was numbered after `basedOn`, else after the last. An event already here (by its id:
+     * a push repeated after a crash) keeps its number. Returns them as numbered.
+     */
+    push(plan, events, basedOn) {
+      return locked(plan, () => {
+        const have = read(plan);
+        const byId = new Map(have.map((e) => [e.id, e]));
+        let last = have.length ? have.at(-1).seq : 0;
+        const keep = last === basedOn;
+        const out = [];
+        const add = [];
+        for (const e of events) {
+          if (byId.has(e.id)) {
+            out.push(byId.get(e.id));
+            continue;
+          }
+          const n = { ...e, seq: keep ? e.seq : ++last };
+          if (keep) last = e.seq;
+          add.push(n);
+          out.push(n);
+        }
+        if (add.length) fs.appendFileSync(file(plan), add.map((e) => JSON.stringify(e)).join('\n') + '\n');
+        return out;
+      });
+    },
+  };
+}
+

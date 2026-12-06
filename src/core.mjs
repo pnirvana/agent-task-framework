@@ -155,6 +155,7 @@ function emptyPlan() {
     last_seq: 0,
     permissions: {}, // a harness asking whether an agent may run something: id -> request (permission.*)
     files: {}, // what was written outside the code (plan.file, src/writes.mjs): path -> {path, rel, versions}
+    conflicts: {}, // what two people changed at once while out of sync (src/sync.mjs): C1 -> {id, item, events, persons, status}
     fquestions: {}, // feature-level questions (question.*): Q1 -> {id, message, for, links, status, answer}
     forder: [], // their ids, in the order asked
     warnings: [],
@@ -229,6 +230,15 @@ function foldInto(plan, events) {
           const n = { seq: ev.seq, ts: ev.ts, actor: ev.actor?.id ?? null, ...personOf(ev), kind: d.kind || 'info', message: d.message ?? '', for: d.for ?? null, ...relayOf(d) };
           plan.notes.push(n);
           if (n.kind === 'checkpoint') plan.checkpoint = n;
+          break;
+        }
+        case 'plan.conflict':
+          // shown to everyone involved until one of them settles it; ATF picks no winner
+          if (d.id && !plan.conflicts?.[d.id]) (plan.conflicts ??= {})[d.id] = { id: d.id, item: d.item ?? null, events: d.events ?? [], persons: d.persons ?? [], ts: ev.ts, actor: ev.actor?.id ?? null, status: 'open', note: null };
+          break;
+        case 'plan.conflict_resolved': {
+          const c = plan.conflicts?.[d.id];
+          if (c) Object.assign(c, { status: 'resolved', resolved_by: ev.actor?.id ?? null, ...personOf(ev), resolved_at: ev.ts, note: d.message ?? null });
           break;
         }
         case 'plan.file': {
@@ -612,6 +622,11 @@ export function driverInbox(plan) {
     const q = plan.fquestions[id];
     if (q.for) items.push({ kind: 'feature-question', for: q.for, task: null, question: id, ts: q.history.findLast((h) => h.type === 'for')?.ts ?? q.ts, actor: q.actor, message: q.message });
   }
+  // a conflict: for each person involved, until one of them settles it
+  for (const c of Object.values(plan.conflicts ?? {}))
+    if (c.status === 'open')
+      for (const person of c.persons)
+        items.push({ kind: 'conflict', for: person, task: plan.tasks[c.item] ? c.item : null, conflict: c.id, ts: c.ts, actor: null, message: `${c.item} was changed by ${c.persons.join(' and ')} at the same time (out of sync): check it is as it should be` });
   if (plan.reply) items.push({ kind: 'plan-reply', for: 'human', task: null, ts: plan.reply.ts, actor: plan.reply.actor, message: plan.reply.message });
   const leaves = plan.order.filter((id) => !plan.tasks[id].children.length);
   if (plan.status === 'active' && leaves.length && leaves.every((id) => TERMINAL.has(plan.tasks[id].status)) && !plan.order.some((id) => plan.tasks[id].status === 'review'))

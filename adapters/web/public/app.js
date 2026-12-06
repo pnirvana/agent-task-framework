@@ -31,6 +31,7 @@ const NEED = {
   question: ['⊘', 'a question for you'],
   'plan-question': ['?', 'a question about the plan'],
   'feature-question': ['?', 'a question for you, at the feature level'],
+  conflict: ['⇄', 'changed by two people at once, out of sync'],
   'plan-reply': ['↩', 'the coordinator answered you'],
   failed: ['✗', 'failed'],
   review: ['◎', 'for the coordinator to review'],
@@ -1242,6 +1243,7 @@ function needLabel(it, p) {
   if (it.kind === 'permission') return [h('b', {}, it.actor), it.task ? `on ${it.task} ` : '', h('span', { class: 'asks' }, 'asks to run')];
   if (it.kind === 'plan-question') return [h('span', { class: 'asks' }, 'The coordinator asks you')];
   if (it.kind === 'feature-question') return [h('b', {}, it.question), h('span', { class: 'asks' }, 'for you'), h('span', { class: 'dim' }, ` · asked by ${it.actor ?? '?'}`)];
+  if (it.kind === 'conflict') return [h('b', {}, it.conflict), ' ', it.task ? h('b', {}, it.task) : '', h('span', { class: 'dim' }, ' changed at once, out of sync')];
   // a reply (in the replies, below what needs you): whose
   if (it.kind === 'plan-reply') return [h('b', {}, it.actor ?? 'the coordinator'), h('span', { class: 'dim' }, `answered you · coordinator of ${planTitle(p)}`)];
   if (t) return [h('b', {}, t.id), parentPath(p, t), t.title];
@@ -1287,6 +1289,8 @@ function actionsOfNeed(it, p, { inDetails = false } = {}) {
       return [b('Answer', inline(it, p, 'plan-note', 'Your answer, for the coordinator', 'Send answer'), true), b('Open the plan', open)];
     case 'feature-question':
       return [b('Answer', inline(it, p, 'answer-question', `Your answer to ${it.question}`, 'Send answer'), true), b('Open the plan', open)];
+    case 'conflict':
+      return [b('Settled', inline(it, p, 'resolve-conflict', `${it.conflict}: what you checked or changed (optional)`, 'Mark settled', true), true), ...(it.task ? [b('Open', () => openTask(p, it.task))] : [b('Open the plan', open)])];
     case 'no-coordinator':
       return [b('Start coordinator', once('Start coordinator', () => coordinator(p, false).then((ok) => ok && settled(it))), true)];
     case 'coordinator':
@@ -1333,6 +1337,7 @@ const NEED_TITLE = {
   question: 'A question for you',
   'plan-question': 'A question about the plan',
   'feature-question': 'A question for you',
+  conflict: 'Changed at once, out of sync',
   'plan-reply': 'The coordinator answered',
   failed: 'Failed',
   review: 'For the coordinator to review',
@@ -1406,7 +1411,7 @@ function needPage(v, el) {
   el.replaceChildren(h('div', { class: 'page' }, out));
 }
 function needItem(it, p) {
-  const msg = ['your-review', 'question', 'failed', 'review', 'plan-question', 'feature-question', 'plan-reply', 'stale', 'orphan', 'approval', 'permission'].includes(it.kind) ? mdPlain(it.message) : it.kind === 'your-task' && it.waiting?.length ? `${it.waiting.join(', ')} wait${it.waiting.length === 1 ? 's' : ''} on it` : '';
+  const msg = ['your-review', 'question', 'failed', 'review', 'plan-question', 'feature-question', 'conflict', 'plan-reply', 'stale', 'orphan', 'approval', 'permission'].includes(it.kind) ? mdPlain(it.message) : it.kind === 'your-task' && it.waiting?.length ? `${it.waiting.join(', ')} wait${it.waiting.length === 1 ? 's' : ''} on it` : '';
   const target = it.kind === 'coordinator' || it.kind === 'prompt' ? null : `need#${it.nkey}`;
   const c = S.compose?.nkey === it.nkey && !drawer.shows(`need#${it.nkey}`) && !peek.shows(`need#${it.nkey}`) ? S.compose : null;
   return h(
@@ -1445,7 +1450,7 @@ function composerFor(it, c) {
     const text = S.drafts.get(it.nkey) ?? '';
     if (!c.optional && !text.trim()) return toast('nothing to send', true);
     if (S.pending.has(it.nkey)) return;
-    pendingRun(it, c.button, () => act(c.action, c.p, c.task, text, undefined, it.permission ?? it.question).then((ok) => ok && (S.drafts.delete(it.nkey), S.compose?.nkey === it.nkey && close(), settled(it))));
+    pendingRun(it, c.button, () => act(c.action, c.p, c.task, text, undefined, it.permission ?? it.question ?? it.conflict).then((ok) => ok && (S.drafts.delete(it.nkey), S.compose?.nkey === it.nkey && close(), settled(it))));
   };
   const wait = S.pending.get(it.nkey);
   const ta = h('textarea', {

@@ -9,6 +9,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { fold, PROTOCOL_VERSION, reviewRefusal, parentTransitions } from './core.mjs';
 import { snapshotDrafts } from './changes.mjs';
 import { currentPerson, NO_PERSON } from './person.mjs';
+import { remoteOf, syncPlan } from './sync.mjs';
 
 export const ROOT_NAME = '.atf';
 
@@ -223,6 +224,36 @@ export function withLock(root, planId, fn, timeoutMs = 10_000) {
  * Also refreshes state.json (a convenience snapshot for frontends).
  */
 export function transact(root, planId, actor, fn) {
+  // a shared plan (src/sync.mjs): what is new first, so the write is checked against it;
+  // an unreachable remote leaves the plan working locally
+  const remote = remoteOf(root, planId);
+  if (remote) recordConflicts(root, planId, actor, syncPlan(root, planId, remote));
+  const res = transactLocal(root, planId, actor, fn);
+  if (remote && res.events.length) recordConflicts(root, planId, actor, syncPlan(root, planId, remote));
+  return res;
+}
+
+/**
+ * Sync a shared plan (src/sync.mjs) and record the conflicts it found, as `actor` (who
+ * synced; the person is theirs). For `atf plan sync`, `atf wait` and atf-web's supervisor.
+ */
+export function syncShared(root, planId, actor = resolveActor()) {
+  const r = syncPlan(root, planId);
+  recordConflicts(root, planId, actor, r);
+  return r;
+}
+
+/** Conflicts a sync found: a plan.conflict event each (C1, C2, …), synced in turn. */
+function recordConflicts(root, planId, actor, r) {
+  if (!r?.conflicts?.length) return;
+  const res = transactLocal(root, planId, actor, (st) => {
+    let n = Object.keys(st.conflicts ?? {}).length;
+    return r.conflicts.map((c) => ({ type: 'plan.conflict', data: { id: `C${++n}`, ...c } }));
+  });
+  if (res.events.length) syncPlan(root, planId);
+}
+
+function transactLocal(root, planId, actor, fn) {
   // the trace (docs/team-plans.md): every event carries the email of the person it was
   // written for, whoever wrote it (they, their coordinator, their agents)
   if (!actor.person) {

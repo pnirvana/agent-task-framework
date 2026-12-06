@@ -404,6 +404,13 @@ answer (`atf block T7 --on Q4 -m "…"`): when it is answered, `atf wait` report
 `unblocked`; start a new agent with the answer. Who answers or takes up an item is the
 people's call: never assign one to someone your person did not name.
 
+**Conflicts.** A shared plan syncs on each write; when two people changed the same item at
+once while out of sync (an outage), both changes are kept and the plan shows a conflict
+(`atf conflict list`, `atf conflict show C1`). ATF picks no winner and neither do you: tell
+your person what each side did, and act on the item only as they decide. Settling it
+(`atf conflict resolve C1 -m "…"`) is theirs, or yours when they say so. `atf plan show`
+says when the plan is not synced: mention it to your person, and carry on working.
+
 **Agent context.** Every agent you spawn starts **fresh**: a focused prompt, the task, its
 checkpoint, feedback and history. That keeps subagent contexts small. Resuming the
 session that worked on a task before is possible when it is worth it:

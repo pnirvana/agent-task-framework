@@ -4163,3 +4163,76 @@ test('a plan\'s scratch folder: temporary artifacts, not documents, not recorded
   assert.deepEqual(run(['plan', 'scratch']).files, []);
   assert.ok(fs.statSync(folder).isDirectory(), 'still there, empty');
 });
+
+test('a shared plan: local first, synced at once; an outage works on; what two people changed at once is a conflict for both (src/sync.mjs)', async () => {
+  const { setRemote, syncState } = await import('../src/sync.mjs');
+  const a = sandbox(); // Lea's devpod
+  const b = sandbox(); // Greg's devpod: his project is a repository with his own email
+  execFileSync('git', ['init', '-q'], { cwd: b.dir });
+  execFileSync('git', ['config', 'user.email', 'greg@example.test'], { cwd: b.dir });
+  const remoteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-remote-'));
+  const rootA = path.join(a.dir, '.atf');
+  const rootB = path.join(b.dir, '.atf');
+  const plan = fs.readFileSync(path.join(rootA, 'current'), 'utf8').trim();
+  a.run(['add', 'Build it']);
+  a.run(['add', 'Test it']);
+  // shared: Lea's log goes up; Greg's devpod gets the plan
+  setRemote(rootA, plan, { kind: 'dir', path: remoteDir });
+  assert.equal(a.run(['plan', 'sync']).ok, true);
+  fs.mkdirSync(path.join(rootB, 'plans', plan), { recursive: true });
+  setRemote(rootB, plan, { kind: 'dir', path: remoteDir });
+  const B = (args) => b.run([...args, '--plan', plan]);
+  assert.equal(B(['plan', 'sync']).fetched, 3);
+  assert.deepEqual(Object.keys(B(['plan', 'show']).tasks), ['T1', 'T2']);
+  // in sync: each write fetches first, so numbers are never redone
+  B(['note', 'T1', '-m', 'from greg']);
+  a.run(['note', 'T2', '-m', 'from lea']);
+  const seqs = (root) => fs.readFileSync(path.join(root, 'plans', plan, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l).id);
+  assert.deepEqual(seqs(rootA), seqs(rootB).concat(seqs(rootA).slice(-1)), 'Lea has Greg\'s note before her own');
+  B(['plan', 'sync']);
+  assert.deepEqual(seqs(rootA), seqs(rootB), 'one order everywhere');
+  // an outage: both work on, on the same task
+  fs.renameSync(remoteDir, remoteDir + '.away');
+  a.run(['start', 'T1']);
+  B(['assign', 'T1', 'w2']);
+  const off = a.run(['plan', 'sync']);
+  assert.equal(off.ok, false);
+  assert.ok(syncState(rootA, plan).since, 'since when it is not synced');
+  assert.match(execFileSync('node', [ATF, 'plan', 'show'], { cwd: a.dir, env: a.env }).toString(), /not synced since/);
+  fs.renameSync(remoteDir + '.away', remoteDir);
+  assert.equal(a.run(['plan', 'sync']).ok, true, 'Lea first: her events keep their numbers');
+  const r = B(['plan', 'sync']);
+  assert.equal(r.rewritten, true, 'Greg\'s come after hers: his log is rewritten');
+  assert.deepEqual(r.conflicts.map((c) => [c.item, c.persons.sort()]), [['T1', ['greg@example.test', 'lead@example.test']]]);
+  a.run(['plan', 'sync']);
+  assert.deepEqual(seqs(rootA), seqs(rootB), 'one order again');
+  // shown to both, in their Needs you; settled by whoever checks it
+  const cA = a.run(['conflict', 'list']);
+  assert.deepEqual(cA.map((c) => [c.id, c.item]), [['C1', 'T1']]);
+  const inboxFor = (run) => run(['inbox', '--for', 'human']).items ?? run(['inbox', '--for', 'human']);
+  assert.ok(JSON.stringify(inboxFor(a.run)).includes('"conflict":"C1"'), 'Lea sees it');
+  assert.ok(JSON.stringify(inboxFor(B)).includes('"conflict":"C1"'), 'Greg sees it');
+  B(['conflict', 'resolve', 'C1', '-m', 'w2 takes it, Lea agreed']);
+  a.run(['plan', 'sync']);
+  assert.deepEqual(a.run(['conflict', 'list']), []);
+  assert.equal(a.run(['conflict', 'list', '--all'])[0].note, 'w2 takes it, Lea agreed');
+  fs.rmSync(remoteDir, { recursive: true, force: true });
+});
+
+test('a remote numbers a push again only when someone wrote in between; a repeated push keeps its numbers', async () => {
+  const { dirRemote } = await import('../src/remotes/dir.mjs');
+  const { conflictsOf } = await import('../src/sync.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-remote-'));
+  const r = dirRemote({ path: dir });
+  const e = (id, seq, extra = {}) => ({ id, seq, type: 'task.note', task: 'T1', actor: { id: 'x', person: 'p@x' }, data: {}, ...extra });
+  assert.deepEqual(r.push('p', [e('a', 1), e('b', 2)], 0).map((x) => x.seq), [1, 2]);
+  assert.deepEqual(r.push('p', [e('c', 3)], 1).map((x) => x.seq), [3], 'based on 1, but 2 is there: after it');
+  assert.deepEqual(r.push('p', [e('b', 2)], 0).map((x) => x.seq), [2], 'already there');
+  assert.deepEqual(r.pull('p', 1).map((x) => x.id), ['b', 'c']);
+  // notes add, they do not conflict; status changes by two people do; one person's do not
+  const st = (id, person) => e(id, 0, { type: 'task.status', actor: { id: 'x', person } });
+  assert.deepEqual(conflictsOf([e('n1', 0)], [e('n2', 0)]), []);
+  assert.equal(conflictsOf([st('s1', 'p@x')], [st('s2', 'q@x')]).length, 1);
+  assert.deepEqual(conflictsOf([st('s1', 'p@x')], [st('s2', 'p@x')]), []);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
