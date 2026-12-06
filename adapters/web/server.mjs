@@ -57,7 +57,7 @@ import crypto from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { knownRoots, listPlanIds, readEvents, eventsPath, readConfig, initRoot, resolveActor } from '../../src/store.mjs';
-import { brief, HUMAN } from '../../src/core.mjs';
+import { brief, HUMAN, isPersonId } from '../../src/core.mjs';
 import { attentionOf, liveAgent } from '../../src/attention.mjs';
 import { humanAction, ACTIONS, saveCoordinatorHarness } from '../../src/actions.mjs';
 import { AGENT_KINDS, modelMenu, launcherConfig, launchNewCoordinator, coordinatorName } from '../../src/launch.mjs';
@@ -368,7 +368,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     const runs = activeRuns(root, id);
     for (const tid of st.order) {
       const t = st.tasks[tid];
-      if (t.status !== 'in_progress' || t.children.length || !t.owner || t.owner === HUMAN) continue;
+      if (t.status !== 'in_progress' || t.children.length || !t.owner || isPersonId(t.owner)) continue;
       if (liveAgent(lv, { ...st, root }, t.owner)) continue;
       const actor = st.actors[t.owner];
       if (actor && !lv.local(actor)) out[tid] = 'elsewhere';

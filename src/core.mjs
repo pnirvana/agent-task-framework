@@ -9,6 +9,8 @@ export const PROTOCOL_VERSION = 1;
  * started by hand defaults to the user's name too, and a wait skips the actor's own events.
  */
 export const HUMAN = 'human';
+/** A person rather than an agent: `human`, or someone's email (docs/team-plans.md). */
+export const isPersonId = (x) => x === HUMAN || (typeof x === 'string' && x.includes('@'));
 
 /**
  * Relayed decisions (§13.3): the human said it in the coordinator's chat and the
@@ -16,6 +18,8 @@ export const HUMAN = 'human';
  * the coordinator. Folded entries carry `relayed`, and count as the human's decision.
  */
 const relayOf = (d) => (d?.relayed?.from ? { relayed: { from: d.relayed.from, quote: d.relayed.quote ?? '', via: d.relayed.via ?? 'chat' } } : {});
+/** The person an event was written for (docs/team-plans.md: the trace), on folded entries. */
+const personOf = (ev) => (ev.actor?.person ? { person: ev.actor.person } : {});
 /** Did the human make this note / decision (directly, or relayed by the coordinator)? */
 export const byHuman = (n) => n?.actor === HUMAN || n?.relayed?.from === HUMAN;
 export const PLAN_STATUSES = ['active', 'paused', 'completed', 'failed', 'cancelled'];
@@ -165,7 +169,7 @@ function foldInto(plan, events) {
       // one derive() listed without events (an assignee) writes now: seen from here on
       if (plan.actors[ev.actor.id]?.inferred) delete plan.actors[ev.actor.id];
       const a = (plan.actors[ev.actor.id] ??= { id: ev.actor.id, first_seen: ev.ts });
-      Object.assign(a, pick(ev.actor, ['role', 'harness', 'ctx']), { last_seen: ev.ts });
+      Object.assign(a, pick(ev.actor, ['role', 'harness', 'ctx', 'person']), { last_seen: ev.ts });
       if (ev.actor.role !== undefined) delete a.role_inferred; // its own now, not derive()'s
     }
     const d = ev.data || {};
@@ -186,9 +190,9 @@ function foldInto(plan, events) {
     // nobody's until someone takes them up; each answered on its own
     if (ev.type.startsWith('question.')) {
       const q = d.id && plan.fquestions[d.id];
-      const entry = { seq: ev.seq, ts: ev.ts, actor: ev.actor?.id ?? null, ...relayOf(d) };
+      const entry = { seq: ev.seq, ts: ev.ts, actor: ev.actor?.id ?? null, ...personOf(ev), ...relayOf(d) };
       if (ev.type === 'question.asked' && isQuestionId(d.id) && !q) {
-        plan.fquestions[d.id] = { id: d.id, seq: ev.seq, ts: ev.ts, actor: entry.actor, message: d.message ?? '', for: d.for ?? null, links: Array.isArray(d.links) ? d.links : [], status: 'open', answer: null, history: [] };
+        plan.fquestions[d.id] = { id: d.id, seq: ev.seq, ts: ev.ts, actor: entry.actor, ...personOf(ev), message: d.message ?? '', for: d.for ?? null, links: Array.isArray(d.links) ? d.links : [], status: 'open', answer: null, history: [] };
         plan.forder.push(d.id);
       } else if (!q) plan.warnings.push(`seq ${ev.seq}: ${ev.type} for unknown question ${d.id}`);
       else if (ev.type === 'question.updated') {
@@ -221,7 +225,7 @@ function foldInto(plan, events) {
           Object.assign(plan, pick(d, PLAN_FIELDS));
           break;
         case 'plan.note': {
-          const n = { seq: ev.seq, ts: ev.ts, actor: ev.actor?.id ?? null, kind: d.kind || 'info', message: d.message ?? '', for: d.for ?? null, ...relayOf(d) };
+          const n = { seq: ev.seq, ts: ev.ts, actor: ev.actor?.id ?? null, ...personOf(ev), kind: d.kind || 'info', message: d.message ?? '', for: d.for ?? null, ...relayOf(d) };
           plan.notes.push(n);
           if (n.kind === 'checkpoint') plan.checkpoint = n;
           break;
@@ -261,7 +265,7 @@ function foldInto(plan, events) {
       continue;
     }
     t.updated_at = ev.ts;
-    const entry = { seq: ev.seq, ts: ev.ts, actor: ev.actor?.id ?? null, ...relayOf(d) };
+    const entry = { seq: ev.seq, ts: ev.ts, actor: ev.actor?.id ?? null, ...personOf(ev), ...relayOf(d) };
 
     switch (ev.type) {
       case 'task.updated':
@@ -501,7 +505,7 @@ export function derive(plan) {
     a.owned = plan.order.filter((id) => tasks[id].owner === a.id && !tasks[id].children.length);
     // no role written yet (e.g. assigned but not started): derive one for display
     if (!a.role) {
-      const role = plan.coordinator === a.id ? 'coordinator' : a.owned.length || a.packages.length || a.tasks.length ? 'subagent' : null;
+      const role = plan.coordinator === a.id ? 'coordinator' : isPersonId(a.id) ? 'human' : a.owned.length || a.packages.length || a.tasks.length ? 'subagent' : null;
       if (role) Object.assign(a, { role, role_inferred: true });
     }
   }
@@ -546,7 +550,7 @@ export function attentionFor(plan, actorId, role) {
       // `answered`: its question was answered; `start`: ready, e.g. next in a package)
       // (after the human's input on the task is handled: that comes first, as `human`)
       // (not for the human's own tasks: nobody starts an agent for those)
-      else if (t.owner && t.owner !== actorId && t.owner !== HUMAN && !busy.has(t.owner) && !t.human_input.length) {
+      else if (t.owner && t.owner !== actorId && !isPersonId(t.owner) && !busy.has(t.owner) && !t.human_input.length) {
         if (t.ready) out.push({ task: id, reason: t.changes_requested ? 'changes' : 'start' });
         else if (t.can_resume) out.push({ task: id, reason: 'unblocked' });
         else if (t.answered) out.push({ task: id, reason: 'answered' });
@@ -607,15 +611,16 @@ export function driverInbox(plan) {
 }
 
 /**
- * The human's own tasks (assigned to `human`): things they do (tell a team, request
- * access), not questions. Open leaves, in plan order, each with the tasks that wait on it.
- * Frontends list them apart from what needs the human now (driverInbox), and notify once.
+ * The human's own tasks (assigned to `human`, or to `me`: their email): things they do
+ * (tell a team, request access), not questions. Open leaves, in plan order, each with the
+ * tasks that wait on it. Frontends list them apart from what needs the human now
+ * (driverInbox), and notify once.
  */
-export function humanTasks(plan) {
+export function humanTasks(plan, me = null) {
   const items = [];
   for (const id of plan.order) {
     const t = plan.tasks[id];
-    if (t.children.length || t.owner !== HUMAN || TERMINAL.has(t.status) || t.status === 'review') continue;
+    if (t.children.length || !(t.owner === HUMAN || (me && t.owner === me)) || TERMINAL.has(t.status) || t.status === 'review') continue;
     const waiting = plan.order.filter((x) => plan.tasks[x].waiting_on?.includes(id) || (plan.tasks[x].status === 'blocked' && plan.tasks[x].blocked_on.includes(id)));
     const since = [...t.history].reverse().find((h) => h.type === 'assigned')?.ts ?? t.created_at;
     items.push({ kind: 'your-task', for: 'human', task: id, ts: since, actor: t.created_by, message: t.description || t.title, waiting });

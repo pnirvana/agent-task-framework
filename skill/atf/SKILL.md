@@ -371,6 +371,9 @@ you delegate, a plan can hold items that belong to the team rather than to anyon
 - **Feature-level tasks** (`atf add "…" --feature`): the team's, e.g. "clarify the fee
   rules with finance". For a person (`--assign`), or nobody's until a person takes it
   up: never dispatch one nobody asked you to.
+- **People** are named by email or by a short name your person configured (`--for greg`,
+  `--assign greg`); `human` is your own person. Every event records the person it was
+  written for, so the plan shows who did what.
 - **Links** (`--link raised-by:T7`, `answers:Q2`, `replaces:T3`, `relates:T9`, on `atf
   add`, `atf edit`, `atf question ask|link`): let anyone follow a thread later.
   `atf show` and `atf question show` list them both ways.

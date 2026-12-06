@@ -34,6 +34,16 @@ export const USER_TEMPLATE = `# ATF: your own settings (atf config shows the fil
 # Everything is optional: uncomment what you want to change. The cockpit edits this file
 # too (Settings: the , key in atf-web), keeping your comments.
 
+[person]
+# Who you are: every event of a plan records your email (what you, your coordinator and
+# your agents did). git's user.email / user.name come first; these only when git has none.
+# email = "you@example.com"
+# name = "Your Name"
+
+[people]
+# Short names for others, for --for and --assign (until a shared plan's store holds them):
+# greg = "greg@example.com"
+
 [web]
 # theme = "macchiato"   # the cockpit's default (a browser can pick its own): macchiato, mocha,
 #                       # frappe, latte, intellij-dark, intellij-light, darcula, intellij-classic,

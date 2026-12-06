@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { driverInbox } from '../../src/core.mjs';
 import { loadPlan } from '../../src/store.mjs';
 import { harnessWhere } from '../../src/permissions.mjs';
+import { currentPerson, forMe } from '../../src/person.mjs';
 import { attachLive, attachStatus, permissionsVia } from './live.mjs';
 
 const ATF_CLI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../bin/atf.mjs');
@@ -75,7 +76,8 @@ export default async function run({ joinSession }) {
     if (!arm) return { arm, items: [] };
     try {
       const s = loadPlan(arm.root, arm.plan);
-      const all = driverInbox(s).filter((i) => i.for === 'human');
+      const me = currentPerson(arm.root);
+      const all = driverInbox(s).filter((i) => forMe(i.for, me));
       // the plan's own requests (its questions, "finished") are one entry, `plan`: one reply
       // in the chat answers all open plan questions
       // (a feature-level question, Q2, is an entry of its own, as a task's: /peek Q2)

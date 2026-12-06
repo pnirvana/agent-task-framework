@@ -63,6 +63,7 @@ import {
 import { readConfigFile, writeConfigFile } from '../src/toml.mjs';
 import { configPlaces, initConfigFile, pluginConfigDir, userConfigDir } from '../src/config.mjs';
 import { agentsFor, agentsText } from '../src/agents.mjs';
+import { currentPerson, resolvePerson, personName, showPersons } from '../src/person.mjs';
 
 const HELP = `atf — Agent Task Framework
 
@@ -360,9 +361,29 @@ function scopeRoots() {
 }
 
 let FLAGS;
+// ---------- people (docs/team-plans.md) ----------
+let ROOT = null; // the project ctx() found: who "you" are is asked there (git config)
+let VIEW = null; // the plan being shown: whether agents carry their person
+const meHere = () => currentPerson(ROOT ?? process.cwd());
+const view = (state) => (state && (VIEW = state), state);
+/**
+ * An actor or person as shown: a person by email as their short name (greg), an agent
+ * with its person (greg/w1) once the plan has another person than you in it (or is not
+ * yours), else as written.
+ */
+function shown(id, person = null) {
+  if (!id) return id ?? '?';
+  if (String(id).includes('@')) return personName(id, meHere());
+  person ??= VIEW?.actors?.[id]?.person ?? null;
+  if (!person || !VIEW || !showPersons(VIEW, meHere())) return id;
+  const n = personName(person, meHere());
+  return id === HUMAN ? n : `${n}/${id}`;
+}
+
 function ctx({ needPlan = true } = {}) {
   const root = findRoot();
   if (!root) die('no .atf directory found (run `atf init`, or set ATF_DIR)');
+  ROOT = root;
   const planId = FLAGS.plan || getCurrentPlan(root);
   if (needPlan) {
     if (!planId) die('no current plan (use --plan, $ATF_PLAN, or `atf plan new`)');
@@ -543,8 +564,8 @@ function treeOrder(state) {
   return treeRows(state).map((r) => r.id);
 }
 function ownerLabel(t) {
-  if (t.assignee) return cyan(`@${t.assignee}`);
-  if (t.owner) return dim(cyan(`@${t.owner}`)); // inherited from the work package
+  if (t.assignee) return cyan(`@${shown(t.assignee)}`);
+  if (t.owner) return dim(cyan(`@${shown(t.owner)}`)); // inherited from the work package
   return '';
 }
 function renderTaskLine(t, state, prefix = '') {
@@ -570,6 +591,7 @@ function breadcrumb(t, state) {
   return t.path.map((id) => `${id} ${state.tasks[id].title}`).join(' › ');
 }
 function renderStatus(state) {
+  view(state);
   const pct = Math.round(state.progress * 100);
   const width = 24;
   const fill = Math.round((pct / 100) * width);
@@ -620,7 +642,7 @@ function renderActorLine(a, state) {
   const done = owned.filter((t) => t.status === 'done').length;
   const active = owned.filter((t) => !TERMINAL.has(t.status) && t.status !== 'todo').map((t) => `${t.id}(${t.status})`);
   const pk = a.packages.length ? ` packages ${a.packages.join(',')}` : '';
-  return `  ${cyan(a.id)} ${dim(a.role || '')}${pk} · ${done}/${owned.length} done${active.length ? ' · ' + active.join(' ') : ''} ${a.last_seen ? dim(`seen ${ago(a.last_seen)}`) : dim('not started')}`;
+  return `  ${cyan(shown(a.id, a.person))} ${dim(a.role || '')}${pk} · ${done}/${owned.length} done${active.length ? ' · ' + active.join(' ') : ''} ${a.last_seen ? dim(`seen ${ago(a.last_seen)}`) : dim('not started')}`;
 }
 /**
  * The plan's harness after --harness / --coordinator-model / --coordinator-thinking /
@@ -658,8 +680,8 @@ const harnessText = (h) =>
 function renderQuestionLine(q) {
   const st = { open: yellow('open'), answered: green('answered'), dropped: dim('dropped') }[q.status];
   const links = (q.links ?? []).map((l) => `${l.rel} ${l.to}`).join(', ');
-  const by = (a) => (a.relayed ? `${magenta(a.relayed.from)} ${dim('via ' + a.actor)}` : cyan(a.actor ?? '?'));
-  return `${bold(q.id)} ${st}${q.for ? magenta(` for ${q.for}`) : dim(" nobody's yet")}  ${q.message}${links ? dim(`  (${links})`) : ''}${q.answer ? `\n   ${dim(q.status === 'dropped' ? 'dropped by' : 'answered by')} ${by(q.answer)}: ${q.answer.message}` : ''}`;
+  const by = (a) => (a.relayed ? `${magenta(shown(a.relayed.from, a.person))} ${dim('via ' + shown(a.actor, a.person))}` : cyan(shown(a.actor, a.person)));
+  return `${bold(q.id)} ${st}${q.for ? magenta(` for ${shown(q.for)}`) : dim(" nobody's yet")}  ${q.message}${links ? dim(`  (${links})`) : ''}${q.answer ? `\n   ${dim(q.status === 'dropped' ? 'dropped by' : 'answered by')} ${by(q.answer)}: ${q.answer.message}` : ''}`;
 }
 /** Links of an item, both ways: "raised-by T7 …", "T9 answers this …". */
 function linkLines(item, state) {
@@ -671,16 +693,18 @@ function linkLines(item, state) {
   ];
 }
 function renderQuestion(q, state) {
-  const L = [renderQuestionLine(q), dim(`asked by ${q.actor ?? '?'}, ${ago(q.ts)}`)];
+  view(state);
+  const L = [renderQuestionLine(q), dim(`asked by ${shown(q.actor, q.person)}, ${ago(q.ts)}`)];
   const ll = linkLines(q, state);
   if (ll.length) L.push('', bold('links:'), ...ll);
   const waiting = state.order.filter((id) => state.tasks[id].blocked_on.includes(q.id));
   if (waiting.length) L.push('', `${bold('waiting on it:')} ${waiting.join(', ')}`);
-  if (q.history.length) L.push('', bold('history:'), ...q.history.map((h) => `  ${dim(h.ts.slice(0, 16).replace('T', ' '))} ${cyan(h.actor ?? '?')} ${h.type === 'for' ? `for ${h.for ?? 'nobody'}` : 'reopened'}${h.message ? dim(' — ' + h.message) : ''}`));
+  if (q.history.length) L.push('', bold('history:'), ...q.history.map((h) => `  ${dim(h.ts.slice(0, 16).replace('T', ' '))} ${cyan(shown(h.actor, h.person))} ${h.type === 'for' ? `for ${h.for ? shown(h.for) : 'nobody'}` : 'reopened'}${h.message ? dim(' — ' + h.message) : ''}`));
   return L.join('\n');
 }
 
 function renderPlan(state) {
+  view(state);
   const L = [renderStatus(state).split('\n').slice(0, 3).join('\n')];
   L.push(dim(`created ${state.created_at?.slice(0, 16).replace('T', ' ')} by ${state.created_by ?? '?'} · updated ${ago(state.updated_at)} · ${state.parent_review ? 'parent_review: parents with criteria are reviewed when their subtasks are done' : 'parents are containers (atf plan update --parent-review on)'}`));
   if (state.status_message) L.push('', bold('status: ') + state.status_message);
@@ -689,9 +713,9 @@ function renderPlan(state) {
   if (state.checkpoint) L.push('', bold('plan checkpoint') + dim(` (${state.checkpoint.actor ?? '?'}, ${ago(state.checkpoint.ts)}):`), state.checkpoint.message);
   if (state.questions?.length) L.push('', bold('open questions for the human:'), ...state.questions.map((q) => `  ${q.message}`));
   const pnotes = state.notes.filter((n) => n.kind !== 'checkpoint' && !(state.questions ?? []).includes(n));
-  if (pnotes.length) L.push('', bold('plan notes:'), ...pnotes.slice(-10).map((n) => `  ${n.kind !== 'info' ? yellow(`[${n.kind}] `) : ''}${cyan(n.actor ?? '?')}: ${n.message}`));
+  if (pnotes.length) L.push('', bold('plan notes:'), ...pnotes.slice(-10).map((n) => `  ${n.kind !== 'info' ? yellow(`[${n.kind}] `) : ''}${cyan(shown(n.actor, n.person))}: ${n.message}`));
   if (state.harness?.kind) L.push('', `${bold('harness:')} ${harnessText(state.harness)}`);
-  if (state.session) L.push('', `${bold('coordinator session:')} ${cyan(state.session.actor ?? '?')} ${state.session.kind ?? ''} ${dim(state.session.ref)}`);
+  if (state.session) L.push('', `${bold('coordinator session:')} ${cyan(shown(state.session.actor))} ${state.session.kind ?? ''} ${dim(state.session.ref)}`);
   L.push(...featureLines(state));
   const settled = (state.forder ?? []).map((id) => state.fquestions[id]).filter((q) => q.status !== 'open');
   if (settled.length) L.push('', bold('settled questions:'), ...settled.map((q) => '  ' + renderQuestionLine(q)));
@@ -701,7 +725,7 @@ function renderPlan(state) {
   const notes = state.order.flatMap((id) => state.tasks[id].notes.map((n) => ({ ...n, task: id })));
   for (const [kind, title] of [['decision', 'decisions'], ['question', 'open questions'], ['warning', 'warnings']]) {
     const ns = notes.filter((n) => n.kind === kind);
-    if (ns.length) L.push('', bold(title + ':'), ...ns.map((n) => `  ${n.task} ${cyan(n.actor ?? '')}: ${n.message}`));
+    if (ns.length) L.push('', bold(title + ':'), ...ns.map((n) => `  ${n.task} ${cyan(shown(n.actor, n.person))}: ${n.message}`));
   }
   const arts = state.order.flatMap((id) => state.tasks[id].artifacts.map((x) => ({ ...x, task: id })));
   if (arts.length) L.push('', bold('artifacts:'), ...arts.map((x) => `  ${x.task} ${x.kind}: ${x.ref}${x.description ? dim(' — ' + x.description) : ''}`));
@@ -739,17 +763,18 @@ function liveLines(t, runs, indent = '  ') {
   return L;
 }
 function renderTask(t, state) {
+  view(state);
   const L = [];
   if (t.path.length) L.push(dim(breadcrumb(t, state) + ' ›'));
   L.push(`${bold(t.id)} ${badge(t.rollup_status ?? t.status)}  ${bold(t.title)}`);
-  if (t.assignee) L.push(`assignee: ${cyan(t.assignee)}${t.children.length ? dim(' (owns this work package)') : ''}`);
+  if (t.assignee) L.push(`assignee: ${cyan(shown(t.assignee))}${t.children.length ? dim(' (owns this work package)') : ''}`);
   if (t.agent) L.push(`agent:    ${magenta(t.agent)} ${dim('(agent definition to run it with)')}`);
   if (t.model || t.thinking) L.push(`model:    ${magenta([t.model, t.thinking && `thinking ${t.thinking}`].filter(Boolean).join(', '))} ${dim('(from the model menu: atf models)')}`);
   if (t.reviewer) L.push(`reviewer: ${magenta(t.reviewer)} ${dim('(must approve it, not the coordinator)')}`);
   else if (t.review) L.push(`review:   ${magenta('required')} ${dim(`(finish with atf review ${t.id} -m "what to check", not done)`)}`);
   if (t.feature) L.push(`feature:  ${yellow(t.owner ? 'the team\'s' : 'the team\'s, nobody\'s yet')} ${dim('(feature level: not part of anyone\'s work)')}`);
   if (t.origin) L.push(`follow-up of: ${t.origin} ${dim(state.tasks[t.origin]?.title ?? '')}`);
-  if (!t.assignee && t.owner) L.push(`owner:    ${cyan(t.owner)} ${dim(`(via package ${[...t.path].reverse().find((id) => state.tasks[id].assignee)})`)}`);
+  if (!t.assignee && t.owner) L.push(`owner:    ${cyan(shown(t.owner))} ${dim(`(via package ${[...t.path].reverse().find((id) => state.tasks[id].assignee)})`)}`);
   if (t.followups?.length) L.push(`follow-ups:   ${t.followups.map((id) => `${id}(${state.tasks[id].status})`).join(', ')}`);
   if (t.children.length)
     L.push(`subtasks: ${t.children.map((id) => `${id}(${state.tasks[id].rollup_status ?? state.tasks[id].status}${state.tasks[id].owner && state.tasks[id].owner !== t.owner ? ' @' + state.tasks[id].owner : ''})`).join(', ')}`);
@@ -767,7 +792,7 @@ function renderTask(t, state) {
     for (const a of t.attempts) {
       const cur = a === t.attempts[t.attempts.length - 1];
       if (a.instructions) L.push(`  ${bold(`${a.n}.`)} ${dim(`instructions from ${a.by ?? '?'}:`)} ${cur && t.changes_requested ? magenta(a.instructions) : a.instructions}`);
-      const who = a.actors.length ? a.actors.join(', ') : null;
+      const who = a.actors.length ? a.actors.map((x) => shown(x)).join(', ') : null;
       const end = a.ended ? (a.ended.stopped ? `stopped while ${a.ended.status}` : a.ended.status) : a.started_at ? 'in progress' : 'not started';
       L.push(`  ${a.instructions ? '   ' : bold(`${a.n}.`) + ' '}${who ? cyan(who) + ' ' : ''}${end === 'failed' ? red(end) : dim(end)}${a.ended?.message ? dim(' — ') + a.ended.message : ''}`);
     }
@@ -781,27 +806,27 @@ function renderTask(t, state) {
     L.push('', bold('checkpoint') + dim(` (${t.checkpoint.actor ?? '?'}, ${ago(t.checkpoint.ts)}):`), t.checkpoint.message);
   if (t.result) L.push('', bold('result:'), t.result);
   const sess = Object.values(t.sessions || {});
-  if (sess.length || t.resume) L.push('', bold('agent context:') + dim(` resume policy ${t.resume_policy}`), ...sess.map((x) => `  ${cyan(x.actor ?? '?')} ${x.kind ?? ''} session ${dim(x.ref)}`));
+  if (sess.length || t.resume) L.push('', bold('agent context:') + dim(` resume policy ${t.resume_policy}`), ...sess.map((x) => `  ${cyan(shown(x.actor))} ${x.kind ?? ''} session ${dim(x.ref)}`));
   const outputs = t.artifacts.filter((a) => !a.live && !a.cmd); // live files and runs: under live
   if (outputs.length) L.push('', bold('artifacts:'), ...outputs.map((a) => `  ${a.kind}: ${a.ref}${a.description ? dim(' — ' + a.description) : ''}`));
   const ll = liveLines(t, state.runs || []);
   if (ll.length) L.push('', bold('live:'), ...ll);
-  if (t.notes.length) L.push('', bold('notes:'), ...t.notes.map((n) => `  ${dim(n.ts.slice(11, 19))} ${n.kind !== 'info' ? yellow(`[${n.kind}] `) : ''}${n.relayed ? quoteOf(n.relayed) + (n.message !== n.relayed.quote ? dim(' → ') + n.message : '') : (n.actor ? cyan(n.actor) + ': ' : '') + n.message}`));
+  if (t.notes.length) L.push('', bold('notes:'), ...t.notes.map((n) => `  ${dim(n.ts.slice(11, 19))} ${n.kind !== 'info' ? yellow(`[${n.kind}] `) : ''}${n.relayed ? quoteOf(n.relayed) + (n.message !== n.relayed.quote ? dim(' → ') + n.message : '') : (n.actor ? cyan(shown(n.actor, n.person)) + ': ' : '') + n.message}`));
   const hist = t.history.slice(-8);
   if (hist.length) {
     L.push('', bold('recent activity:'));
     for (const h of hist) {
       const what =
         h.type === 'status' ? `${h.from} → ${h.to}` : h.type === 'assigned' ? `assigned ${h.assignee ?? '(none)'}` : h.type === 'step' || h.type === 'steps' ? h.type : `progress${h.percent != null ? ` ${h.percent}%` : ''}`;
-      L.push(`  ${dim(h.ts.slice(11, 19))} ${h.relayed ? magenta('human') + dim(' via ') + cyan(h.actor) + ' ' : h.actor ? cyan(h.actor) + ' ' : ''}${what}${h.relayed ? dim(` — “${h.relayed.quote}”`) : ''}${h.message && h.message !== h.relayed?.quote ? dim(' — ' + h.message) : ''}`);
+      L.push(`  ${dim(h.ts.slice(11, 19))} ${h.relayed ? magenta(shown(HUMAN, h.person)) + dim(' via ') + cyan(shown(h.actor, h.person)) + ' ' : h.actor ? cyan(shown(h.actor, h.person)) + ' ' : ''}${what}${h.relayed ? dim(` — “${h.relayed.quote}”`) : ''}${h.message && h.message !== h.relayed?.quote ? dim(' — ' + h.message) : ''}`);
     }
   }
   return L.join('\n');
 }
 function renderEvent(e) {
   const d = e.data || {};
-  if (e.type.startsWith('question.')) return `${dim(`#${e.seq} ${e.ts.slice(11, 19)}`)} ${cyan(e.actor?.id ?? '?')} ${bold(e.type)} ${d.id} ${[d.for !== undefined ? `for ${d.for ?? 'nobody'}` : null, d.links?.length ? d.links.map((l) => `${l.rel} ${l.to}`).join(', ') : null, d.relayed ? `the human: “${d.relayed.quote}”` : null, d.message].filter(Boolean).join(' · ')}`;
-  if (e.type === 'plan.review') return `${dim(`#${e.seq} ${e.ts.slice(11, 19)}`)} ${cyan(e.actor?.id ?? '?')} ${bold('review submitted')} ${d.summary ?? ''}`;
+  if (e.type.startsWith('question.')) return `${dim(`#${e.seq} ${e.ts.slice(11, 19)}`)} ${cyan(shown(e.actor?.id, e.actor?.person))} ${bold(e.type)} ${d.id} ${[d.for !== undefined ? `for ${d.for ? shown(d.for) : 'nobody'}` : null, d.links?.length ? d.links.map((l) => `${l.rel} ${l.to}`).join(', ') : null, d.relayed ? `the human: “${d.relayed.quote}”` : null, d.message].filter(Boolean).join(' · ')}`;
+  if (e.type === 'plan.review') return `${dim(`#${e.seq} ${e.ts.slice(11, 19)}`)} ${cyan(shown(e.actor?.id, e.actor?.person))} ${bold('review submitted')} ${d.summary ?? ''}`;
   const upd = e.type === 'task.updated' ? Object.entries(d).map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(',') : typeof v === 'object' && v ? JSON.stringify(v) : v}`).join(' ') : null;
   const bits = [
     d.status,
@@ -813,7 +838,7 @@ function renderEvent(e) {
     d.fresh ? 'fresh' : null,
     d.early?.length ? `early (${d.early.join(',')} not done)` : null,
     d.percent != null ? `${d.percent}%` : null,
-    d.assignee !== undefined ? `→ ${d.assignee ?? '(none)'}` : null,
+    d.assignee !== undefined ? `→ ${d.assignee ? shown(d.assignee) : '(none)'}` : null,
     upd,
     e.type === 'task.updated' ? null : d.title,
     d.phase ? `snapshot ${d.phase}: ${(d.repos || []).map((r) => r.path).join(', ')}` : null,
@@ -822,7 +847,7 @@ function renderEvent(e) {
     d.message,
   ]
     .filter((x) => x !== undefined && x !== null && x !== '');
-  return `${dim(`#${e.seq} ${e.ts.slice(11, 19)}`)} ${cyan(e.actor?.id ?? '?')} ${bold(e.type)}${e.task ? ' ' + e.task : ''} ${bits.join(' · ')}`;
+  return `${dim(`#${e.seq} ${e.ts.slice(11, 19)}`)} ${cyan(shown(e.actor?.id, e.actor?.person))} ${bold(e.type)}${e.task ? ' ' + e.task : ''} ${bits.join(' · ')}`;
 }
 
 // ---------- briefs (§13.5) ----------
@@ -1171,7 +1196,8 @@ const commands = {
     const sub = pos.shift() || 'list';
     const { root, planId, actor } = ctx();
     const qOf = (st, id) => st.fquestions[canonItem(st, id)] ?? die(`unknown question: ${id ?? '(none given)'} (atf question list)`);
-    const forArg = (v) => (v === undefined ? undefined : v === '-' || v === '' || v === true ? null : String(v));
+    // a person: an email, a short name you gave ([people] in your config), or human (you)
+    const forArg = (v) => (v === undefined ? undefined : v === '-' || v === '' || v === true ? null : resolvePerson(String(v)));
     if (sub === 'list') {
       const st = loadPlan(root, planId);
       const qs = st.forder.map((id) => st.fquestions[id]).filter((q) => FLAGS.all || q.status === 'open');
@@ -1245,7 +1271,7 @@ const commands = {
       if (st.tasks[id]) die(`task exists: ${id}`);
       if (fields.deps?.includes(id)) die('task cannot depend on itself');
       const data = { title, ...fields };
-      if (FLAGS.assign) data.assignee = FLAGS.assign;
+      if (FLAGS.assign) data.assignee = resolvePerson(FLAGS.assign); // greg (a short name you gave) → greg@…
       // agents add tasks inside their own work package (to split work), not elsewhere
       if (!FLAGS.force && actor.role !== 'coordinator' && actor.role !== 'human') {
         const parent = data.parent && st.tasks[data.parent];
@@ -1278,13 +1304,14 @@ const commands = {
 
   assign(pos) {
     const { root, planId, actor } = ctx();
-    const who = pos[1] === '-' || pos[1] === undefined ? null : pos[1];
+    const who = pos[1] === '-' || pos[1] === undefined ? null : resolvePerson(pos[1]);
     const { state } = transact(root, planId, actor, (st) => {
       const t = requireTask(st, pos[0]);
       return [{ type: 'task.assigned', task: t.id, data: { assignee: who } }];
     });
     const t = requireTask(state, pos[0]);
-    out({ ok: true, task: t }, `${t.id} → ${who ?? '(unassigned)'}`);
+    view(state);
+    out({ ok: true, task: t }, `${t.id} → ${who ? shown(who) : '(unassigned)'}`);
   },
 
   next() {
@@ -1771,7 +1798,10 @@ const commands = {
         const st = loadPlan(root, id);
         if (st.status !== 'active') continue;
         // what needs someone now, then the human's own tasks (theirs to do, listed after)
-        for (const it of [...driverInbox(st), ...humanTasks(st)]) if (!FLAGS.for || it.for === FLAGS.for) items.push({ project: projectName(root), root, plan: id, plan_title: st.title, title: it.task ? st.tasks[it.task].title : null, ...it });
+        const me = currentPerson(root)?.email;
+        // --for human: yours (`human` or your email); --for greg: theirs
+        const wanted = (x) => !FLAGS.for || (FLAGS.for === HUMAN ? x === HUMAN || (me && x === me) : x === resolvePerson(FLAGS.for));
+        for (const it of [...driverInbox(st), ...humanTasks(st, me)]) if (wanted(it.for)) items.push({ project: projectName(root), root, plan: id, plan_title: st.title, title: it.task ? st.tasks[it.task].title : null, ...it });
       }
     items.sort((a, b) => (a.kind === 'your-task') - (b.kind === 'your-task') || (a.ts || '').localeCompare(b.ts || ''));
     const color = { permission: yellow, review: magenta, 'your-review': magenta, question: red, 'plan-question': red, 'feature-question': red, 'plan-reply': cyan, failed: red, finished: green, 'your-task': cyan };
@@ -1895,7 +1925,7 @@ const commands = {
     }
     if (FLAGS.ready) ts = ts.filter((t) => t.ready);
     if (FLAGS.mine) ts = ts.filter((t) => t.owner === actor.id);
-    if (FLAGS.assignee) ts = ts.filter((t) => t.assignee === FLAGS.assignee);
+    if (FLAGS.assignee) ts = ts.filter((t) => t.assignee === resolvePerson(FLAGS.assignee));
     if (FLAGS.feature) ts = ts.filter((t) => t.feature);
     const filtered = FLAGS.status || FLAGS.ready || FLAGS.mine || FLAGS.assignee || FLAGS.feature;
     const prefixes = Object.fromEntries(treeRows(state).map((r) => [r.id, r.prefix]));
@@ -1917,6 +1947,7 @@ const commands = {
     const n = Number(FLAGS.limit || 30);
     const p = eventsPath(root, planId);
     const evs = readEvents(root, planId);
+    view(loadPlan(root, planId));
     const print = (list) => {
       for (const e of list) process.stdout.write((FLAGS.json ? JSON.stringify(e) : renderEvent(e)) + '\n');
     };
@@ -1982,6 +2013,7 @@ const commands = {
       return spoke > answered ? 'the human spoke to you and has no answer through ATF yet: before you end your turn, `atf plan reply "<your answer or result, in a sentence or two>"`, or, for a question, ask (`atf block <task> --for human` / `atf plan ask`): your chat alone is easily missed' : null;
     })();
     const finish = (st, attention, events, note) => {
+      view(st);
       fs.unwatchFile(p);
       if (!explicit) {
         writeCursor(root, planId, actor.id, st.last_seq); // seen up to here

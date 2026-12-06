@@ -9,6 +9,13 @@ import { fold, rollupStatus, findCycles } from '../src/core.mjs';
 
 const ATF = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'atf.mjs');
 
+// who "you" are (src/person.mjs: git's user.email): the same in every test, never the
+// machine's own git config (and set at all where git has none, e.g. in CI)
+const GITCONFIG = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'atf-git-')), 'gitconfig');
+fs.writeFileSync(GITCONFIG, '[user]\n\temail = lead@example.test\n\tname = Lea Lead\n');
+process.env.GIT_CONFIG_GLOBAL = GITCONFIG;
+process.env.GIT_CONFIG_NOSYSTEM = '1';
+
 function sandbox({ outline = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-test-'));
   // ATF_SESSIOND_SOCKET: never the user's own session daemon (a running one would make
@@ -2503,7 +2510,7 @@ n = 2
   const tpl = fs.readFileSync(made.file, 'utf8');
   assert.match(tpl, /^# tool = "git"$/m);
   assert.match(tpl, /^# terminal = \["toast", "bell", "progress"\]/m);
-  assert.deepEqual(parseToml(tpl), { web: {}, coordinator: {}, diff: {}, notify: {}, sessions: {} }, 'all defaults: nothing set');
+  assert.deepEqual(parseToml(tpl), { person: {}, people: {}, web: {}, coordinator: {}, diff: {}, notify: {}, sessions: {} }, 'all defaults: nothing set');
   fs.rmSync(path.join(plugin, 'config.toml'));
   assert.deepEqual(parseToml(fs.readFileSync(run(['config', 'init', 'plugin']).file, 'utf8')), {});
   // the project's: written by atf init, commented; ATF's own changes keep the comments
@@ -3996,4 +4003,48 @@ test('fold: feature-level questions, links both ways, a question nobody asked', 
   assert.deepEqual(s.fquestions.Q1.linked_from, [{ rel: 'relates', from: 'T1' }]);
   assert.ok(s.warnings.some((w) => w.includes('unknown question Q7')));
   assert.equal(s.tasks.T1.feature, true);
+});
+
+test('people (docs/team-plans.md): every event carries its person; git first, else [person]; short names; agents shown with their person once a second one is in', () => {
+  const { dir, env, run, runFail } = sandbox();
+  const planId = fs.readFileSync(path.join(dir, '.atf', 'current'), 'utf8').trim();
+  const events = () => fs.readFileSync(path.join(dir, '.atf', 'plans', planId, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  run(['add', 'Cancel an order']);
+  assert.ok(events().every((e) => e.actor.person === 'lead@example.test'), 'git user.email, on every event');
+  // nobody known: ATF does not write, and says how to set it
+  const noGit = path.join(dir, 'empty-gitconfig');
+  fs.writeFileSync(noGit, '');
+  assert.match(runFail(['add', 'x'], { GIT_CONFIG_GLOBAL: noGit }).error, /does not know who you are/);
+  // [person] in your config, when git has none; [people]: short names
+  fs.mkdirSync(path.join(dir, 'xdg-config', 'atf'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'xdg-config', 'atf', 'config.toml'), '[person]\nemail = "Tom@Example.test"\nname = "Tom Tester"\n\n[people]\ngreg = "greg@example.test"\n');
+  run(['note', 'T1', 'from tom'], { GIT_CONFIG_GLOBAL: noGit, ATF_ACTOR: 'w1', ATF_ROLE: 'subagent' });
+  assert.equal(events().at(-1).actor.person, 'tom@example.test');
+  const q = run(['question', 'ask', 'Fees?', '--for', 'greg']).question;
+  assert.equal(q.for, 'greg@example.test');
+  assert.deepEqual(run(['inbox', '--for', 'greg']).map((i) => i.question), ['Q1']);
+  assert.deepEqual(run(['inbox', '--for', 'human']), [], "greg's, not yours");
+  // a task for a person: theirs to do, never an agent's
+  run(['add', 'Ask finance', '--assign', 'greg']);
+  assert.equal(run(['show', 'T2']).assignee, 'greg@example.test');
+  assert.ok(!run(['wait', '--timeout', '300']).attention.some((a) => a.task === 'T2'));
+  run(['add', 'Write the summary', '--assign', 'lead@example.test']);
+  assert.deepEqual(run(['inbox', '--for', 'human']).map((i) => [i.kind, i.task]), [['your-task', 'T3']], 'your email is you');
+  // shown: with their person, since a second one wrote (tom's agent); the plan's people by name
+  const text = (args, extra = {}) => execFileSync('node', [ATF, ...args], { cwd: dir, env: { ...env, ...extra } }).toString();
+  const status = text(['status']);
+  assert.match(status, /@greg\b/);
+  assert.match(status, /greg human/, 'a person with a task is no subagent');
+  const log = text(['log']);
+  assert.match(log, /tom\/w1 task\.note/);
+  assert.match(log, /lea\/lead task\.created/);
+});
+
+test('people: a plan of yours alone shows its agents as before', () => {
+  const { dir, env, run } = sandbox();
+  run(['add', 'Cancel an order', '--assign', 'w1']);
+  run(['start', 'T1'], { ATF_ACTOR: 'w1', ATF_ROLE: 'subagent' });
+  const status = execFileSync('node', [ATF, 'status'], { cwd: dir, env }).toString();
+  assert.match(status, /@w1\b/);
+  assert.doesNotMatch(status, /lea\//);
 });

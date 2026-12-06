@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { fold, PROTOCOL_VERSION, reviewRefusal, parentTransitions } from './core.mjs';
 import { snapshotDrafts } from './changes.mjs';
+import { currentPerson, NO_PERSON } from './person.mjs';
 
 export const ROOT_NAME = '.atf';
 
@@ -179,6 +180,13 @@ export function withLock(root, planId, fn, timeoutMs = 10_000) {
  * Also refreshes state.json (a convenience snapshot for frontends).
  */
 export function transact(root, planId, actor, fn) {
+  // the trace (docs/team-plans.md): every event carries the email of the person it was
+  // written for, whoever wrote it (they, their coordinator, their agents)
+  if (!actor.person) {
+    const me = currentPerson(root);
+    if (!me) throw new Error(NO_PERSON);
+    actor = { ...actor, person: me.email };
+  }
   const res = withLock(root, planId, () => {
     const events = readEvents(root, planId);
     const state = fold(events);

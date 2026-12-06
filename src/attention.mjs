@@ -15,6 +15,7 @@
 // question in its prompt); `idle`/`done` that it finished its turn.
 import { TERMINAL, driverInbox, humanTasks, pendingPermissions, HUMAN } from './core.mjs';
 import { hasLiveWaiter } from './store.mjs';
+import { currentPerson, forMe, isPerson } from './person.mjs';
 
 export const STALE_MS = 90_000; // task in_progress but its agent idle for this long => flag
 export const WAITING_MS = 8000; // coordinator idle this long while its plan is active => waits for you
@@ -93,14 +94,17 @@ export function attentionOf(lv, p) {
   // --new` waiter: the pi extension, Copilot): then idling is how it waits for the plan
   if (st.status === 'active' && !finished && coord.live && idle(coord.live) && Date.now() - coord.live.since > WAITING_MS && !hasLiveWaiter(p.root, p.id, coord.id))
     mine.push(at({ kind: 'coordinator', actor: coord.id, pane: coord.live.handle, task: null, ts: new Date(coord.live.since).toISOString() }));
+  const me = currentPerson(p.root);
   for (const it of inboxOf(lv, p)) {
-    // a feature-level question for someone else is theirs: neither yours nor the coordinator's
-    if (it.kind === 'feature-question' && it.for !== HUMAN) continue;
+    // for you: `human`, or your email; for another person: theirs, neither yours nor the coordinator's
+    const yours = forMe(it.for, me);
+    // (a feature-level question is always for a person, by whatever name it was given)
+    if (!yours && (isPerson(it.for) || it.kind === 'feature-question')) continue;
     // items for the human, and the coordinator's own when no coordinator handles them
-    const human = it.for === HUMAN || !handles;
+    const human = yours || !handles;
     (human ? mine : queued).push(at(it));
   }
   // the human's own tasks: listed apart from what needs them now (and notified once)
-  const todos = humanTasks(st).map(at);
+  const todos = humanTasks(st, me?.email).map(at);
   return { mine, queued, coord, todos };
 }

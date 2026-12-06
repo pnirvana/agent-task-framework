@@ -29,6 +29,8 @@ export const SCOPES = {
  */
 export const SETTINGS = [
   // ---- yours
+  { scope: 'user', group: 'You', path: ['person', 'email'], type: 'text', default: '', label: 'Your email', help: 'Recorded on every event of your plans: what you, your coordinator and your agents did. Only used when git has no user.email.' },
+  { scope: 'user', group: 'You', path: ['person', 'name'], type: 'text', default: '', label: 'Your name', help: 'Shown for you. Only used when git has no user.name.' },
   { scope: 'user', group: 'The web UI', path: ['web', 'theme'], type: 'choice', choices: 'themes', default: 'macchiato', label: 'Theme', help: 'The cockpit’s colours, in every browser. Applies at once.' },
   { scope: 'user', group: 'The web UI', path: ['web', 'vi_mode'], type: 'bool', default: false, label: 'vi keys', help: 'vi keys in the page’s text fields (esc → normal mode; there ⏎ sends, esc cancels). Applies at once. The board’s own: herdr’s vi keys.' },
   { scope: 'user', group: 'New plans', path: ['coordinator', 'name'], type: 'text', default: 'hannibal', label: 'Coordinators’ name', help: 'What the coordinators ATF starts are called: their name on the plan, in its log and in the terminals (lowercase letters, digits, - _). For plans from now on; a plan keeps the coordinator it has.' },

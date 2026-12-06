@@ -24,6 +24,7 @@ import { fileURLToPath } from "node:url";
 import { Text, matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { driverInbox, humanTasks, brief } from "../../src/core.mjs";
 import { loadPlan, eventsPath } from "../../src/store.mjs";
+import { currentPerson, forMe } from "../../src/person.mjs";
 import { writeAgentStatus } from "../../src/live.mjs";
 
 const ATF_CLI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../bin/atf.mjs");
@@ -170,8 +171,9 @@ export default function (pi: any) {
 		} catch {
 			planState = null;
 		}
-		const its = planState ? driverInbox(planState).filter((i: any) => i.for === "human") : [];
-		todos = planState ? humanTasks(planState) : [];
+		const me = currentPerson(arm.root);
+		const its = planState ? driverInbox(planState).filter((i: any) => forMe(i.for, me)) : [];
+		todos = planState ? humanTasks(planState, me?.email ?? null) : [];
 		// the plan's own requests (its questions, "finished") are one entry, `plan`: one reply
 		// in the chat answers all open plan questions
 		// (a feature-level question, Q2, is an entry of its own, as a task's)
