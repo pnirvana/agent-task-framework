@@ -22,7 +22,7 @@ const LOG = process.env.ATF_COPILOT_LOG; // debugging: a file to log what the ex
 const log = (...a) => LOG && fs.appendFileSync(LOG, `${new Date().toISOString()} ${a.join(' ')}\n`);
 
 // as in adapters/pi/atf.ts
-const KIND_LABEL = { question: 'question', 'your-review': 'review', review: 'review', 'plan-question': 'question', 'plan-reply': 'answered', finished: 'finished', failed: 'failed' };
+const KIND_LABEL = { question: 'question', 'feature-question': 'question', 'your-review': 'review', review: 'review', 'plan-question': 'question', 'plan-reply': 'answered', finished: 'finished', failed: 'failed' };
 /** The first sentence of an agent's message (they are asked to lead with one). */
 const firstSentence = (s, max = 110) => {
   const flat = String(s ?? '').replace(/\s+/g, ' ').trim();
@@ -78,14 +78,16 @@ export default async function run({ joinSession }) {
       const all = driverInbox(s).filter((i) => i.for === 'human');
       // the plan's own requests (its questions, "finished") are one entry, `plan`: one reply
       // in the chat answers all open plan questions
-      const planIts = all.filter((i) => !i.task);
+      // (a feature-level question, Q2, is an entry of its own, as a task's: /peek Q2)
+      const own = (i) => i.task || i.question;
+      const planIts = all.filter((i) => !own(i));
       const qs = planIts.filter((i) => i.kind === 'plan-question');
       const items = all
-        .filter((i, k) => i.task || k === all.indexOf(planIts[0]))
+        .filter((i, k) => own(i) || k === all.indexOf(planIts[0]))
         .map((i) => {
-          const head = i.task ? i : qs[0] ?? i;
-          const more = !i.task && qs.length > 1 ? ` (+${qs.length - 1} more)` : '';
-          return { id: i.task ?? 'plan', label: KIND_LABEL[head.kind] ?? head.kind, text: firstSentence(head.message ?? (i.task ? s.tasks[i.task]?.title : '')) + more };
+          const head = own(i) ? i : qs[0] ?? i;
+          const more = !own(i) && qs.length > 1 ? ` (+${qs.length - 1} more)` : '';
+          return { id: i.task ?? i.question ?? 'plan', label: KIND_LABEL[head.kind] ?? head.kind, text: firstSentence(head.message ?? (i.task ? s.tasks[i.task]?.title : '')) + more };
         });
       return { arm, title: s.title, items };
     } catch (e) {

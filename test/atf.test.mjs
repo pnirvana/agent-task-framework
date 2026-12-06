@@ -3898,3 +3898,102 @@ test('permission requests from opencode: its request described; where an agent o
   const mine = run(['plan', 'new', 'Mine'], { ATF_ACTOR: 'hannibal' }).plan;
   assert.deepEqual(self.where(), { root, plan: mine, actor: 'hannibal', role: 'coordinator' });
 });
+
+test('feature level (docs/team-plans.md): questions with ids, answered on their own; the team\'s tasks; links both ways', () => {
+  const { run, runFail } = sandbox();
+  run(['add', 'Cancel an order', '--assign', 'tom']);
+  run(['add', 'Refunds']);
+  // a task's question promoted: asked at the feature level, linked to where it came from
+  const q1 = run(['question', 'ask', 'Does a partial cancellation refund the fees?', '--link', 'raised-by:T1']).question;
+  assert.equal(q1.id, 'Q1');
+  assert.equal(q1.for, null, "nobody's until someone takes it up");
+  assert.deepEqual(q1.links, [{ rel: 'raised-by', to: 'T1' }]);
+  run(['question', 'ask', 'Which provider API for refunds?']);
+  // nobody's: not in anyone's inbox; for a person: in theirs
+  let inbox = run(['inbox']);
+  assert.ok(!inbox.some((i) => i.kind === 'feature-question'));
+  run(['question', 'for', 'q1', 'greg']);
+  inbox = run(['inbox']);
+  assert.deepEqual(inbox.filter((i) => i.kind === 'feature-question').map((i) => [i.question, i.for]), [['Q1', 'greg']]);
+
+  // a task waits on the question, and can go on once it is answered
+  run(['start', 'T1'], { ATF_ACTOR: 'tom', ATF_ROLE: 'subagent' });
+  run(['block', 'T1', '-m', 'needs the fee rule', '--on', 'Q1']);
+  let t1 = run(['show', 'T1']);
+  assert.deepEqual(t1.blocked_on, ['Q1']);
+  assert.equal(t1.can_resume, false);
+  assert.ok(runFail(['block', 'T2', '-m', 'x', '--on', 'Q9']).error.includes('unknown task or question'));
+  const ans = run(['question', 'answer', 'Q1', 'No: fees are kept'], { ATF_ACTOR: 'human', ATF_ROLE: 'human' });
+  assert.equal(ans.question.status, 'answered');
+  assert.equal(ans.question.answer.actor, 'human');
+  assert.deepEqual(ans.unblocks, ['T1']);
+  t1 = run(['show', 'T1']);
+  assert.equal(t1.can_resume, true);
+  assert.deepEqual(t1.linked_from, [{ rel: 'raised-by', from: 'Q1' }], 'links are shown both ways');
+  // the other question stays open; one answer settles one question only
+  assert.deepEqual(run(['question', 'list']).map((q) => q.id), ['Q2']);
+  assert.ok(runFail(['question', 'answer', 'Q1', 'again']).error.includes('already answered'));
+  // the coordinator is told, and restarts the task
+  const w = run(['wait', '--timeout', '500']);
+  assert.ok(w.attention.some((a) => a.task === 'T1' && a.reason === 'unblocked'));
+  assert.ok(w.events.some((e) => e.type === 'question.answered'));
+
+  // the team's tasks: never dispatched or picked while nobody's
+  run(['add', 'Clarify the fee rules with finance', '--feature', '--link', 'raised-by:Q2']);
+  assert.equal(run(['show', 'T3']).feature, true);
+  assert.ok(!run(['wait', '--timeout', '500']).attention.some((a) => a.task === 'T3'), 'not dispatched');
+  run(['next'], { ATF_ACTOR: 'w9', ATF_ROLE: 'subagent' });
+  assert.equal(run(['show', 'T3']).status, 'todo', 'not picked by atf next');
+  assert.deepEqual(run(['list', '--feature']).map((t) => t.id), ['T3']);
+  assert.deepEqual(run(['question', 'show', 'Q2']).linked_from, [{ rel: 'raised-by', from: 'T3' }]);
+  // links: checked, replaced, cleared
+  assert.ok(runFail(['add', 'x', '--link', 'causes:T1']).error.includes('rel one of'));
+  assert.ok(runFail(['add', 'x', '--link', 'relates:T99']).error.includes('no task or question'));
+  run(['edit', 'T3', '--link', 'relates:T2']);
+  assert.deepEqual(run(['show', 'T3']).links, [{ rel: 'relates', to: 'T2' }]);
+  run(['edit', 'T3', '--link', '-']);
+  assert.deepEqual(run(['show', 'T3']).links, []);
+  // an agent asks its coordinator, not the team
+  assert.ok(runFail(['question', 'ask', 'hm'], { ATF_ACTOR: 'w1', ATF_ROLE: 'subagent' }).error.includes('coordinator'));
+  // dropped and reopened
+  run(['question', 'drop', 'Q2', '-m', 'we use the existing API']);
+  assert.equal(run(['question', 'show', 'Q2']).status, 'dropped');
+  run(['question', 'reopen', 'Q2']);
+  assert.equal(run(['question', 'show', 'Q2']).status, 'open');
+});
+
+test('feature-level questions on the board: yours under Needs you, answered there; someone else\'s not', async () => {
+  const { dir, run } = sandbox();
+  const { humanAction } = await import('../src/actions.mjs');
+  const { attentionOf } = await import('../src/attention.mjs');
+  const root = path.join(dir, '.atf');
+  const planId = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  run(['add', 'Cancel an order']);
+  run(['question', 'ask', 'Fees on partial cancellations?', '--for', 'human', '--link', 'raised-by:T1']);
+  run(['question', 'ask', 'Which provider API?', '--for', 'marc']);
+  run(['question', 'ask', 'Nobody asked yet']);
+  // no coordinator runs (it would take the coordinator's items): still only the human's question
+  const lv = { known: true, local: () => true, agent: () => null };
+  const mine = attentionOf(lv, { root, id: planId, st: run(['plan', 'show']), key: 'k' }).mine.filter((i) => i.kind === 'feature-question');
+  assert.deepEqual(mine.map((i) => i.question), ['Q1']);
+  assert.equal(humanAction(root, planId, 'answer-question', { id: 'Q1' }).ok, false, 'an answer needs text');
+  assert.equal(humanAction(root, planId, 'answer-question', { id: 'Q1', message: 'kept' }).ok, true);
+  assert.equal(humanAction(root, planId, 'answer-question', { id: 'Q1', message: 'again' }).ok, false, 'answered once');
+  const q1 = run(['question', 'show', 'Q1']);
+  assert.equal(q1.answer.actor, 'human');
+  assert.equal(run(['brief', 'Q2']).question.message, 'Which provider API?');
+});
+
+test('fold: feature-level questions, links both ways, a question nobody asked', () => {
+  const s = fold([
+    ev(1, 'plan.created', undefined, { title: 'P' }),
+    ev(2, 'task.created', 'T1', { title: 'a', feature: true, links: [{ rel: 'relates', to: 'Q1' }] }),
+    ev(3, 'question.asked', undefined, { id: 'Q1', message: 'why?', for: 'greg' }),
+    ev(4, 'question.answered', undefined, { id: 'Q7', message: 'x' }),
+  ]);
+  assert.equal(s.fquestions.Q1.status, 'open');
+  assert.deepEqual(s.open_questions, ['Q1']);
+  assert.deepEqual(s.fquestions.Q1.linked_from, [{ rel: 'relates', from: 'T1' }]);
+  assert.ok(s.warnings.some((w) => w.includes('unknown question Q7')));
+  assert.equal(s.tasks.T1.feature, true);
+});

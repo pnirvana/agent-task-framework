@@ -14,7 +14,7 @@
 //   GET  /api/changes       ?root&plan          files each task changed, with line counts
 //   GET  /api/diff          ?root&plan[&task][&file]  the patch of a task / the plan / a file
 //   GET  /api/file          ?root&path          a file of the project (the file viewer)
-//   POST /api/action        {root, plan, action, task?, message?, status?, id?}  as the human (id: a permission request's)
+//   POST /api/action        {root, plan, action, task?, message?, status?, id?}  as the human (id: a permission request's, a question's)
 //   POST /api/coordinator   {root, plan, fresh?, kind?, model?, thinking?, save?}  start / resume /
 //                           replace it; save: the harness, model and level are kept on the plan
 //   GET  /api/settings      ?scope=user|herdr|project[&root]  a config file: its text, its

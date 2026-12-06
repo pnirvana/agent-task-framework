@@ -24,7 +24,7 @@ export function saveCoordinatorHarness(root, planId, { kind, model, thinking }, 
   });
 }
 
-export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'plan-seen', 'finish', 'close-plan', 'reopen-plan', 'pause-plan', 'resume-plan', 'allow', 'deny'];
+export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'plan-seen', 'finish', 'close-plan', 'reopen-plan', 'pause-plan', 'resume-plan', 'allow', 'deny', 'answer-question'];
 
 /**
  * Do `action` on plan `planId` as the human. Returns {ok, message} (message: what to tell
@@ -41,6 +41,7 @@ export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'plan-seen', 
  *   allow      {id, session?}    an agent's permission request (src/permissions.mjs): it may run it
  *                                 (session: what the request names, for the rest of its session)
  *   deny       {id, message?}    it may not (the message: why, for the record)
+ *   answer-question {id, message}  a feature-level question (Q2): answered (docs/team-plans.md)
  */
 export function humanAction(root, planId, action, opts = {}, actor = humanActor()) {
   const text = String(opts.message ?? '').trim();
@@ -81,6 +82,14 @@ export function humanAction(root, planId, action, opts = {}, actor = humanActor(
     case 'deny':
       if (!opts.id) return { ok: false, message: 'which request?' };
       return answerPermission(root, planId, String(opts.id), action, { by: actor, source: 'atf', message: text || null, session: action === 'allow' && !!opts.session });
+    case 'answer-question': {
+      const q = st.fquestions?.[String(opts.id ?? '')];
+      if (!q) return { ok: false, message: opts.id ? `unknown question ${opts.id}` : 'which question?' };
+      if (q.status !== 'open') return { ok: false, message: `${q.id} is already ${q.status}` };
+      if (!text) return { ok: false, message: 'what is the answer?' };
+      const waiting = st.order.filter((x) => st.tasks[x].status === 'blocked' && st.tasks[x].blocked_on.includes(q.id));
+      return write([{ type: 'question.answered', data: { id: q.id, message: text } }], `answered ${q.id}${waiting.length ? `: ${waiting.join(', ')} can go on` : ''}`);
+    }
     case 'plan-seen':
       if (!st.reply) return { ok: true, message: 'nothing to dismiss' };
       return write([{ type: 'plan.note', data: { message: 'seen', kind: 'seen' } }], 'reply marked as seen');

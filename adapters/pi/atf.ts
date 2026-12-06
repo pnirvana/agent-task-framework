@@ -30,7 +30,7 @@ const ATF_CLI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../.
 const NODE = "node"; // inside some harnesses process.execPath is the harness binary, not node
 
 type Arm = { root: string; plan: string; actor: string; role?: string };
-type Item = { n: number; id: string; task: string | null; kind: string; label: string; text: string };
+type Item = { n: number; id: string; task: string | null; question?: string | null; kind: string; label: string; text: string };
 
 /** "T1 dispatch · T3 review": the items of an `atf wait` report, for a one-line display. */
 function summarize(report: string): string {
@@ -174,18 +174,21 @@ export default function (pi: any) {
 		todos = planState ? humanTasks(planState) : [];
 		// the plan's own requests (its questions, "finished") are one entry, `plan`: one reply
 		// in the chat answers all open plan questions
-		const planIts = its.filter((i: any) => !i.task);
+		// (a feature-level question, Q2, is an entry of its own, as a task's)
+		const own = (i: any) => i.task || i.question;
+		const planIts = its.filter((i: any) => !own(i));
 		const qs = planIts.filter((i: any) => i.kind === "plan-question");
-		const merged = its.filter((i: any, k: number) => i.task || k === its.indexOf(planIts[0]));
+		const merged = its.filter((i: any, k: number) => own(i) || k === its.indexOf(planIts[0]));
 		items = merged.slice(0, 9).map((i: any, k: number) => {
-			const head = i.task ? i : qs[0] ?? i;
+			const head = own(i) ? i : qs[0] ?? i;
 			return {
 				n: k + 1,
-				id: i.task ?? "plan",
+				id: i.task ?? i.question ?? "plan",
 				task: i.task ?? null,
+				question: i.question ?? null,
 				kind: head.kind,
 				label: KIND_LABEL[head.kind] ?? head.kind,
-				text: firstSentence(head.message ?? (i.task ? planState.tasks[i.task]?.title : "")) + (!i.task && qs.length > 1 ? ` (+${qs.length - 1} more)` : ""),
+				text: firstSentence(head.message ?? (i.task ? planState.tasks[i.task]?.title : "")) + (!own(i) && qs.length > 1 ? ` (+${qs.length - 1} more)` : ""),
 			};
 		});
 		render();
@@ -193,7 +196,7 @@ export default function (pi: any) {
 
 	/** A few lines of an item's brief, for peek-on-type (from the plan only: instant). */
 	const expandLines = (it: Item, theme: any, width: number): string[] => {
-		const b: any = planState ? brief(planState, it.task) : null;
+		const b: any = planState ? brief(planState, it.task ?? it.question ?? null) : null;
 		if (!b) return [];
 		const out: string[] = [];
 		const wrap = (s: string, style = (x: string) => x, prefix = "     ") =>

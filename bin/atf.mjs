@@ -22,6 +22,8 @@ import {
   HUMAN,
   BLOCK_FOR,
   brief,
+  LINK_RELS,
+  isQuestionId,
 } from '../src/core.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -107,6 +109,12 @@ Tasks (coordinator)
                                    --agent, --review, labels): pass what it needs
                   [--review]       must go to review before done (--review=false clears it)
                   [--reviewer human]  who must review it (default: the coordinator; implies --review)
+                  [--feature]      the team's, not part of anyone's work (docs/team-plans.md):
+                                   for a person (--assign), or nobody's until someone takes it
+                                   up; never dispatched or picked by \`atf next\` while nobody's
+                  [--link rel:ID]...  links to tasks or questions: ${LINK_RELS.join(', ')}
+                                   (e.g. --link raised-by:T7); on edit they replace the
+                                   links, --link - clears them
   atf edit <task> [same flags as add; --dep/--accept/--label replace lists]
   atf assign <task> <who|->            assign / unassign. Assigning a parent task hands the
                                         whole subtree (work package) to that agent
@@ -156,6 +164,8 @@ Tasks (worker)
                                         needs a decision: a question for the coordinator (write
                                         a checkpoint first, then end). --on: blocked on other
                                         tasks; the coordinator restarts it when they are done
+  atf block <task> -m <reason> --on Q4  waits on a feature-level question; can go on once
+                                        it is answered (or dropped)
   atf block <task> --for human -m "<question>" [--recommend "<your view>"]
                                         (coordinator) escalate a question (or a failed task) to
                                         the human; their answer comes back to you
@@ -180,6 +190,17 @@ Tasks (worker)
                                         As the human: a change request for the coordinator
   atf cancel | reopen | release <task> [-m msg]
 
+Feature-level questions (the team's, docs/team-plans.md; each answered on its own)
+  atf question ask "<question>" [--for WHO] [--link raised-by:T7]...
+                                        a question for the team: for a person, or nobody's
+                                        until someone takes it up (Q1, Q2, …). Promoting a
+                                        task's question: ask it here, linked raised-by the task
+  atf question answer <Q> "<answer>" [--relay "<their words>"]
+  atf question for <Q> <who|->          who it is for (-: nobody's)
+  atf question link <Q> --link rel:ID...  replaces its links (--link -: none)
+  atf question drop <Q> -m "<why>" | reopen <Q> [-m "<why>"]
+  atf question list [--all] | show <Q>  (atf brief Q2 too)
+
 Relaying the human's decisions (coordinator; the human said it in your chat)
   atf note <task> --relay "<their words>"        an answer / decision, verbatim
   atf done <task> --relay "<their words>"        their approval (also of a review for the human)
@@ -196,7 +217,7 @@ Permissions (an agent's harness asks whether it may run something; [approvals] r
 
 Viewing
   atf status [--watch]                  board summary (--watch: live-updating)
-  atf list [--status S] [--ready] [--mine] [--assignee WHO]   (--mine includes your packages)
+  atf list [--status S] [--ready] [--mine] [--assignee WHO] [--feature]   (--mine includes your packages)
   atf show <task>
   atf log [-n N] [--follow]
   atf plans [--all] [--closed]          active plans in this project / all known projects
@@ -244,8 +265,8 @@ Global flags
 `;
 
 // ---------- args ----------
-const BOOL = new Set(['add', 'json', 'force', 'follow', 'ready', 'mine', 'help', 'all', 'watch', 'package', 'closed', 'fresh', 'early', 'review', 'new', 'live', 'active', 'no-refresh', 'open', 'patch', 'session']);
-const MULTI = new Set(['accept', 'dep', 'label', 'doc']);
+const BOOL = new Set(['add', 'json', 'force', 'follow', 'ready', 'mine', 'help', 'all', 'watch', 'package', 'closed', 'fresh', 'early', 'review', 'new', 'live', 'active', 'no-refresh', 'open', 'patch', 'session', 'feature']);
+const MULTI = new Set(['accept', 'dep', 'label', 'doc', 'link']);
 const SHORT = { m: 'message', n: 'limit', h: 'help', j: 'json' };
 
 function parseArgs(argv) {
@@ -429,6 +450,24 @@ function nextTaskId(state, parent = null) {
 
 /** An id as written by a person ("6.2", "t6") → the task's id, if there is one. */
 const canonId = (state, x) => (x && !state.tasks[x] ? [String(x).toUpperCase(), 'T' + x].find((y) => state.tasks[y]) ?? x : x);
+/** A task or a feature-level question (q4 → Q4). */
+const canonItem = (state, x) => (x && /^q\d+$/i.test(String(x)) ? String(x).toUpperCase() : canonId(state, x));
+/**
+ * --link rel:ID ... (LINK_RELS; ID a task or a question): [{rel, to}]. `--link -` clears
+ * them. `self`: the item being written (it links to nothing of its own).
+ */
+function linksFromFlags(state, self = null) {
+  if (FLAGS.link === undefined) return undefined;
+  if (FLAGS.link.length === 1 && FLAGS.link[0] === '-') return [];
+  return FLAGS.link.flatMap((x) => String(x).split(',')).map((x) => x.trim()).filter(Boolean).map((x) => {
+    const m = x.match(/^([a-z-]+):(.+)$/);
+    if (!m || !LINK_RELS.includes(m[1])) die(`--link ${x}: give rel:ID, rel one of ${LINK_RELS.join(', ')} (e.g. --link raised-by:T7)`);
+    const to = canonItem(state, m[2].trim());
+    if (!state.tasks[to] && !state.fquestions[to]) die(`--link ${x}: no task or question ${to}`);
+    if (to === self) die(`--link ${x}: an item does not link to itself`);
+    return { rel: m[1], to };
+  });
+}
 
 function taskFieldsFromFlags(f, state, selfId) {
   f = { ...f };
@@ -453,6 +492,10 @@ function taskFieldsFromFlags(f, state, selfId) {
   }
   if (f.reviewer !== undefined) d.reviewer = f.reviewer === '-' || f.reviewer === '' ? null : f.reviewer;
   if (f.review !== undefined) d.review = !!f.review;
+  // the team's (docs/team-plans.md), not part of anyone's work: --feature=false takes it back
+  if (f.feature !== undefined) d.feature = !!f.feature;
+  const links = linksFromFlags(state, selfId);
+  if (links) d.links = links;
   if (f.from !== undefined) {
     if (!state.tasks[f.from]) die(`unknown task in --from: ${f.from}`);
     d.origin = f.from;
@@ -512,6 +555,7 @@ function renderTaskLine(t, state, prefix = '') {
     const done = t.children.filter((c) => (state.tasks[c].rollup_status ?? state.tasks[c].status) === 'done').length;
     bits.push(dim(`[${done}/${leaves}${t.rollup_percent != null ? ` · ${t.rollup_percent}%` : ''}]`));
   }
+  if (t.feature) bits.push(yellow(t.owner ? 'feature' : "feature · nobody's yet"));
   const who = ownerLabel(t);
   if (who) bits.push(t.children.length && t.assignee ? `${who}${dim(' (package)')}` : who);
   if (t.status === 'in_progress' && t.percent != null) bits.push(yellow(`${t.percent}%`));
@@ -519,7 +563,7 @@ function renderTaskLine(t, state, prefix = '') {
   else if ((t.attempts?.length ?? 1) > 1) bits.push(dim(`attempt ${t.attempts.length}`));
   else if (t.ready) bits.push(green('ready'));
   if (t.status === 'todo' && t.waiting_on.length) bits.push(dim(`waits on ${t.waiting_on.join(',')}`));
-  if (t.status === 'blocked' && t.blocked_on.length) bits.push(t.can_resume ? green(`can resume (${t.blocked_on.join(',')} done)`) : dim(`blocked on ${t.blocked_on.join(',')}`));
+  if (t.status === 'blocked' && t.blocked_on.length) bits.push(t.can_resume ? green(`can resume (${t.blocked_on.join(',')} ${t.blocked_on.some(isQuestionId) ? 'settled' : 'done'})`) : dim(`blocked on ${t.blocked_on.join(',')}`));
   return `${dim(prefix)}${bold(t.id)} ${badge(st)}  ${t.children.length ? bold(t.title) : t.title}  ${bits.join(' ')}`;
 }
 function breadcrumb(t, state) {
@@ -538,6 +582,7 @@ function renderStatus(state) {
     '',
     ...treeRows(state).map((r) => renderTaskLine(state.tasks[r.id], state, r.prefix)),
   ].filter((l) => l !== null);
+  lines.push(...featureLines(state));
   const attention = state.order
     .map((id) => state.tasks[id])
     // a task blocked --on other tasks just waits for them: not a matter for anyone
@@ -560,6 +605,15 @@ function renderStatus(state) {
     for (const a of actors) lines.push(renderActorLine(a, state));
   }
   return lines.join('\n');
+}
+/**
+ * The feature level (docs/team-plans.md): its open questions (its tasks are in the tree,
+ * marked `feature`; atf list --feature lists them).
+ */
+function featureLines(state) {
+  const qs = (state.open_questions ?? []).map((id) => state.fquestions[id]);
+  if (!qs.length) return [];
+  return ['', bold('open questions (feature level):'), ...qs.map((q) => '  ' + renderQuestionLine(q))];
 }
 function renderActorLine(a, state) {
   const owned = a.owned.map((id) => state.tasks[id]);
@@ -600,6 +654,32 @@ const harnessText = (h) =>
     ? ''
     : [h.kind, ...['coordinator', 'agent'].map((r) => (h[r] && Object.keys(h[r]).length ? `${r}: ${[h[r].model, h[r].thinking && `thinking ${h[r].thinking}`].filter(Boolean).join(', ')}` : null))].filter(Boolean).join(' · ');
 
+/** A feature-level question in one line: Q2 open for greg · the question · its links. */
+function renderQuestionLine(q) {
+  const st = { open: yellow('open'), answered: green('answered'), dropped: dim('dropped') }[q.status];
+  const links = (q.links ?? []).map((l) => `${l.rel} ${l.to}`).join(', ');
+  const by = (a) => (a.relayed ? `${magenta(a.relayed.from)} ${dim('via ' + a.actor)}` : cyan(a.actor ?? '?'));
+  return `${bold(q.id)} ${st}${q.for ? magenta(` for ${q.for}`) : dim(" nobody's yet")}  ${q.message}${links ? dim(`  (${links})`) : ''}${q.answer ? `\n   ${dim(q.status === 'dropped' ? 'dropped by' : 'answered by')} ${by(q.answer)}: ${q.answer.message}` : ''}`;
+}
+/** Links of an item, both ways: "raised-by T7 …", "T9 answers this …". */
+function linkLines(item, state) {
+  const title = (id) => state.tasks[id]?.title ?? state.fquestions?.[id]?.message ?? '';
+  const status = (id) => (state.tasks[id] ? state.tasks[id].rollup_status ?? state.tasks[id].status : state.fquestions?.[id]?.status ?? '?');
+  return [
+    ...(item.links ?? []).map((l) => `  ${l.rel} ${bold(l.to)} ${dim(`${status(l.to)} · ${title(l.to).slice(0, 80)}`)}`),
+    ...(item.linked_from ?? []).map((l) => `  ${bold(l.from)} ${l.rel} this ${dim(`${status(l.from)} · ${title(l.from).slice(0, 80)}`)}`),
+  ];
+}
+function renderQuestion(q, state) {
+  const L = [renderQuestionLine(q), dim(`asked by ${q.actor ?? '?'}, ${ago(q.ts)}`)];
+  const ll = linkLines(q, state);
+  if (ll.length) L.push('', bold('links:'), ...ll);
+  const waiting = state.order.filter((id) => state.tasks[id].blocked_on.includes(q.id));
+  if (waiting.length) L.push('', `${bold('waiting on it:')} ${waiting.join(', ')}`);
+  if (q.history.length) L.push('', bold('history:'), ...q.history.map((h) => `  ${dim(h.ts.slice(0, 16).replace('T', ' '))} ${cyan(h.actor ?? '?')} ${h.type === 'for' ? `for ${h.for ?? 'nobody'}` : 'reopened'}${h.message ? dim(' — ' + h.message) : ''}`));
+  return L.join('\n');
+}
+
 function renderPlan(state) {
   const L = [renderStatus(state).split('\n').slice(0, 3).join('\n')];
   L.push(dim(`created ${state.created_at?.slice(0, 16).replace('T', ' ')} by ${state.created_by ?? '?'} · updated ${ago(state.updated_at)} · ${state.parent_review ? 'parent_review: parents with criteria are reviewed when their subtasks are done' : 'parents are containers (atf plan update --parent-review on)'}`));
@@ -612,6 +692,9 @@ function renderPlan(state) {
   if (pnotes.length) L.push('', bold('plan notes:'), ...pnotes.slice(-10).map((n) => `  ${n.kind !== 'info' ? yellow(`[${n.kind}] `) : ''}${cyan(n.actor ?? '?')}: ${n.message}`));
   if (state.harness?.kind) L.push('', `${bold('harness:')} ${harnessText(state.harness)}`);
   if (state.session) L.push('', `${bold('coordinator session:')} ${cyan(state.session.actor ?? '?')} ${state.session.kind ?? ''} ${dim(state.session.ref)}`);
+  L.push(...featureLines(state));
+  const settled = (state.forder ?? []).map((id) => state.fquestions[id]).filter((q) => q.status !== 'open');
+  if (settled.length) L.push('', bold('settled questions:'), ...settled.map((q) => '  ' + renderQuestionLine(q)));
   L.push('', bold('structure:'), ...treeRows(state).map((r) => '  ' + renderTaskLine(state.tasks[r.id], state, r.prefix)));
   const actors = Object.values(state.actors).filter((a) => a.owned.length || a.packages.length);
   if (actors.length) L.push('', bold('ownership:'), ...actors.map((a) => renderActorLine(a, state)));
@@ -664,6 +747,7 @@ function renderTask(t, state) {
   if (t.model || t.thinking) L.push(`model:    ${magenta([t.model, t.thinking && `thinking ${t.thinking}`].filter(Boolean).join(', '))} ${dim('(from the model menu: atf models)')}`);
   if (t.reviewer) L.push(`reviewer: ${magenta(t.reviewer)} ${dim('(must approve it, not the coordinator)')}`);
   else if (t.review) L.push(`review:   ${magenta('required')} ${dim(`(finish with atf review ${t.id} -m "what to check", not done)`)}`);
+  if (t.feature) L.push(`feature:  ${yellow(t.owner ? 'the team\'s' : 'the team\'s, nobody\'s yet')} ${dim('(feature level: not part of anyone\'s work)')}`);
   if (t.origin) L.push(`follow-up of: ${t.origin} ${dim(state.tasks[t.origin]?.title ?? '')}`);
   if (!t.assignee && t.owner) L.push(`owner:    ${cyan(t.owner)} ${dim(`(via package ${[...t.path].reverse().find((id) => state.tasks[id].assignee)})`)}`);
   if (t.followups?.length) L.push(`follow-ups:   ${t.followups.map((id) => `${id}(${state.tasks[id].status})`).join(', ')}`);
@@ -672,7 +756,7 @@ function renderTask(t, state) {
   if (t.status === 'blocked' && !t.blocked_on.length) L.push(`question for: ${t.blocked_for === 'human' ? magenta('the human') : 'the coordinator'}${t.answered ? green('  (answered)') : ''}`);
   if (t.recommend) L.push(`recommended: ${t.recommend} ${dim('(the coordinator)')}`);
   if (t.human_input?.length) L.push(`human input: ${magenta(t.human_input.map((n) => n.message).join(' | '))} ${dim('(for the coordinator, not handled yet)')}`);
-  if (t.blocked_on.length) L.push(`blocked on: ${t.blocked_on.map((d) => `${d}(${state.tasks[d]?.rollup_status ?? state.tasks[d]?.status ?? '?'})`).join(', ')}${t.can_resume ? green('  → can resume') : ''}`);
+  if (t.blocked_on.length) L.push(`blocked on: ${t.blocked_on.map((d) => `${d}(${state.tasks[d]?.rollup_status ?? state.tasks[d]?.status ?? state.fquestions?.[d]?.status ?? '?'})`).join(', ')}${t.can_resume ? green('  → can resume') : ''}`);
   if (t.deps.length) L.push(`deps:     ${t.deps.map((d) => `${d}(${state.tasks[d]?.rollup_status ?? state.tasks[d]?.status ?? '?'})`).join(', ')}`);
   if (t.labels.length) L.push(`labels:   ${t.labels.join(', ')}`);
   if (t.percent != null && !t.children.length) L.push(`progress: ${t.percent}%`);
@@ -688,6 +772,8 @@ function renderTask(t, state) {
       L.push(`  ${a.instructions ? '   ' : bold(`${a.n}.`) + ' '}${who ? cyan(who) + ' ' : ''}${end === 'failed' ? red(end) : dim(end)}${a.ended?.message ? dim(' — ') + a.ended.message : ''}`);
     }
   }
+  const ll0 = linkLines(t, state);
+  if (ll0.length) L.push('', bold('links:'), ...ll0);
   if (t.steps?.length) L.push('', ...stepsText(t).split('\n').map((l, i) => (i ? l : bold('steps') + dim(l.slice(t.id.length + 6)))));
   if (t.description) L.push('', t.description);
   if (t.acceptance.length) L.push('', bold('acceptance criteria:'), ...t.acceptance.map((a) => `  - [${t.status === 'done' ? 'x' : ' '}] ${a}`));
@@ -714,6 +800,7 @@ function renderTask(t, state) {
 }
 function renderEvent(e) {
   const d = e.data || {};
+  if (e.type.startsWith('question.')) return `${dim(`#${e.seq} ${e.ts.slice(11, 19)}`)} ${cyan(e.actor?.id ?? '?')} ${bold(e.type)} ${d.id} ${[d.for !== undefined ? `for ${d.for ?? 'nobody'}` : null, d.links?.length ? d.links.map((l) => `${l.rel} ${l.to}`).join(', ') : null, d.relayed ? `the human: “${d.relayed.quote}”` : null, d.message].filter(Boolean).join(' · ')}`;
   if (e.type === 'plan.review') return `${dim(`#${e.seq} ${e.ts.slice(11, 19)}`)} ${cyan(e.actor?.id ?? '?')} ${bold('review submitted')} ${d.summary ?? ''}`;
   const upd = e.type === 'task.updated' ? Object.entries(d).map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(',') : typeof v === 'object' && v ? JSON.stringify(v) : v}`).join(' ') : null;
   const bits = [
@@ -876,6 +963,7 @@ function statusCmd(target, msgRequired) {
           for (const d of String(FLAGS.on).split(',').map((x) => x.trim()).filter(Boolean))
             if (st.tasks[d] && TERMINAL.has(st.tasks[d].rollup_status ?? st.tasks[d].status))
               die(`${d} is already ${st.tasks[d].rollup_status ?? st.tasks[d].status}: nothing to wait for (use --force)`);
+            else if (st.fquestions[d] && st.fquestions[d].status !== 'open') die(`${d} is already ${st.fquestions[d].status}: nothing to wait for (use --force)`);
       }
       const evs = [];
       if (target === 'in_progress' && t.assignee !== actor.id && (!t.assignee || FLAGS.force || t.owner === actor.id))
@@ -891,8 +979,8 @@ function statusCmd(target, msgRequired) {
       if (relay) data.relayed = relay;
       if (FLAGS.on) {
         if (target !== 'blocked') die('--on only applies to block');
-        data.on = FLAGS.on.split(',').map((x) => x.trim()).filter(Boolean);
-        for (const d of data.on) if (!st.tasks[d]) die(`unknown task in --on: ${d}`);
+        data.on = FLAGS.on.split(',').map((x) => canonItem(st, x.trim())).filter(Boolean);
+        for (const d of data.on) if (!st.tasks[d] && !st.fquestions[d]) die(`unknown task or question in --on: ${d}`);
       }
       evs.push({ type: 'task.status', task: t.id, data });
       return evs;
@@ -1077,6 +1165,75 @@ const commands = {
     die(`unknown plan subcommand: ${sub}`);
   },
 
+  question(pos) {
+    // feature-level questions (docs/team-plans.md): the team's, with an id (Q1); for a person
+    // or nobody's until someone takes them up; each answered on its own
+    const sub = pos.shift() || 'list';
+    const { root, planId, actor } = ctx();
+    const qOf = (st, id) => st.fquestions[canonItem(st, id)] ?? die(`unknown question: ${id ?? '(none given)'} (atf question list)`);
+    const forArg = (v) => (v === undefined ? undefined : v === '-' || v === '' || v === true ? null : String(v));
+    if (sub === 'list') {
+      const st = loadPlan(root, planId);
+      const qs = st.forder.map((id) => st.fquestions[id]).filter((q) => FLAGS.all || q.status === 'open');
+      return out(qs, qs.length ? qs.map((q) => renderQuestionLine(q)).join('\n') : dim(FLAGS.all ? 'no questions' : 'no open questions (--all: answered ones too)'));
+    }
+    if (sub === 'show') {
+      const st = loadPlan(root, planId);
+      const q = qOf(st, pos[0]);
+      return out(q, renderQuestion(q, st));
+    }
+    if (sub === 'ask') {
+      const message = pos.join(' ') || FLAGS.message;
+      if (!message) die('usage: atf question ask "<question>" [--for WHO] [--link raised-by:T7]...');
+      if (!['coordinator', 'human'].includes(actor.role) && !FLAGS.force) die('feature-level questions are asked by a coordinator or a person (as an agent: ask your coordinator, atf block <task> -m "…")');
+      let id;
+      const { state } = transact(root, planId, actor, (st) => {
+        id = `Q${st.forder.length + 1}`;
+        const links = linksFromFlags(st) ?? [];
+        const who = forArg(FLAGS.for);
+        return [{ type: 'question.asked', data: { id, message, ...(who ? { for: who } : {}), links } }];
+      });
+      return out({ ok: true, question: state.fquestions[id] }, renderQuestionLine(state.fquestions[id]));
+    }
+    let qid;
+    const { state } = transact(root, planId, actor, (st) => {
+      const q = qOf(st, pos.shift());
+      qid = q.id;
+      const relay = relayed(actor);
+      const msg = pos.join(' ') || FLAGS.message || relay?.quote;
+      const extra = relay ? { relayed: relay } : {};
+      if (sub === 'answer') {
+        if (!msg) die('usage: atf question answer Q1 "<answer>" [--relay "<their words>"]');
+        if (q.status !== 'open') die(`${q.id} is already ${q.status} (atf question reopen ${q.id})`);
+        return [{ type: 'question.answered', data: { id: q.id, message: msg, ...extra } }];
+      }
+      if (sub === 'drop') {
+        if (!msg) die(`usage: atf question drop ${q.id} -m "<why it no longer needs an answer>"`);
+        if (q.status !== 'open') die(`${q.id} is already ${q.status}`);
+        return [{ type: 'question.dropped', data: { id: q.id, message: msg, ...extra } }];
+      }
+      if (sub === 'reopen') {
+        if (q.status === 'open') die(`${q.id} is open`);
+        return [{ type: 'question.reopened', data: { id: q.id, ...(msg ? { message: msg } : {}), ...extra } }];
+      }
+      if (sub === 'for') {
+        // who it is for: a person, or nobody (-): the team's until someone takes it up
+        const who = forArg(pos[0] ?? FLAGS.for);
+        if (who === undefined) die(`usage: atf question for ${q.id} <who|->`);
+        return [{ type: 'question.updated', data: { id: q.id, for: who, ...(FLAGS.message ? { message: FLAGS.message } : {}) } }];
+      }
+      if (sub === 'link') {
+        const links = linksFromFlags(st, q.id);
+        if (!links) die(`usage: atf question link ${q.id} --link rel:ID... (replaces its links; --link - clears them)`);
+        return [{ type: 'question.updated', data: { id: q.id, links } }];
+      }
+      die(`unknown question subcommand: ${sub} (ask, answer, for, link, drop, reopen, list, show)`);
+    });
+    const q = state.fquestions[qid];
+    const waiting = state.order.filter((id) => state.tasks[id].status === 'blocked' && state.tasks[id].blocked_on.includes(q.id));
+    out({ ok: true, question: q, ...(waiting.length && q.status !== 'open' ? { unblocks: waiting } : {}) }, renderQuestionLine(q) + (waiting.length && q.status !== 'open' ? dim(`\n${waiting.join(', ')} waited on it: can go on now`) : ''));
+  },
+
   add(pos) {
     const { root, planId, actor } = ctx();
     const title = pos.join(' ');
@@ -1138,7 +1295,7 @@ const commands = {
       // 1. tasks assigned to me, 2. unassigned tasks inside my work packages, 3. unowned tasks
       const mine = ready.filter((t) => t.assignee === actor.id);
       const pkg = ready.filter((t) => !t.assignee && t.owner === actor.id);
-      const free = ready.filter((t) => !t.owner);
+      const free = ready.filter((t) => !t.owner && !t.feature); // the team's: taken up by a person, not picked
       const pool = (mine.length ? mine : pkg.length ? pkg : FLAGS.package ? [] : free).sort((a, b) => (b.priority || 0) - (a.priority || 0));
       picked = pool[0];
       if (!picked) return [];
@@ -1617,8 +1774,8 @@ const commands = {
         for (const it of [...driverInbox(st), ...humanTasks(st)]) if (!FLAGS.for || it.for === FLAGS.for) items.push({ project: projectName(root), root, plan: id, plan_title: st.title, title: it.task ? st.tasks[it.task].title : null, ...it });
       }
     items.sort((a, b) => (a.kind === 'your-task') - (b.kind === 'your-task') || (a.ts || '').localeCompare(b.ts || ''));
-    const color = { permission: yellow, review: magenta, 'your-review': magenta, question: red, 'plan-question': red, 'plan-reply': cyan, failed: red, finished: green, 'your-task': cyan };
-    const line = (i) => `${(color[i.kind] || String)(i.kind.padEnd(13))} ${(i.for === 'coordinator' ? dim : magenta)(('for ' + i.for).padEnd(16))} ${dim(i.project + ' / ' + i.plan_title)}  ${i.task ? bold(i.task) + ' ' + i.title : ''}${i.kind === 'your-task' ? (i.waiting.length ? dim(` — ${i.waiting.join(', ')} wait${i.waiting.length === 1 ? 's' : ''} on it`) : '') : i.message ? dim(' — ' + i.message) : ''} ${dim(ago(i.ts))}`;
+    const color = { permission: yellow, review: magenta, 'your-review': magenta, question: red, 'plan-question': red, 'feature-question': red, 'plan-reply': cyan, failed: red, finished: green, 'your-task': cyan };
+    const line = (i) => `${(color[i.kind] || String)(i.kind.padEnd(16))} ${(i.for === 'coordinator' ? dim : magenta)(('for ' + i.for).padEnd(16))} ${dim(i.project + ' / ' + i.plan_title)}  ${i.task ? bold(i.task) + ' ' + i.title : i.question ? bold(i.question) : ''}${i.kind === 'your-task' ? (i.waiting.length ? dim(` — ${i.waiting.join(', ')} wait${i.waiting.length === 1 ? 's' : ''} on it`) : '') : i.message ? dim(' — ' + i.message) : ''} ${dim(ago(i.ts))}`;
     out(items, items.map(line).join('\n') || 'inbox empty');
   },
 
@@ -1627,6 +1784,10 @@ const commands = {
     // open questions): the same content for every frontend (pi peek, Copilot /atf, …)
     const { root, planId } = ctx();
     const state = loadPlan(root, planId);
+    if (pos[0] && isQuestionId(canonItem(state, pos[0]))) {
+      const q = state.fquestions[canonItem(state, pos[0])] ?? die(`unknown question: ${pos[0]}`);
+      return out({ kind: 'feature-question', question: q }, renderQuestion(q, state));
+    }
     const which = pos[0] && pos[0] !== 'plan' ? requireTask(state, pos[0]).id : null;
     const b = brief(state, which);
     if (b.artifacts) b.files = fileStats(path.dirname(root), b.artifacts);
@@ -1735,7 +1896,8 @@ const commands = {
     if (FLAGS.ready) ts = ts.filter((t) => t.ready);
     if (FLAGS.mine) ts = ts.filter((t) => t.owner === actor.id);
     if (FLAGS.assignee) ts = ts.filter((t) => t.assignee === FLAGS.assignee);
-    const filtered = FLAGS.status || FLAGS.ready || FLAGS.mine || FLAGS.assignee;
+    if (FLAGS.feature) ts = ts.filter((t) => t.feature);
+    const filtered = FLAGS.status || FLAGS.ready || FLAGS.mine || FLAGS.assignee || FLAGS.feature;
     const prefixes = Object.fromEntries(treeRows(state).map((r) => [r.id, r.prefix]));
     // filtered lists lose the tree shape, so show each task's path instead
     const line = (t) => (filtered ? renderTaskLine(t, state) + (t.path.length ? dim(`  in ${t.path.join(' › ')}`) : '') : renderTaskLine(t, state, prefixes[t.id]));
@@ -1878,6 +2040,8 @@ const commands = {
             (isCoord && e.type === 'task.status' && e.data?.status === 'review' && !reviewRefusal(st.tasks[e.task] ?? { id: e.task }, actor)) ||
             (isCoord && e.type === 'task.status' && e.data?.status === 'blocked' && !e.data?.on?.length && e.data?.for !== 'human') ||
             (isCoord && e.type === 'plan.review') ||
+            // feature-level questions settled by someone else (a task may wait on one)
+            (isCoord && ['question.answered', 'question.dropped', 'question.reopened'].includes(e.type)) ||
             (isCoord && e.type === 'plan.status' && e.data?.status === 'active') ||
             // the human talks to the coordinator: answers, change requests, remarks (§12.5)
             (isCoord && e.actor?.id === HUMAN && ['task.note', 'plan.note'].includes(e.type) && e.data?.kind !== 'seen') ||

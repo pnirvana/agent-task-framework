@@ -30,6 +30,7 @@ const NEED = {
   'your-review': ['◎', 'for you to review'],
   question: ['⊘', 'a question for you'],
   'plan-question': ['?', 'a question about the plan'],
+  'feature-question': ['?', 'a question for you, at the feature level'],
   'plan-reply': ['↩', 'the coordinator answered you'],
   failed: ['✗', 'failed'],
   review: ['◎', 'for the coordinator to review'],
@@ -1240,6 +1241,7 @@ function needLabel(it, p) {
   if (it.kind === 'question') return [h('b', {}, it.task), h('span', { class: 'asks' }, 'asks you'), t ? h('span', { class: 'dim' }, ` · ${t.title}`) : ''];
   if (it.kind === 'permission') return [h('b', {}, it.actor), it.task ? `on ${it.task} ` : '', h('span', { class: 'asks' }, 'asks to run')];
   if (it.kind === 'plan-question') return [h('span', { class: 'asks' }, 'The coordinator asks you')];
+  if (it.kind === 'feature-question') return [h('b', {}, it.question), h('span', { class: 'asks' }, 'for you'), h('span', { class: 'dim' }, ` · asked by ${it.actor ?? '?'}`)];
   // a reply (in the replies, below what needs you): whose
   if (it.kind === 'plan-reply') return [h('b', {}, it.actor ?? 'the coordinator'), h('span', { class: 'dim' }, `answered you · coordinator of ${planTitle(p)}`)];
   if (t) return [h('b', {}, t.id), parentPath(p, t), t.title];
@@ -1283,6 +1285,8 @@ function actionsOfNeed(it, p, { inDetails = false } = {}) {
       return [b('Seen', once('Seen', () => act('plan-seen', p).then((ok) => ok && settled(it))), true), b('Reply', inline(it, p, 'plan-note', 'Your message, for the coordinator', 'Send')), b('Open the plan', open)];
     case 'plan-question':
       return [b('Answer', inline(it, p, 'plan-note', 'Your answer, for the coordinator', 'Send answer'), true), b('Open the plan', open)];
+    case 'feature-question':
+      return [b('Answer', inline(it, p, 'answer-question', `Your answer to ${it.question}`, 'Send answer'), true), b('Open the plan', open)];
     case 'no-coordinator':
       return [b('Start coordinator', once('Start coordinator', () => coordinator(p, false).then((ok) => ok && settled(it))), true)];
     case 'coordinator':
@@ -1328,6 +1332,7 @@ const NEED_TITLE = {
   'your-review': 'For you to review',
   question: 'A question for you',
   'plan-question': 'A question about the plan',
+  'feature-question': 'A question for you',
   'plan-reply': 'The coordinator answered',
   failed: 'Failed',
   review: 'For the coordinator to review',
@@ -1361,7 +1366,13 @@ function needPage(v, el) {
   if (live) out.push(h('div', { class: 'toolbar need-acts' }, c ? composerFor(it, c) : actionsOfNeed(it, p, { inDetails: true })));
   // what it is about, in full
   const q = b?.question;
-  if ((it.kind === 'question' || it.kind === 'plan-question') && (q || it.message))
+  if (it.kind === 'feature-question') {
+    const fq = p?.st?.fquestions?.[it.question];
+    const ref = (id) => (p.st.tasks[id] ? h('a', { onclick: () => openTask(p, id) }, h('b', { class: 'mono' }, id), ' ', p.st.tasks[id].title) : h('span', {}, h('b', { class: 'mono' }, id), ' ', p.st.fquestions?.[id]?.message ?? ''));
+    const links = [...(fq?.links ?? []).map((l) => [l.rel, l.to]), ...(fq?.linked_from ?? []).map((l) => [`${l.rel} this:`, l.from])];
+    out.push(h('div', { class: 'card ask' }, prose(it.message, 'big'), h('p', { class: 'meta' }, `${it.question} · asked by ${it.actor ?? '?'} · ${ago(fq?.ts ?? it.ts)} ago`)));
+    if (links.length) out.push(sec('Links', h('div', { class: 'rows' }, links.map(([rel, id]) => h('div', { class: 'r' }, h('span', { class: 'dim' }, `${rel} `), ref(id))))));
+  } else if ((it.kind === 'question' || it.kind === 'plan-question') && (q || it.message))
     out.push(h('div', { class: 'card ask' }, prose(q?.message ?? it.message, 'big'), q?.recommend ? h('p', {}, h('b', {}, 'Recommended: '), q.recommend) : '', q?.original ? h('p', { class: 'meta' }, `originally from ${q.original.actor}: ${q.original.message}`) : '', q ? h('p', { class: 'meta' }, `asked by ${q.asked_by ?? '?'} · ${ago(q.ts)} ago`) : ''));
   else if ((it.kind === 'your-review' || it.kind === 'review') && b?.review)
     out.push(h('div', { class: 'card review' }, prose(b.review.submitted?.message ?? it.message, 'big'), h('p', { class: 'meta' }, b.review.submitted ? `submitted by ${b.review.submitted.actor} · ${ago(b.review.submitted.ts)} ago${b.review.round > 1 ? ` · round ${b.review.round}` : ''}` : ''), ...b.review.notes.map((n) => h('p', {}, h('span', { class: 'dim' }, `${n.kind}: `), n.message)), b.review.assessment ? h('p', {}, h('b', {}, 'Coordinator: '), b.review.assessment) : '', h('p', {}, h('a', { onclick: () => openDiff(p, t.id) }, 'its changes'))));
@@ -1395,7 +1406,7 @@ function needPage(v, el) {
   el.replaceChildren(h('div', { class: 'page' }, out));
 }
 function needItem(it, p) {
-  const msg = ['your-review', 'question', 'failed', 'review', 'plan-question', 'plan-reply', 'stale', 'orphan', 'approval', 'permission'].includes(it.kind) ? mdPlain(it.message) : it.kind === 'your-task' && it.waiting?.length ? `${it.waiting.join(', ')} wait${it.waiting.length === 1 ? 's' : ''} on it` : '';
+  const msg = ['your-review', 'question', 'failed', 'review', 'plan-question', 'feature-question', 'plan-reply', 'stale', 'orphan', 'approval', 'permission'].includes(it.kind) ? mdPlain(it.message) : it.kind === 'your-task' && it.waiting?.length ? `${it.waiting.join(', ')} wait${it.waiting.length === 1 ? 's' : ''} on it` : '';
   const target = it.kind === 'coordinator' || it.kind === 'prompt' ? null : `need#${it.nkey}`;
   const c = S.compose?.nkey === it.nkey && !drawer.shows(`need#${it.nkey}`) && !peek.shows(`need#${it.nkey}`) ? S.compose : null;
   return h(
@@ -1404,7 +1415,7 @@ function needItem(it, p) {
     h('span', { class: `ic k-${it.kind}` }, NEED[it.kind]?.[0] ?? '·'),
     h('span', { class: 't' }, needLabel(it, p)),
     h('span', { class: 'side' }, ago(it.ts)),
-    msg ? h('span', { class: `sub${it.kind === 'question' || it.kind === 'plan-question' ? ' q ask' : ''}`, title: msg }, msg) : '',
+    msg ? h('span', { class: `sub${['question', 'plan-question', 'feature-question'].includes(it.kind) ? ' q ask' : ''}`, title: msg }, msg) : '',
     c ? '' : h('span', { class: 'act' }, actionsOfNeed(it, p)),
     c ? composerFor(it, c) : '',
   );
@@ -1434,7 +1445,7 @@ function composerFor(it, c) {
     const text = S.drafts.get(it.nkey) ?? '';
     if (!c.optional && !text.trim()) return toast('nothing to send', true);
     if (S.pending.has(it.nkey)) return;
-    pendingRun(it, c.button, () => act(c.action, c.p, c.task, text, undefined, it.permission).then((ok) => ok && (S.drafts.delete(it.nkey), S.compose?.nkey === it.nkey && close(), settled(it))));
+    pendingRun(it, c.button, () => act(c.action, c.p, c.task, text, undefined, it.permission ?? it.question).then((ok) => ok && (S.drafts.delete(it.nkey), S.compose?.nkey === it.nkey && close(), settled(it))));
   };
   const wait = S.pending.get(it.nkey);
   const ta = h('textarea', {

@@ -94,6 +94,8 @@ export function attentionOf(lv, p) {
   if (st.status === 'active' && !finished && coord.live && idle(coord.live) && Date.now() - coord.live.since > WAITING_MS && !hasLiveWaiter(p.root, p.id, coord.id))
     mine.push(at({ kind: 'coordinator', actor: coord.id, pane: coord.live.handle, task: null, ts: new Date(coord.live.since).toISOString() }));
   for (const it of inboxOf(lv, p)) {
+    // a feature-level question for someone else is theirs: neither yours nor the coordinator's
+    if (it.kind === 'feature-question' && it.for !== HUMAN) continue;
     // items for the human, and the coordinator's own when no coordinator handles them
     const human = it.for === HUMAN || !handles;
     (human ? mine : queued).push(at(it));

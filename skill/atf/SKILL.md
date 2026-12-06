@@ -362,6 +362,27 @@ show it, or they ask you). Two rules make that work:
    --relay "<their words>" -m "<summary>"` (`atf` refuses to close a plan without them).
    They may also close it themselves, or give more work: then add tasks and go on.
 
+**The feature level** (a plan several people work on; useful alone too). Besides the work
+you delegate, a plan can hold items that belong to the team rather than to anyone's work:
+- **Feature-level questions** (`atf question ask "<question + context>" [--for WHO]`, ids
+  Q1, Q2, …): answered each on its own (`atf question answer Q2 "…"`, `--relay` for your
+  person's words), for a named person or nobody's until someone takes it up (`atf
+  question for Q2 <who|->`). `atf question list` shows the open ones.
+- **Feature-level tasks** (`atf add "…" --feature`): the team's, e.g. "clarify the fee
+  rules with finance". For a person (`--assign`), or nobody's until a person takes it
+  up: never dispatch one nobody asked you to.
+- **Links** (`--link raised-by:T7`, `answers:Q2`, `replaces:T3`, `relates:T9`, on `atf
+  add`, `atf edit`, `atf question ask|link`): let anyone follow a thread later.
+  `atf show` and `atf question show` list them both ways.
+
+**Suggest, do not decide.** When a task's question or finding matters beyond that task
+(another task, other people's work, the requirements), suggest to your person to make it
+feature-level. When they agree, ask or add it linked to where it came from (`atf question
+ask "…" --link raised-by:T7`), and let the task wait on it if it cannot go on without the
+answer (`atf block T7 --on Q4 -m "…"`): when it is answered, `atf wait` reports T7 as
+`unblocked`; start a new agent with the answer. Who answers or takes up an item is the
+people's call: never assign one to someone your person did not name.
+
 **Agent context.** Every agent you spawn starts **fresh**: a focused prompt, the task, its
 checkpoint, feedback and history. That keeps subagent contexts small. Resuming the
 session that worked on a task before is possible when it is worth it:
