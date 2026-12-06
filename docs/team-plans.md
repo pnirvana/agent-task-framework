@@ -298,3 +298,12 @@ telling her. The question stays linked to Tom's task.
 - Where stashes of finished tasks live (Postgres for now, or beside the documents).
 - Different ATF versions writing the same plan: older ones must ignore what they do not
   understand; schema migrations.
+
+## To do
+
+- atf-web's diff view: mark a changeset taken from a task's pushed branch (`elsewhere`,
+  `branch`: its snapshots were made on another devpod), as `atf diff` does ("worked on
+  another devpod: its pushed branch …").
+- atf-web's plan page: the task directories (as `atf plan show`: branch, repositories,
+  person, not on this devpod, two open tasks changing one repository).
+- A shared plan's sync on a real Azure server (`atf team check` first).

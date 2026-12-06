@@ -2163,6 +2163,7 @@ const commands = {
       L.push(dim(`  ${s.rel === '.' ? path.basename(s.repo) : s.rel}: ${s.base.slice(0, 8)}..${s.target ? s.target.slice(0, 8) : 'working tree'}${s.branch ? ` (branch ${s.branch})` : ''}`));
       for (const f of s.files) L.push(`    ${f.status} ${projectPath(s, f)} ${f.binary ? dim('binary') : `${green('+' + f.added)} ${red('-' + f.removed)}`}${(!id || state.tasks[id].children.length) && f.tasks?.length ? dim('  ' + f.tasks.join(',')) : ''}`);
       if (s.overlap?.length) L.push(yellow(`    overlaps ${s.overlap.join(', ')} in time: ${s.narrowed ? 'narrowed to the files it reported' : 'may include their changes'}`));
+      if (s.elsewhere) L.push(dim(`    worked on another devpod: its pushed branch ${s.branch} (not the start and end of each subtask)`));
     }
     out({ ok: true, mode, task: id, totals: tot, sets }, L.join('\n'));
   },

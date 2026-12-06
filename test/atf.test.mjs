@@ -4452,3 +4452,53 @@ test('atf spawn: an agent starts in its task\'s directory (its parent\'s for a s
     fs.rmSync(state, { recursive: true, force: true });
   }
 });
+
+test('snapshots: a task with a directory covers only its repositories, others skip task directories; on another devpod its pushed branch stands in', async () => {
+  const { planChanges } = await import('../src/changes.mjs');
+  const g = (cwd, ...args) => execFileSync('git', args, { cwd, stdio: 'pipe' }).toString().trim();
+  const remotes = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-origins-'));
+  const bare = path.join(remotes, 'payment-service.git');
+  g(remotes, 'init', '-q', '--bare', '-b', 'main', bare);
+  const seed = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-seed-'));
+  g(seed, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(seed, 'README'), 'pay');
+  g(seed, 'add', '.');
+  g(seed, '-c', 'user.email=s@x', '-c', 'user.name=s', 'commit', '-qm', 'seed');
+  g(seed, 'push', '-q', bare, 'main');
+  const a = sandbox();
+  const root = path.join(a.dir, '.atf');
+  const plan = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  g(a.dir, 'clone', '-q', bare, 'payment-service');
+  a.run(['add', 'Fees']);
+  a.run(['add', 'Docs']);
+  a.run(['workspace', 'T1', '--repo', path.join(a.dir, 'payment-service')]);
+  a.run(['start', 'T1']);
+  a.run(['start', 'T2']);
+  const snaps = (id) => a.run(['show', id]).snapshots.start.repos;
+  assert.deepEqual(snaps('T1').map((r) => r.path), [path.join('T1-fees', 'payment-service')], 'only its own directory');
+  assert.match(snaps('T1')[0].url, /payment-service\.git$/, 'with its URL');
+  assert.deepEqual(snaps('T2').map((r) => r.path), ['payment-service'], 'not T1\'s checkout');
+  // T1's work: committed and pushed on its branch
+  const wt = path.join(a.dir, 'T1-fees', 'payment-service');
+  fs.writeFileSync(path.join(wt, 'fees.txt'), 'fees');
+  g(wt, 'add', '.');
+  g(wt, '-c', 'user.email=l@x', '-c', 'user.name=l', 'commit', '-qm', 'fees');
+  g(wt, 'push', '-q', 'origin', `atf/${plan}/T1`);
+  a.run(['done', 'T1', '-m', 'ok']);
+  const here = await planChanges(a.dir, a.run(['plan', 'show']), { only: 'T1' });
+  assert.deepEqual(here.tasks.T1.map((s) => [s.rel, s.elsewhere ?? false, s.files.map((f) => f.path ?? f)]).map((x) => [x[0], x[1]]), [[path.join('T1-fees', 'payment-service'), false]], 'here: its snapshots');
+  // Greg's devpod: the plan, his clone; the snapshots' commits are not there
+  const b = sandbox();
+  const rootB = path.join(b.dir, '.atf');
+  fs.mkdirSync(path.join(rootB, 'plans', plan), { recursive: true });
+  fs.copyFileSync(path.join(root, 'plans', plan, 'events.jsonl'), path.join(rootB, 'plans', plan, 'events.jsonl'));
+  g(b.dir, 'clone', '-q', bare, 'payment-service');
+  const there = await planChanges(b.dir, b.run(['plan', 'show', '--plan', plan]), { only: 'T1' });
+  const set = there.tasks.T1?.[0];
+  assert.ok(set, 'a changeset from the branch');
+  assert.equal(set.elsewhere, true);
+  assert.equal(set.branch, `atf/${plan}/T1`);
+  assert.ok(JSON.stringify(set.files).includes('fees.txt'), JSON.stringify(set.files));
+  fs.rmSync(remotes, { recursive: true, force: true });
+  fs.rmSync(seed, { recursive: true, force: true });
+});

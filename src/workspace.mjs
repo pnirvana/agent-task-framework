@@ -62,7 +62,7 @@ export const workspaceDir = (root, ws) => path.join(path.dirname(root), ws.name)
 export function workspaceOf(plan, taskId) {
   const t = plan.tasks[taskId];
   if (!t) return null;
-  for (const id of [...(t.path ?? [t.id])].reverse()) {
+  for (const id of [...(t.path ?? []), t.id].reverse()) { // (path: its ancestors, not itself)
     const ws = plan.tasks[id]?.workspace;
     if (ws) return { task: id, ...ws };
   }
