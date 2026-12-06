@@ -55,6 +55,12 @@ export const planDir = (root, planId) => path.join(root, 'plans', planId);
  * format and subfolder, is a plan document, with nothing to attach.
  */
 export const docsDir = (root, planId) => path.join(planDir(root, planId), 'docs');
+/**
+ * A plan's scratch folder (docs/team-plans.md): temporary artifacts of the coordinator and
+ * its agents. Not a plan document, not recorded, never shared with others on the plan
+ * (local to this machine); it lives as long as the plan, cleared only when a person says.
+ */
+export const scratchDir = (root, planId) => path.join(planDir(root, planId), 'scratch');
 const MAX_DOCS = 500;
 /** The files in the plan's documents folder: paths relative to the project, sorted. */
 export function folderDocs(root, planId) {

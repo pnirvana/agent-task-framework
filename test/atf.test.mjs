@@ -4082,3 +4082,84 @@ test('a plan\'s documents folder: whatever is written there is a plan document (
   assert.notEqual(b.sig, sigBefore, 'its signature changes');
   assert.ok(b.st.documents.includes(rel('summary.md')));
 });
+
+test('what is written outside the code is recorded on the plan, every version, with its content (src/writes.mjs)', async () => {
+  const { dir, run, env } = sandbox();
+  const root = path.join(dir, '.atf');
+  const plan = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  const text = (args) => execFileSync('node', [ATF, ...args], { cwd: dir, env }).toString();
+  const W = await import('../src/writes.mjs');
+  // which tool calls write a file, as the harnesses name them
+  assert.equal(W.writtenFile('create', { path: 'a.md' }, dir), path.join(dir, 'a.md'));
+  assert.equal(W.writtenFile('write', { filePath: '/x/b.md' }), '/x/b.md');
+  assert.equal(W.writtenFile('bash', { command: 'echo > c' }), null);
+  assert.equal(W.writtenFile('view', { path: 'a.md' }), null);
+  // code (a git repository), the plan's own, scratch: not recorded
+  fs.mkdirSync(path.join(dir, 'repo'));
+  execFileSync('git', ['init', '-q'], { cwd: path.join(dir, 'repo') });
+  fs.writeFileSync(path.join(dir, 'repo', 'x.js'), '1');
+  fs.writeFileSync(path.join(root, 'plans', plan, 'docs', 'n.md'), 'n');
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-scratch-'));
+  fs.writeFileSync(path.join(scratch, 's.txt'), 's');
+  const who = { root, plan, actor: 'lead', role: 'coordinator' };
+  await withEnv({ ATF_REGISTRY: env.ATF_REGISTRY }, async () => {
+    assert.equal(W.recordWrite(who, path.join(dir, 'repo', 'x.js')), null, 'code');
+    assert.equal(W.recordWrite(who, path.join(root, 'plans', plan, 'docs', 'n.md')), null, 'a plan document already');
+    assert.equal(W.recordWrite(who, path.join(scratch, 's.txt')), null, 'scratch');
+    // elsewhere: recorded, each changed version
+    const f = path.join(dir, 'notes', 'call.md');
+    fs.mkdirSync(path.dirname(f));
+    fs.writeFileSync(f, 'first');
+    assert.equal(W.recordWrite(who, f, { tool: 'create' })?.rel, path.join('notes', 'call.md'));
+    assert.equal(W.recordWrite(who, f), null, 'unchanged: not again');
+    fs.writeFileSync(f, 'second');
+    W.recordWrite(who, f, { tool: 'edit' });
+  });
+  fs.rmSync(scratch, { recursive: true, force: true });
+  const files = run(['plan', 'files']);
+  assert.equal(files.length, 1);
+  assert.deepEqual(files[0].versions.map((v) => [v.tool, v.actor, v.person]), [['create', 'lead', 'lead@example.test'], ['edit', 'lead', 'lead@example.test']]);
+  assert.equal(run(['plan', 'files', 'notes/call.md']).content, 'second');
+  assert.equal(run(['plan', 'files', 'notes/call.md', '--version', '1']).content, 'first');
+  assert.equal(text(['plan', 'files', 'notes/call.md']), 'second');
+  assert.match(text(['plan', 'show']), /written outside the plan's documents[\s\S]*notes\/call\.md/);
+  assert.match(text(['log']), /wrote notes\/call\.md/);
+});
+
+test('opencode: a write the session made outside the code is recorded on its plan', async () => {
+  const { dir, run, env } = sandbox();
+  const root = path.join(dir, '.atf');
+  const plan = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  fs.writeFileSync(path.join(dir, 'summary.md'), 'for the meeting');
+  await withEnv({ ATF_DIR: root, ATF_PLAN: plan, ATF_ACTOR: 'lead', ATF_ROLE: 'coordinator', ATF_REGISTRY: env.ATF_REGISTRY, ATF_SESSIOND_SOCKET: env.ATF_SESSIOND_SOCKET, ATF_WAKE: path.join(dir, 'wake.json') }, async () => {
+    const { AtfLivePlugin } = await import('../adapters/opencode/atf.mjs');
+    const hooks = await AtfLivePlugin({ directory: dir });
+    const part = (status) => ({ type: 'message.part.updated', properties: { part: { type: 'tool', tool: 'write', callID: 'w1', sessionID: 's', state: { status, input: { filePath: 'summary.md' } } } } });
+    await hooks.event({ event: part('running') });
+    await hooks.event({ event: part('completed') });
+    await hooks.event({ event: part('completed') });
+  });
+  const files = run(['plan', 'files']);
+  assert.deepEqual(files.map((x) => [x.rel, x.versions.length, x.versions[0].tool]), [['summary.md', 1, 'write']]);
+});
+
+test('a plan\'s scratch folder: temporary artifacts, not documents, not recorded; kept until a person clears it', async () => {
+  const { dir, run, env } = sandbox();
+  const root = path.join(dir, '.atf');
+  const plan = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  const folder = run(['plan', 'scratch', '--path']).dir;
+  assert.equal(fs.realpathSync(folder), fs.realpathSync(path.join(root, 'plans', plan, 'scratch')));
+  assert.ok(fs.statSync(folder).isDirectory(), 'made with the plan');
+  fs.mkdirSync(path.join(folder, 'data'));
+  fs.writeFileSync(path.join(folder, 'data', 'extract.json'), '{}');
+  assert.deepEqual(run(['plan', 'scratch']).files, [path.join('data', 'extract.json')]);
+  assert.deepEqual(run(['plan', 'show']).documents, [], 'not a plan document');
+  const W = await import('../src/writes.mjs');
+  await withEnv({ ATF_REGISTRY: env.ATF_REGISTRY }, async () => {
+    assert.equal(W.recordWrite({ root, plan, actor: 'lead', role: 'coordinator' }, path.join(folder, 'data', 'extract.json')), null, 'not recorded');
+  });
+  assert.deepEqual(run(['plan', 'files']), []);
+  assert.equal(run(['plan', 'scratch', '--clear']).cleared, true);
+  assert.deepEqual(run(['plan', 'scratch']).files, []);
+  assert.ok(fs.statSync(folder).isDirectory(), 'still there, empty');
+});

@@ -21,6 +21,7 @@ import { createObserver } from '../../src/live-observer.mjs';
 import { writeAgentStatus } from '../../src/live.mjs';
 import { askPermission, answerPermission, waitPermission, permissionRoute, sessionScope, commandNames } from '../../src/permissions.mjs';
 import { loadPlan, resolveActor } from '../../src/store.mjs';
+import { writtenFile, recordWrite } from '../../src/writes.mjs';
 
 
 const SHELL_TOOLS = new Set(['bash', 'shell', 'powershell']);
@@ -97,6 +98,34 @@ export function attachLive(session, { log = () => {}, root, plan } = {}) {
 
   on('session.shutdown', () => obs.shutdown());
   return obs;
+}
+
+/**
+ * What the session writes outside the code, recorded on the plan (src/writes.mjs): every
+ * successful write tool call (create, edit; its background subagents' too). `where()`
+ * gives {root, plan, actor, role} now, or null outside a plan.
+ */
+export function attachWrites(session, where, { log = () => {} } = {}) {
+  const pending = new Map(); // tool call id -> {file, tool}
+  const cwd = process.cwd();
+  try {
+    session.on('tool.execution_start', (e) => {
+      const d = e.data || {};
+      const file = writtenFile(d.toolName, d.arguments, cwd);
+      if (file) pending.set(d.toolCallId, { file, tool: d.toolName });
+    });
+    session.on('tool.execution_complete', (e) => {
+      const d = e.data || {};
+      const w = pending.get(d.toolCallId);
+      if (!w) return;
+      pending.delete(d.toolCallId);
+      const at = where();
+      if (d.success !== false && at?.plan) {
+        const r = recordWrite(at, w.file, { tool: w.tool });
+        if (r) log('recorded write', r.path);
+      }
+    });
+  } catch {}
 }
 
 /**

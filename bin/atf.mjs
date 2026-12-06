@@ -40,6 +40,7 @@ import {
   getCurrentPlan,
   setCurrentPlan,
   docsDir,
+  scratchDir,
   loadPlan,
   readEvents,
   transact,
@@ -65,6 +66,7 @@ import { readConfigFile, writeConfigFile } from '../src/toml.mjs';
 import { configPlaces, initConfigFile, pluginConfigDir, userConfigDir } from '../src/config.mjs';
 import { agentsFor, agentsText } from '../src/agents.mjs';
 import { currentPerson, resolvePerson, personName, showPersons } from '../src/person.mjs';
+import { recordedContent } from '../src/writes.mjs';
 
 const HELP = `atf — Agent Task Framework
 
@@ -75,6 +77,11 @@ Setup / plans
                                         numbered under their parent (T6.2), unless --ids flat
                                         (--doc: the plan's documents, read by every new coordinator)
   atf plan list | use <id>
+  atf plan files [<path> [--version N]]  what coordinators and agents wrote outside the code
+                                        and the documents folder (recorded by their harness),
+                                        or one of them in full
+  atf plan scratch [--path | --clear]   the plan's scratch folder: temporary artifacts, not plan
+                                        documents, not recorded, never shared; kept until cleared
   atf plan docs [--path]               the plan's documents folder: whatever is written there
                                         (any format, subfolders) is a plan document; with its
                                         documents (--path: the folder only)
@@ -270,7 +277,7 @@ Global flags
 `;
 
 // ---------- args ----------
-const BOOL = new Set(['add', 'json', 'force', 'follow', 'ready', 'mine', 'help', 'all', 'watch', 'package', 'closed', 'fresh', 'early', 'review', 'new', 'live', 'active', 'no-refresh', 'open', 'patch', 'session', 'feature', 'path']);
+const BOOL = new Set(['add', 'json', 'force', 'follow', 'ready', 'mine', 'help', 'all', 'watch', 'package', 'closed', 'fresh', 'early', 'review', 'new', 'live', 'active', 'no-refresh', 'open', 'patch', 'session', 'feature', 'path', 'clear']);
 const MULTI = new Set(['accept', 'dep', 'label', 'doc', 'link']);
 const SHORT = { m: 'message', n: 'limit', h: 'help', j: 'json' };
 
@@ -715,6 +722,8 @@ function renderPlan(state) {
   if (state.description) L.push('', state.description);
   const docs = state.documents ?? state.docs ?? [];
   if (docs.length) L.push('', bold('documents:') + dim(' (read these first: the plan\'s design and approach; atf plan docs: its documents folder)'), ...docs.map((d) => `  ${d}`));
+  const written = Object.values(state.files ?? {});
+  if (written.length) L.push('', bold('written outside the plan\'s documents:') + dim(' (atf plan files: they are not plan documents unless moved into its documents folder)'), ...written.slice(-10).map((f) => `  ${f.rel ?? f.path}${dim(` · ${shown(f.versions.at(-1).actor, f.versions.at(-1).person)} · ${ago(f.versions.at(-1).ts)}`)}`));
   if (state.checkpoint) L.push('', bold('plan checkpoint') + dim(` (${state.checkpoint.actor ?? '?'}, ${ago(state.checkpoint.ts)}):`), state.checkpoint.message);
   if (state.questions?.length) L.push('', bold('open questions for the human:'), ...state.questions.map((q) => `  ${q.message}`));
   const pnotes = state.notes.filter((n) => n.kind !== 'checkpoint' && !(state.questions ?? []).includes(n));
@@ -831,6 +840,7 @@ function renderTask(t, state) {
 function renderEvent(e) {
   const d = e.data || {};
   if (e.type.startsWith('question.')) return `${dim(`#${e.seq} ${e.ts.slice(11, 19)}`)} ${cyan(shown(e.actor?.id, e.actor?.person))} ${bold(e.type)} ${d.id} ${[d.for !== undefined ? `for ${d.for ? shown(d.for) : 'nobody'}` : null, d.links?.length ? d.links.map((l) => `${l.rel} ${l.to}`).join(', ') : null, d.relayed ? `the human: “${d.relayed.quote}”` : null, d.message].filter(Boolean).join(' · ')}`;
+  if (e.type === 'plan.file') return `${dim(`#${e.seq} ${e.ts.slice(11, 19)}`)} ${cyan(shown(e.actor?.id, e.actor?.person))} ${bold('wrote')} ${d.rel ?? d.path} ${dim(`${d.size} bytes${d.tool ? ' · ' + d.tool : ''}`)}`;
   if (e.type === 'plan.review') return `${dim(`#${e.seq} ${e.ts.slice(11, 19)}`)} ${cyan(shown(e.actor?.id, e.actor?.person))} ${bold('review submitted')} ${d.summary ?? ''}`;
   const upd = e.type === 'task.updated' ? Object.entries(d).map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(',') : typeof v === 'object' && v ? JSON.stringify(v) : v}`).join(' ') : null;
   const bits = [
@@ -1106,8 +1116,71 @@ const commands = {
       data.outline_ids = FLAGS.ids !== 'flat';
       transact(root, id, actor, () => [{ type: 'plan.created', data }]);
       fs.mkdirSync(docsDir(root, id), { recursive: true }); // its documents folder
+      fs.mkdirSync(scratchDir(root, id), { recursive: true }); // and its scratch folder
       setCurrentPlan(root, id);
       return out({ ok: true, plan: id }, `created plan ${bold(id)} (now current)\n${dim(`export ATF_PLAN=${id}`)}`);
+    }
+    if (sub === 'scratch') {
+      // temporary artifacts: not documents, not recorded, local to this machine (docs/team-plans.md)
+      if (pos[0]) FLAGS.plan = pos[0];
+      const { root, planId } = ctx();
+      const dir = scratchDir(root, planId);
+      if (FLAGS.clear) {
+        fs.rmSync(dir, { recursive: true, force: true });
+        fs.mkdirSync(dir, { recursive: true });
+        return out({ dir, cleared: true }, `cleared ${dir}`);
+      }
+      fs.mkdirSync(dir, { recursive: true });
+      if (FLAGS.path) return out({ dir }, dir);
+      const files = [];
+      const walk = (d) => {
+        for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+          const p = path.join(d, e.name);
+          if (e.isDirectory()) walk(p);
+          else files.push(path.relative(dir, p));
+        }
+      };
+      walk(dir);
+      files.sort();
+      return out(
+        { dir, files },
+        [
+          `${bold('scratch folder:')} ${dir}`,
+          dim('  temporary artifacts: not plan documents, not recorded, not shared; kept until cleared (atf plan scratch --clear)'),
+          ...(files.length ? files.slice(0, 50).map((f) => `  ${f}`) : [dim('  (empty)')]),
+          ...(files.length > 50 ? [dim(`  … ${files.length - 50} more`)] : []),
+        ].join('\n'),
+      );
+    }
+    if (sub === 'files') {
+      // what coordinators and agents wrote outside the code (src/writes.mjs), with its content
+      const { root, planId } = ctx();
+      const st = loadPlan(root, planId);
+      const files = Object.values(st.files ?? {});
+      if (pos[0]) {
+        const want = path.resolve(pos[0]);
+        const f = files.find((x) => x.path === want || x.rel === pos[0] || x.path.endsWith(path.sep + pos[0])) ?? die(`not recorded: ${pos[0]} (atf plan files lists what is)`);
+        const n = FLAGS.version !== undefined ? Number(FLAGS.version) : f.versions.length;
+        const v = f.versions[n - 1] ?? die(`${f.rel ?? f.path} has versions 1–${f.versions.length}`);
+        const buf = v.stored ? recordedContent(root, planId, v.sha) : null;
+        if (FLAGS.json) return out({ ...f, version: n, content: buf && !buf.subarray(0, 8192).includes(0) ? buf.toString('utf8') : null });
+        if (!buf) return out(null, dim(`${f.rel ?? f.path} version ${n}: ${v.size} bytes, not kept (too big)`));
+        if (buf.subarray(0, 8192).includes(0)) return out(null, dim(`${f.rel ?? f.path} version ${n}: a binary file of ${v.size} bytes`));
+        return process.stdout.write(buf.toString('utf8'));
+      }
+      view(st);
+      return out(
+        files,
+        files.length
+          ? [
+              bold('written outside the code and the documents folder') + dim(' (atf plan files <path> shows one; --version N an earlier one)'),
+              ...files.map((f) => {
+                const v = f.versions.at(-1);
+                return `  ${f.rel ?? f.path}  ${dim(`${f.versions.length > 1 ? `${f.versions.length} versions · ` : ''}${v.size} bytes · ${shown(v.actor, v.person)} · ${ago(v.ts)}`)}`;
+              }),
+            ].join('\n')
+          : dim('nothing written outside the code and the documents folder'),
+      );
     }
     if (sub === 'docs') {
       // the plan's documents folder (docs/team-plans.md): whatever is written there is a plan document

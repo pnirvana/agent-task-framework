@@ -253,6 +253,20 @@ function planPage(tab, p) {
   if (st.checkpoint) out.push(sec('Where it stands', prose(st.checkpoint.message), h('p', { class: 'meta' }, `${st.checkpoint.actor} · ${ago(st.checkpoint.ts)} ago`)));
   if (st.goal) out.push(sec('Goal', h('p', {}, st.goal)));
   if (st.description) out.push(sec('Description', prose(st.description)));
+  // what coordinators and agents wrote outside the code and the documents folder (src/writes.mjs)
+  const written = Object.values(st.files ?? {});
+  if (written.length)
+    out.push(
+      sec(
+        'Written outside the plan',
+        h('p', { class: 'meta' }, 'Recorded by the harness: kept, but not plan documents unless moved into its documents folder.'),
+        h('div', { class: 'rows' }, written.map((f) => {
+          const v = f.versions.at(-1);
+          const href = `/api/written?${q({ root: p.root, plan: p.id, path: f.path })}`;
+          return h('div', { class: 'r click', onclick: () => window.open(href, '_blank', 'noopener') }, h('span', {}, '✎'), h('span', { class: 'm' }, f.rel ?? f.path), h('span', { class: 'dim' }, `${v.actor ?? '?'} · ${ago(v.ts)} ago${f.versions.length > 1 ? ` · ${f.versions.length} versions` : ''}`));
+        })),
+      ),
+    );
   const docs = st.documents ?? st.docs ?? [];
   if (docs.length) out.push(sec('Documents', h('div', { class: 'rows' }, docs.map((d) => h('div', { class: 'r click', onclick: () => ctx.openFile(p, d) }, h('span', {}, '📄'), h('span', { class: 'm' }, docName(d)), h('span', { class: 'dim' }, 'open'))))));
   out.push(

@@ -154,6 +154,7 @@ function emptyPlan() {
     session: null, // the coordinator's session {kind, ref, actor, ts}: resume the plan
     last_seq: 0,
     permissions: {}, // a harness asking whether an agent may run something: id -> request (permission.*)
+    files: {}, // what was written outside the code (plan.file, src/writes.mjs): path -> {path, rel, versions}
     fquestions: {}, // feature-level questions (question.*): Q1 -> {id, message, for, links, status, answer}
     forder: [], // their ids, in the order asked
     warnings: [],
@@ -228,6 +229,14 @@ function foldInto(plan, events) {
           const n = { seq: ev.seq, ts: ev.ts, actor: ev.actor?.id ?? null, ...personOf(ev), kind: d.kind || 'info', message: d.message ?? '', for: d.for ?? null, ...relayOf(d) };
           plan.notes.push(n);
           if (n.kind === 'checkpoint') plan.checkpoint = n;
+          break;
+        }
+        case 'plan.file': {
+          // a file a coordinator or agent wrote outside the code: every version, with who wrote it
+          if (!d.path || !d.sha) break;
+          plan.files ??= {};
+          const f = (plan.files[d.path] ??= { path: d.path, rel: d.rel ?? null, versions: [] });
+          f.versions.push({ seq: ev.seq, ts: ev.ts, actor: ev.actor?.id ?? null, ...personOf(ev), sha: d.sha, size: d.size ?? null, stored: d.stored !== false, tool: d.tool ?? null });
           break;
         }
         case 'plan.session':

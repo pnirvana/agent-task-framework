@@ -192,6 +192,15 @@ show it, or they ask you). Two rules make that work:
    elsewhere on disk. Documents that ship with the code (README, API docs) belong in the
    repo; moving a plan document there is work your person asks for. Documents that exist
    already in the project can be listed instead: `--doc <path>`.
+   Your harness records what you and your agents write elsewhere, outside the code (`atf
+   plan files`, also in `atf plan show`): it is kept, but it is not a plan document. When
+   one of those is worth keeping as one, suggest moving it into the documents folder; your
+   person decides.
+   **Temporary artifacts** (intermediate data, extracted specs, drafts you will throw away)
+   go in the plan's scratch folder (`atf plan scratch --path`): not a plan document, not
+   recorded, never shared with others on the plan, kept until a person clears it (`atf plan
+   scratch --clear`; never clear it on your own). Give your agents its path when they need
+   it. Anything worth keeping beyond the work: suggest moving it into the documents folder.
 2. **Create the plan**, then write the documents into its folder:
    `atf plan new "Add OAuth login" --goal "Users can sign in with GitHub"`, then
    `atf plan docs --path --plan <id>` for the folder.

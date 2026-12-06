@@ -25,6 +25,8 @@ import { Text, matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-w
 import { driverInbox, humanTasks, brief } from "../../src/core.mjs";
 import { loadPlan, eventsPath } from "../../src/store.mjs";
 import { currentPerson, forMe } from "../../src/person.mjs";
+import { writtenFile, recordWrite } from "../../src/writes.mjs";
+import { harnessWhere } from "../../src/permissions.mjs";
 import { writeAgentStatus } from "../../src/live.mjs";
 
 const ATF_CLI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../bin/atf.mjs");
@@ -801,6 +803,23 @@ export default function (pi: any) {
 		refresh();
 		startWait();
 	});
+	// what the session writes outside the code: recorded on its plan (src/writes.mjs); the
+	// coordinator's plan is the one `atf wait` armed, an agent's from its environment
+	const writing = new Map<string, { file: string; tool: string }>();
+	const self = harnessWhere();
+	pi.on("tool_execution_start", async (e: any) => {
+		const file = writtenFile(e?.toolName, e?.args, process.cwd());
+		if (file) writing.set(e.toolCallId, { file, tool: e.toolName });
+	});
+	pi.on("tool_execution_end", async (e: any) => {
+		const w = writing.get(e?.toolCallId);
+		if (!w) return;
+		writing.delete(e.toolCallId);
+		if (e.isError) return;
+		const at: any = (process.env.ATF_ROLE === "coordinator" ? readArm() : null) ?? self?.where();
+		if (at?.plan) recordWrite({ root: at.root, plan: at.plan, actor: at.actor, role: at.role }, w.file, { tool: w.tool });
+	});
+
 	pi.on("session_shutdown", async (e: any) => {
 		stopWait();
 		if (e?.reason !== "reload") reportStatus(null);

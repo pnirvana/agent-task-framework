@@ -38,6 +38,7 @@ import { createObserver } from '../../src/live-observer.mjs';
 import { writeAgentStatus } from '../../src/live.mjs';
 import { harnessWhere, permissionRoute, askPermission, answerPermission, waitPermission, sessionScope } from '../../src/permissions.mjs';
 import { loadPlan, resolveActor } from '../../src/store.mjs';
+import { writtenFile, recordWrite } from '../../src/writes.mjs';
 
 const ATF_CLI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../bin/atf.mjs');
 const NODE = 'node'; // (process.execPath is opencode's own binary)
@@ -108,16 +109,20 @@ function wakeOf(ctx) {
 export const AtfLivePlugin = async (ctx = {}) => {
   if (!process.env.ATF_DIR) return {};
   const perms = permissionsOf(ctx);
+  const writes = writesOf(ctx);
   // a coordinator ATF started for a new plan (no ATF_PLAN yet): its wake and permission
   // requests, no live view
   const live = process.env.ATF_PLAN ? await livePlugin(ctx) : {};
   const wake = wakeOf(ctx);
-  if (!wake && !perms) return live;
+  if (!wake && !perms && !writes) return live;
   return {
     ...live,
     event: async (x) => {
       try {
         wake?.event(x);
+      } catch {}
+      try {
+        writes?.event(x);
       } catch {}
       try {
         perms?.event(x);
@@ -140,6 +145,29 @@ export function requestOf(p = {}) {
   if (p.permission === 'webfetch') return { ...base, kind: 'url', url: m.url ?? pats[0] };
   if (p.permission === 'read') return { ...base, kind: 'read', path: m.filepath ?? m.filePath ?? pats.join(', ') };
   return { ...base, kind: String(p.permission || 'tool'), toolName: pats.join(', ') || String(p.permission || '?') };
+}
+
+/**
+ * What the session writes outside the code, recorded on its plan (src/writes.mjs): each
+ * write / edit tool call that completed (a subagent's too). {event} or null outside a plan.
+ */
+function writesOf(ctx) {
+  const self = harnessWhere();
+  if (!self) return null;
+  const dir = ctx.directory || process.cwd();
+  const done = new Set();
+  return {
+    event: ({ event }) => {
+      if (event?.type !== 'message.part.updated') return;
+      const part = event.properties?.part;
+      if (part?.type !== 'tool' || part.state?.status !== 'completed' || done.has(part.callID)) return;
+      const file = writtenFile(part.tool, part.state.input, dir);
+      if (!file) return;
+      done.add(part.callID);
+      const w = self.where();
+      if (w?.plan) recordWrite(w, file, { tool: part.tool });
+    },
+  };
 }
 
 /** opencode's permission requests through ATF too: {event} or null (not in a plan, route terminal). */

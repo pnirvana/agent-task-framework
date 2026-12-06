@@ -160,7 +160,11 @@ is the synced copy from then on; the coordinator carries on. Sharing is not undo
 - **A folder per plan** in each devpod's local copy, with subfolders. Coordinators and
   agents use plain file tools; whatever is written there is a plan document, nothing to
   attach (coordinators cannot be relied on to attach: seen often). Plan folder =
-  document, repo = code, anything else is recorded in the trace.
+  document, repo = code, scratch and temp folders are neither, anything else is recorded in the trace.
+- **A scratch folder per plan** for temporary artifacts (intermediate data, extracted
+  specs, throwaway drafts): not a document, not recorded, **never shared**, local to each
+  devpod. It lives as long as the plan and is cleared only when a person says. What is
+  worth sharing is worth being a document.
 - **Versioned, any file format**, each version with its person. A conflict that cannot be
   merged goes to that person's Needs you; their coordinator merges when asked.
 - **Storage adapters, possibly both offered, chosen per team:**

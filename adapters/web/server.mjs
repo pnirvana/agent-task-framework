@@ -8,6 +8,8 @@
 //   GET  /api/plan          ?root&plan   one plan (closed ones too)
 //   GET  /api/brief         ?root&plan[&task]   what to know to act on a task / the plan
 //   GET  /api/doc           ?root&plan&doc      a plan document
+//   GET  /api/written       ?root&plan&path[&version]  a file written outside the code, as
+//                           recorded (src/writes.mjs): its content as a download / inline
 //   GET  /api/log           ?root&plan[&n]      the plan's last events
 //   GET  /api/live          ?root&plan&task     a task's runs (builds, tests, pipelines)
 //   GET  /api/live/run      ?root&plan&task&ref[&raw][&item]  one run: its view, output, an item
@@ -76,6 +78,7 @@ import { relay } from './relay.mjs';
 import { herdrSocket, herdrWatch } from './herdr.mjs';
 import { fork } from 'node:child_process';
 import { startStats } from './stats.mjs';
+import { recordedContent } from '../../src/writes.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(HERE, 'public');
@@ -1103,6 +1106,19 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       case 'GET /api/file': {
         const root = known(q.root);
         return json(res, 200, readProjectFile(root, q.path));
+      }
+      case 'GET /api/written': {
+        // only what the plan recorded, by its path; the content from the plan's own store
+        const root = known(q.root, q.plan);
+        const f = plan(root, q.plan).files?.[q.path];
+        if (!f) return json(res, 404, { error: 'not recorded on this plan' });
+        const v = f.versions[(q.version ? Number(q.version) : f.versions.length) - 1];
+        const buf = v?.stored ? recordedContent(root, q.plan, v.sha) : null;
+        if (!buf) return json(res, 404, { error: v ? 'too big: its content was not kept' : 'no such version' });
+        const binary = buf.subarray(0, 8192).includes(0);
+        const name = path.basename(f.path);
+        res.writeHead(200, { 'Content-Type': binary ? 'application/octet-stream' : 'text/plain; charset=utf-8', 'Content-Length': buf.length, 'Content-Disposition': `${binary ? 'attachment' : 'inline'}; filename="${name.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name)}`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+        return res.end(buf);
       }
       case 'GET /api/doc': {
         const root = known(q.root, q.plan);

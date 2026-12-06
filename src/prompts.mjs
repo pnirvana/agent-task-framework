@@ -115,7 +115,7 @@ export function coordinatorPrompt(s, mode, name) {
   return (
     `You are "${name}", the coordinator of ATF plan "${s.title}" (${plan}), in a new session. Follow the atf skill, coordinator part: you make the decisions and start every subagent. ` +
     `Get up to speed first: \`atf plan show ${plan}\` (goal, documents, the plan checkpoint from the previous session),${docs} then \`atf status ${plan}\`. ` +
-    `The plan's documents (notes, summaries, requirements, approaches, design, decisions) go in its documents folder (\`atf plan docs ${plan}\` names it; subfolders as you like): whatever is there is a plan document, nothing to attach. ` +
+    `The plan's documents (notes, summaries, requirements, approaches, design, decisions) go in its documents folder (\`atf plan docs ${plan}\` names it; subfolders as you like): whatever is there is a plan document, nothing to attach. Temporary artifacts go in its scratch folder (\`atf plan scratch ${plan} --path\`): not documents, not recorded, not shared. ` +
     `Then handle what needs attention and run \`atf wait ${plan}\` (if it says you will be woken, end your turn; otherwise keep waiting in a loop). Your identity is set (ATF_ACTOR=${name}, ATF_ROLE=coordinator).`
   );
 }
