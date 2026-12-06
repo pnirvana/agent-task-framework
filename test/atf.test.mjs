@@ -3369,6 +3369,11 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     assert.equal(typeof st1.mtime, 'number');
     const img = await fetch(`${base}/api/ws/files/image?root=${encodeURIComponent(plan.root)}&path=pic.png`, { headers: H });
     assert.deepEqual([img.status, img.headers.get('content-type'), img.headers.get('content-disposition')?.split(';')[0]], [200, 'image/png', 'inline']);
+    fs.writeFileSync(path.join(dir, 'icon.ico'), Buffer.from([0, 0, 1, 0]));
+    const ico = await fetch(`${base}/api/ws/files/image?root=${encodeURIComponent(plan.root)}&path=icon.ico`, { headers: H });
+    assert.deepEqual([ico.status, ico.headers.get('content-type')], [200, 'image/x-icon'], 'the file viewer previews the other raster formats too');
+    const bin = await get(`/api/file?root=${encodeURIComponent(plan.root)}&path=icon.ico`);
+    assert.deepEqual([bin.binary, typeof bin.mtime], [true, 'number'], 'a binary image: its time, by which the preview is loaded again');
     assert.equal((await fetch(`${base}/api/ws/files/image?root=${encodeURIComponent(plan.root)}&path=pic.svg`, { headers: H })).status, 415, 'no SVG (it could run script)');
     assert.equal((await fetch(`${base}/api/ws/files/image?root=${encodeURIComponent(plan.root)}&path=../x.png`, { headers: H })).status, 403);
     // a folder outside projects (browse_anywhere, on by default): the same routes by absolute path

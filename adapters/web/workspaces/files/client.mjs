@@ -25,6 +25,8 @@ const lists = new Map(); // root -> {at, files} | Promise
 const isFolder = (r) => typeof r === 'string' && r.startsWith('dir:');
 const folderOf = (r) => r.slice(4);
 const placeQ = (r) => (isFolder(r) ? `folder=${encodeURIComponent(folderOf(r))}` : `root=${encodeURIComponent(r)}`);
+// raster images (what GET image serves): shown as a picture, in a document and on their own
+const IMAGE = /\.(png|jpe?g|gif|webp|avif|bmp|ico)$/i;
 const placeB = (r) => (isFolder(r) ? { folder: folderOf(r) } : { root: r });
 const joinAbs = (dir, rel) => (rel ? `${dir.replace(/\/$/, '')}/${rel}` : dir);
 
@@ -157,6 +159,7 @@ export default function mount(host, atf) {
     tabs: [], // [{path}]
     tab: null, // the path shown
     files: new Map(), // path -> {text, binary, size, truncated} | 'loading' | {error}
+    actual: new Set(), // images shown at their own size, not fitted to the view
     mode: new Map(), // path -> 'rendered' | 'source' (Markdown)
     diff: new Map(), // path -> {key, task, title, text}: a task's diff shown in place of the file
     editing: new Set(), // files opened in your editor (read again while shown)
@@ -1218,7 +1221,7 @@ export default function mount(host, atf) {
     const path = S.tab;
     if (!path || !S.root || document.hidden || !host.offsetParent) return;
     const f = S.files.get(path);
-    if (!f || f === 'loading' || f.error || f.binary) return;
+    if (!f || f === 'loading' || f.error || (f.binary && !IMAGE.test(path))) return;
     if (!S.editing.has(path)) {
       const st = await atf.fetch(`stat?${placeQ(S.root)}&path=${encodeURIComponent(path)}`).catch(() => null);
       if (!st || S.tab !== path) return;
@@ -1230,10 +1233,29 @@ export default function mount(host, atf) {
     if (sel && !sel.isCollapsed && main.contains(sel.anchorNode)) return void readLater.add(path);
     readLater.delete(path);
     const now = await readFile(path).catch(() => null);
-    if (!now || S.tab !== path || typeof now.text !== 'string' || now.text === f.text) return;
+    if (!now || S.tab !== path) return;
+    // an image: its time (the picture is loaded again, by its new time); else its text
+    if (IMAGE.test(path) ? now.mtime === f.mtime : typeof now.text !== 'string' || now.text === f.text) return;
     S.files.set(path, now);
     drawMain();
   }, 2000);
+
+  /**
+   * An image file, as a picture: fitted to the view, a click shows it at its own size and back. Its time in the address, so a changed file is loaded again. The header says its pixels.
+   */
+  function imageView(path, f, posEl) {
+    const src = `/api/ws/files/image?${placeQ(S.root)}&path=${encodeURIComponent(path)}&t=${encodeURIComponent(f.mtime ?? '')}`;
+    const img = el('img', { src, alt: path.split('/').at(-1), draggable: 'false' });
+    const box = el('div', { class: `fx-image${S.actual.has(path) ? ' actual' : ''}`, title: 'a click: its own size, or fitted to the view' }, img);
+    const toggle = () => {
+      S.actual.has(path) ? S.actual.delete(path) : S.actual.add(path);
+      box.classList.toggle('actual', S.actual.has(path));
+    };
+    box.addEventListener('click', toggle);
+    img.addEventListener('load', () => posEl && (posEl.textContent = `${img.naturalWidth} × ${img.naturalHeight} px`));
+    img.addEventListener('error', () => box.replaceChildren(el('p', { class: 'fx-meta err' }, 'This image could not be shown (an unknown or broken format).')));
+    return box;
+  }
 
   /** What task `m` changed in the file, shown in the file view (← File, or Esc, back). */
   function showDiff(path, m) {
@@ -1382,7 +1404,7 @@ export default function mount(host, atf) {
       S.diff.has(path) ? el('button', { class: 'btn', title: 'back to the file (esc)', onclick: () => (S.diff.delete(path), drawMain()) }, '← File') : '',
       md ? el('button', { class: 'btn', onclick: () => (S.mode.set(path, S.mode.get(path) === 'rendered' ? 'source' : 'rendered'), drawMain()) }, S.mode.get(path) === 'rendered' ? 'Source' : 'Rendered') : '',
       busy(path).length ? el('span', { class: 'tag busy', title: `${busy(path).map((m) => `${m.task} (${m.title})`).join(', ')}: in progress, it changed this file; an agent may be editing it` }, `${busy(path).map((m) => m.task).join(', ')} working`) : '',
-      el('button', { class: 'btn', title: 'edit it in your editor ($EDITOR), at the cursor line, in the terminal panel (E)', onclick: () => editFile(path) }, 'Edit'),
+      IMAGE.test(path) ? '' : el('button', { class: 'btn', title: 'edit it in your editor ($EDITOR), at the cursor line, in the terminal panel (E)', onclick: () => editFile(path) }, 'Edit'),
       isFolder(S.root) ? '' : el('button', { class: 'btn', title: 'ask the coordinator about this file: what is selected, else the lines or blocks marked (J K, shift+click), else the cursor line (a)', onmousedown: (e) => e.preventDefault(), onclick: () => ask(path) }, 'Ask the coordinator'),
       el('button', { class: 'btn', title: 'download it (to this computer)', onclick: () => download(path) }, '⤓ Download'),
       el('button', { class: 'btn', title: 'delete it (asks first)', onclick: () => deleteFile(path) }, '🗑 Delete'),
@@ -1393,6 +1415,7 @@ export default function mount(host, atf) {
     let body;
     if (f === 'loading' || !f) body = el('p', { class: 'fx-meta' }, 'loading…');
     else if (f.error) body = el('p', { class: 'fx-meta err' }, f.error);
+    else if (IMAGE.test(path)) body = imageView(path, f, head.querySelector('.fx-pos'));
     else if (f.binary) body = el('p', { class: 'fx-meta' }, 'A binary file: not shown.');
     else if (md && S.mode.get(path) === 'rendered')
       body = atf.render.markdown(f.text, {
@@ -1400,7 +1423,7 @@ export default function mount(host, atf) {
         image: (src) => {
           const parts = path.split('/').slice(0, -1);
           for (const x of decodeURIComponent(src.split(/[?#]/)[0]).split('/')) x === '..' ? parts.pop() : x && x !== '.' && parts.push(x);
-          return /\.(png|jpe?g|gif|webp)$/i.test(parts.at(-1) || '') ? `/api/ws/files/image?${placeQ(S.root)}&path=${encodeURIComponent(parts.join('/'))}` : null;
+          return IMAGE.test(parts.at(-1) || '') ? `/api/ws/files/image?${placeQ(S.root)}&path=${encodeURIComponent(parts.join('/'))}` : null;
         },
         onLink: (href) => {
           if (/^[a-z]+:/i.test(href)) return window.open(href, '_blank', 'noopener');

@@ -131,3 +131,8 @@ body.fx-resizing, body.fx-resizing * { cursor: col-resize !important; user-selec
 .fx-row.on .ic.dir, .fx-row.sel .ic.dir { color: var(--blue); }
 .fx-bcur { background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: -6px 0 0 color-mix(in srgb, var(--accent) 12%, transparent), -8px 0 0 var(--accent); }
 .fx-main:not(:focus-within) .fx-bcur { background: color-mix(in srgb, var(--overlay1) 10%, transparent); box-shadow: -8px 0 0 var(--surface2); }
+/* an image file: fitted to the view on a checkerboard (transparency shows), a click: its own size */
+.fx-image { display: flex; align-items: flex-start; justify-content: center; min-height: 100%; padding: 16px; cursor: zoom-in; }
+.fx-image img { max-width: 100%; max-height: calc(100vh - 260px); object-fit: contain; image-rendering: auto; background: repeating-conic-gradient(#d9d9d9 0 25%, #f4f4f4 0 50%) 0 0 / 16px 16px; /* a light checkerboard, as image viewers have: most images are made for a light page */ box-shadow: 0 0 0 1px var(--line); }
+.fx-image.actual { justify-content: flex-start; cursor: zoom-out; }
+.fx-image.actual img { max-width: none; max-height: none; }

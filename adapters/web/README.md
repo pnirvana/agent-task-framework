@@ -169,7 +169,8 @@ the terminal panel stay the same in each.
   shift+↓ ↑, shift+click; `esc` ends the range), else the cursor line. It is told the lines
   (numbered, the marked ones with `>`), in rendered Markdown the text, its section and the
   line in the source. `E` edits it in your `$EDITOR` in the terminal panel, `g` its plan's
-  coordinator.
+  coordinator. Images (png, jpg, gif, webp, avif, bmp, ico) are shown as a picture, fitted to
+  the view on a checkerboard, with their size in pixels; a click shows one at its own size.
   Two modes: **Projects** (the plans' projects) and **Folders** (any folder: a path to click
   up or type with ✎; it starts in your start folder, then where you left it; Settings ›
   Workspace: Files): the same tree, viewer, download, upload, delete, editor and shells,
