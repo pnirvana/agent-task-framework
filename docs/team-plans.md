@@ -73,6 +73,73 @@ reviews; a coordinator restarts from the plan alone (`plan show`, `status`, the
 checkpoint), which is also how it gets on top of everybody else's work. A solo plan is a
 team plan with one person.
 
+### People: trace, not ownership
+
+- **A person is their email**, set once (as for git; possibly taken from the git config).
+  The email is what the plan records; the name or nickname is resolved from it when the
+  plan is shown.
+- **Trace:** every agent carries its person (shown as `tom/earn`), and so does every entry
+  in the plan's log: who asked, who answered, who noted, whose agent ran what. A trace says who
+  did something, not who owns it. A task Lea continues after Tom shows both: what
+  `tom/earn` did and what `lea/…` did after it.
+- **Ownership only where it is needed.** A feature-level item can be for a named person or
+  taken up by someone; many have no owner. A task has no owner: anyone can continue it,
+  picking it up from the plan as a restarted coordinator does (checkpoint, notes, what is
+  left). An agent's questions and permission requests go to the person whose agent it is.
+- **Finished work stays reachable:** when a task is finished, its uncommitted work is stashed
+  somewhere others can reach (e.g. ATF's change snapshot as a git ref in the remote), so
+  whoever continues it finds the code. Hard to enforce otherwise. Work in between is cheap
+  to recreate and not worth stashing.
+- **What a coordinator writes itself is recorded, not left to rules.** Coordinators cannot
+  be relied on to attach documents or to put their own changes into a task. The harness
+  adapters already see every file the coordinator and its agents write; ATF records those
+  outside the code in the plan's trace, with their content. Nothing is lost, everyone's
+  coordinator can find it ("Tom's coordinator wrote a summary of the call with team A"),
+  and making it a proper plan document is still something a human asks for.
+
+### Coordinators kept current
+
+As today, `atf wait` wakes a coordinator only for what concerns it, and it reads the rest
+when it needs it. In a team, what concerns Tom's coordinator is what is addressed to Tom,
+what is about the tasks his agents work on, and what is linked to them (Greg's answer to
+the promoted question). Other people's progress, notes and finished tasks do not wake it;
+whenever it is woken or Tom talks to it, it gets a short summary of what changed in the
+plan since it last looked (Lea took over T9, Greg answered Q4, Marc wrote a design note)
+and judges what matters, as it reads code partially today.
+
+What matters to Tom's work but is linked to nothing (Marc chose a different API in a design
+note) is handled by people: Marc tells Tom. Or Marc's coordinator, knowing the whole plan,
+notices the impact on Tom's task and suggests a feature-level item linked to it; Marc
+decides.
+
+### The cockpit
+
+- **Needs you:** what is addressed to you, and what your own coordinator and agents ask
+  (permission requests included). Other people's agents never show up there.
+- **The plan:** everyone's tasks, agents shown with their person (`tom/earn`). Nothing is
+  filtered by ownership.
+- **Feature-level items:** the open ones, with or without an owner, visible to everyone
+  (whether in an area of their own is a detail for later).
+- **What changed since you last looked:** the summary the coordinator gets too.
+
+### Storage: Postgres, directly from the devpods
+
+- **Each devpod keeps a local copy** of the plan (`.atf/plans/<id>/events.jsonl`, as
+  today) and syncs it: sends its new events, fetches everyone else's. Fold, the plan cache,
+  `atf wait` and atf-web stay as they are. Storage is an adapter: local only (a solo plan)
+  or Postgres; an ATF service in front of Postgres would be another adapter later.
+- **Postgres (Azure), which every devpod can already reach.** The database numbers the
+  events of a plan; a devpod's own events are pending until numbered. Most events add
+  something, so concurrent writes are just two events in some order. `LISTEN/NOTIFY` tells
+  `atf wait` of new events at once.
+- **A database user per person**, created by a script run against Azure when the team
+  feature is installed on a devpod. The database maps its users to emails and emails to
+  names, and stamps each event with the email of the user who wrote it: the trace cannot
+  claim to be someone else.
+- **Documents, what coordinators write, and stashes** are stored in Postgres too, for now.
+- **Stays local:** live command output, terminals, harness sessions, open permission
+  requests.
+
 ### Example: a question promoted
 
 Tom's agent, implementing cancellations, asks: does a partial cancellation refund the
@@ -100,17 +167,12 @@ telling her. The question stays linked to Tom's task.
 
 ## Open (technical)
 
-- **People:** identities instead of the one `human`; which person is which actor;
-  coordinator names unique per person (today all are `hannibal`).
-- **The cockpit with several people:** what is mine (my tasks, my agents' questions and
-  permission requests) and what is the team's (feature-level items, unassigned work); how
-  prominent feature-level items are.
-- **Coordinators kept current on the whole plan while they work**, including other
-  people's tasks and the feature level (today `atf wait` reports its own plan's events).
-- **Sharing the plan between devpods:** a Postgres (Azure) and a service on a Kubernetes
-  cluster other than the devpods' are available. Plans are event logs, which suits
-  syncing; event numbers come from a local lock today and would need to work with several
-  writers. What stays local: live command output, terminals, sessions, change snapshots,
-  permission requests.
-- **Documents:** shared with the plan, versioned; how they relate to the code repo.
+- **What a coordinator writes itself:** where the line between a document and code lies
+  (a guess: under the repo's tracked paths is code, anything else a document; to be checked
+  against how coordinators actually write files).
+- **Documents:** shared with the plan, versioned; how they relate to the code repo. Today
+  a plan's documents are paths to files in the project (shown with their relative path),
+  so they live on one devpod. Shared, they need folders to be organised meaningfully.
+  Coordinators cannot be relied on to attach what they write (seen often: documents left
+  on disk until the human reminded it).
 - **Moving a solo plan to the team.**
