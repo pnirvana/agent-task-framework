@@ -70,6 +70,7 @@ import { currentPerson, resolvePerson, personName, showPersons } from '../src/pe
 import { recordedContent } from '../src/writes.mjs';
 import { isShared, remoteConfig, openRemote, syncPlan, syncState, pendingOf } from '../src/sync.mjs';
 import { startSync, syncRunning } from '../src/syncd.mjs';
+import { makeWorkspace, workspaceDir, workspaceOf, workspacesOf } from '../src/workspace.mjs';
 import { humanAction } from '../src/actions.mjs';
 
 const HELP = `atf — Agent Task Framework
@@ -84,6 +85,12 @@ Setup / plans
   atf plan files [<path> [--version N]]  what coordinators and agents wrote outside the code
                                         and the documents folder (recorded by their harness),
                                         or one of them in full
+  atf workspace [<task> [--repo <repository>]… [--branch B] [--base REF] [--path]]
+                                        a task's directory: a worktree of each repository on one
+                                        branch (atf/<plan>/<task>), in the project folder; its
+                                        agents start there. Without --repo: rebuilds a recorded
+                                        one here (another devpod's task) from your clones and the
+                                        pushed branch. No task: the plan's task directories
   atf plan sync                         a shared plan, now: push what is pending, fetch what is
                                         new (the sync process does it all along)
   atf sync                              the sync process in the foreground (atf-web and
@@ -104,6 +111,7 @@ Setup / plans
   atf plan new <title> ... [--coordinator NAME]   (default: you become its coordinator)
   atf plan new <title> ... [--harness KIND] [--coordinator-model M] …   as for plan update
   atf plan update [--title T] [--goal G] [--desc D] [--doc PATH]... [--resume fresh|auto|resume]
+                  [--task-dirs on|off]       a directory per task implemented (new plans: on)
                   [--parent-review on|off]   parents with criteria are reviewed when their
                                         subtasks are done (new plans: on; older plans: off)
                   [--coordinator NAME]    (--doc replaces the list; --doc - clears it)
@@ -293,7 +301,7 @@ Global flags
 
 // ---------- args ----------
 const BOOL = new Set(['add', 'json', 'force', 'follow', 'ready', 'mine', 'help', 'all', 'watch', 'package', 'closed', 'fresh', 'early', 'review', 'new', 'live', 'active', 'no-refresh', 'open', 'patch', 'session', 'feature', 'path', 'clear']);
-const MULTI = new Set(['accept', 'dep', 'label', 'doc', 'link']);
+const MULTI = new Set(['accept', 'dep', 'label', 'doc', 'link', 'repo']);
 const SHORT = { m: 'message', n: 'limit', h: 'help', j: 'json' };
 
 function parseArgs(argv) {
@@ -729,6 +737,16 @@ function renderQuestion(q, state) {
   return L.join('\n');
 }
 
+/** The plan's task directories, and repositories several open tasks change. */
+function renderWorkspaces(state, root) {
+  const { list, shared } = workspacesOf(state, root);
+  if (!list.length) return '';
+  return [
+    ...list.map((w) => `  ${bold(w.task)} ${w.name} ${dim(`· ${w.branch} · ${w.repos.map((r) => r.name).join(', ') || 'no repositories'} · ${shown(w.by, w.person)}${w.here === false ? ' · not on this devpod (atf workspace ' + w.task + ')' : ''}${TERMINAL.has(w.status) ? ' · ' + w.status : ''}`)}`),
+    ...shared.map((x) => yellow(`  ${x.repo}: changed by ${x.tasks.map((t) => `${t.task}${t.person ? ` (${shown(null, t.person)})` : ''}`).join(' and ')} at the same time`)),
+  ].join('\n');
+}
+
 function renderPlan(state) {
   view(state);
   const L = [renderStatus(state).split('\n').slice(0, 3).join('\n')];
@@ -744,6 +762,8 @@ function renderPlan(state) {
     );
     if (!syncRunning()) L.push(yellow('the sync process is not running: what you write stays here, what others write does not come in') + dim(' (atf sync, or atf-web / atf-sessions start)'));
   }
+  const dirs = renderWorkspaces(state, ROOT);
+  if (state.task_dirs || dirs) L.push('', bold('task directories:') + dim(state.task_dirs ? ' (a task you implement gets one: atf workspace <task> --repo …; its agents start there)' : ' (atf plan update --task-dirs on: for every task implemented)'), dirs || dim('  none yet'));
   const openConflicts = Object.values(state.conflicts ?? {}).filter((c) => c.status === 'open');
   if (openConflicts.length) L.push(yellow(`conflicts: ${openConflicts.map((c) => `${c.id} ${c.item}`).join(', ')}`) + dim(' (changed by two people at once: atf conflict show <C>)'));
   if (state.status_message) L.push('', bold('status: ') + state.status_message);
@@ -1139,6 +1159,7 @@ const commands = {
       // a coordinator ATF started for a new plan (ATF_AGENT_KIND: its harness): the plan is in it
       else if (!harness && process.env.ATF_ROLE === 'coordinator' && AGENT_KINDS[process.env.ATF_AGENT_KIND]) data.harness = { kind: process.env.ATF_AGENT_KIND, coordinator: {}, agent: {} };
       data.parent_review = true; // §5.2: parents with criteria of their own are reviewed against them
+      data.task_dirs = true; // a directory per task implemented (src/workspace.mjs); older plans: off
       // §5.3: a subtask's id is numbered under its parent (T6.2); --ids flat: T1, T2, … as before
       if (FLAGS.ids !== undefined && !['flat', 'outline'].includes(FLAGS.ids)) die('--ids must be flat or outline');
       data.outline_ids = FLAGS.ids !== 'flat';
@@ -1289,6 +1310,11 @@ const commands = {
         if (!RESUME_POLICIES.includes(FLAGS.resume)) die(`--resume must be one of ${RESUME_POLICIES.join(', ')}`);
         data.resume = FLAGS.resume;
       }
+      if (FLAGS['task-dirs'] !== undefined) {
+        // a plan made before task directories opts in (src/workspace.mjs)
+        if (!['on', 'off'].includes(FLAGS['task-dirs'])) die('--task-dirs must be on or off');
+        data.task_dirs = FLAGS['task-dirs'] === 'on';
+      }
       if (FLAGS['parent-review'] !== undefined) {
         // §5.2: an older plan (its parents are containers) opts in to parent reviews
         if (!['on', 'off'].includes(FLAGS['parent-review'])) die('--parent-review must be on or off');
@@ -1340,6 +1366,44 @@ const commands = {
       return out({ ok: true }, `plan ${planId}: ${pos[0]}`);
     }
     die(`unknown plan subcommand: ${sub}`);
+  },
+
+  workspace(pos) {
+    // a directory per task (docs/team-plans.md): a worktree per repository, one branch
+    const { root, planId, actor } = ctx();
+    const st = loadPlan(root, planId);
+    view(st);
+    const id = pos[0] ? canonItem(st, pos[0]) : null;
+    if (!id) {
+      const { list, shared } = workspacesOf(st, root);
+      return out({ workspaces: list, shared }, renderWorkspaces(st, root) || dim('no task directories (atf workspace <task> --repo <repository>)'));
+    }
+    const t = st.tasks[id] ?? die(`unknown task: ${pos[0]}`);
+    const repos = FLAGS.repo ? (Array.isArray(FLAGS.repo) ? FLAGS.repo : [FLAGS.repo]) : [];
+    const own = t.workspace;
+    if (!own) {
+      const up = workspaceOf(st, id);
+      if (up && !repos.length) return out({ task: id, in: up.task, dir: workspaceDir(root, up) }, FLAGS.path ? workspaceDir(root, up) : `${id} works in ${up.task}'s directory: ${workspaceDir(root, up)}`);
+      if (!repos.length) die(`${id} has no directory: atf workspace ${id} --repo <repository> [--repo …] (a worktree of each, on one branch)`);
+    }
+    if (FLAGS.path && !repos.length) return out({ dir: workspaceDir(root, own) }, workspaceDir(root, own));
+    let r;
+    try {
+      r = makeWorkspace({ root, planId, task: t, recorded: own ?? null, repos, branch: FLAGS.branch ?? null, base: FLAGS.base ?? null });
+    } catch (e) {
+      die(String(e.message).split('\n')[0]);
+    }
+    const changed = JSON.stringify(own ? { name: own.name, branch: own.branch, repos: own.repos } : null) !== JSON.stringify(r.record);
+    if (changed) transact(root, planId, actor, () => [{ type: 'task.workspace', task: id, data: r.record }]);
+    return out(
+      { task: id, ...r },
+      [
+        `${bold(id)} ${r.dir} ${dim(`branch ${r.record.branch}`)}`,
+        ...r.made.map((m) => `  ${green('✓')} ${m.name} ${dim(m.how)}`),
+        ...r.missing.map((m) => `  ${yellow('✗')} ${m.name} ${dim(`no clone of ${m.url} in ${path.dirname(root)}: clone it there, or atf workspace ${id} --repo <your clone>`)}`),
+        dim(`agents for ${id} and its subtasks start here`),
+      ].join('\n'),
+    );
   },
 
   async sync() {
@@ -1981,7 +2045,11 @@ const commands = {
     const leaf = isPackage
       ? fresh.order.map((id) => fresh.tasks[id]).find((x) => !x.children.length && x.path.includes(t.id) && (x.ready || x.can_resume || x.answered)) || fresh.tasks[t.id]
       : fresh.tasks[t.id];
-    const prompt = buildPrompt({ s: fresh, t: leaf, name, mode: 'fresh', pkg: isPackage ? fresh.tasks[t.id] : null, kindCfg: { nativeSkill: true }, early: !!FLAGS.early, inSession: true });
+    // its task's directory: the subagent shares the coordinator's shell, so the prompt names it
+    const ws = workspaceOf(fresh, leaf.id);
+    const wsDir = ws && fs.existsSync(workspaceDir(root, ws)) ? workspaceDir(root, ws) : null;
+    if (!ws && fresh.task_dirs) process.stderr.write(dim(`note: ${t.id} has no task directory. If it changes code: atf workspace ${t.id} --repo <repository>\n`));
+    const prompt = buildPrompt({ s: fresh, t: leaf, name, mode: 'fresh', pkg: isPackage ? fresh.tasks[t.id] : null, kindCfg: { nativeSkill: true }, early: !!FLAGS.early, inSession: true, dir: wsDir });
     out(
       { ok: true, task: t.id, name, prompt },
       `${dim(`${t.id} assigned to ${name}. Start a background subagent named ${name} with this prompt, unchanged:`)}\n\n${prompt}`,

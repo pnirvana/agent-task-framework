@@ -127,6 +127,22 @@ directories stay local. A command makes and records it (`atf workspace T3 --repo
 branch names and the record do not depend on a coordinator following the skill. The
 feature's `.atf/plans/<id>/` (log, documents, scratch) stays the feature's.
 
+**Where things are is each devpod's own.** The log never relies on a local path: plan
+settings are events (the same for everyone), a task records its branch and repositories
+by remote URL. Each person chooses where a plan lives on their devpod, when creating it
+(as today) or when joining a shared one (`atf plan join <id> [--dir …]`, atf-web's Join
+plan: the same choice as New plan); their ATF finds it there (its registry, `.atf` up
+from where they are) and resolves everything against that folder (T3's directory:
+`<their folder>/T3-cancellation`). Nothing is filtered by person: no event says where
+anything is. Paths in the trace (recorded writes, snapshots) say where it happened, and
+are never used to find a file on another devpod.
+
+**Plans made before this keep working as they do.** Task directories are a plan setting
+(`task_dirs`): new plans have it, older ones not unless a person turns it on (`atf plan
+update --task-dirs on`). What the coordinator is told about them comes from ATF for
+plans that have it (its prompt, `plan show`), not from the skill, which only says to
+follow that; an agent starts in a task directory only when one is recorded.
+
 The coordinator coordinates all of this, so it must be very aware of it; as with
 documents, being told is not enough:
 

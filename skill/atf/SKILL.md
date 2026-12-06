@@ -201,6 +201,8 @@ show it, or they ask you). Two rules make that work:
    recorded, never shared with others on the plan, kept until a person clears it (`atf plan
    scratch --clear`; never clear it on your own). Give your agents its path when they need
    it. Anything worth keeping beyond the work: suggest moving it into the documents folder.
+   **Task directories:** if `atf plan show` says the plan uses them, follow what it says
+   there (which tasks get one, where their agents work). If it does not, work as before.
 2. **Create the plan**, then write the documents into its folder:
    `atf plan new "Add OAuth login" --goal "Users can sign in with GitHub"`, then
    `atf plan docs --path --plan <id>` for the folder.

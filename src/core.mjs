@@ -55,7 +55,7 @@ export function canTransition(from, to) {
 }
 
 const TASK_FIELDS = ['title', 'description', 'acceptance', 'deps', 'parent', 'labels', 'priority', 'meta', 'resume', 'agent', 'model', 'thinking', 'origin', 'reviewer', 'review', 'feature', 'links'];
-const PLAN_FIELDS = ['title', 'goal', 'description', 'labels', 'meta', 'resume', 'coordinator', 'docs', 'parent_review', 'outline_ids', 'harness'];
+const PLAN_FIELDS = ['title', 'goal', 'description', 'labels', 'meta', 'resume', 'coordinator', 'docs', 'parent_review', 'outline_ids', 'harness', 'task_dirs'];
 /** Who a question-block is for: the coordinator (default) or the human (an escalation). */
 export const BLOCK_FOR = ['coordinator', 'human'];
 
@@ -364,6 +364,11 @@ function foldInto(plan, events) {
       case 'task.note':
         t.notes.push({ ...entry, kind: d.kind || 'info', message: d.message });
         if (d.kind === 'checkpoint') t.checkpoint = { ...entry, message: d.message };
+        break;
+      case 'task.workspace':
+        // its directory (src/workspace.mjs): the folder's name, the branch, the repositories
+        // by URL; where it is on a devpod is that devpod's own
+        if (d.name && d.branch) t.workspace = { name: d.name, branch: d.branch, repos: d.repos ?? [], by: ev.actor?.id ?? null, ...personOf(ev), ts: ev.ts };
         break;
       case 'task.session': {
         // Opaque reference to an agent session that worked on this task (e.g. a pi

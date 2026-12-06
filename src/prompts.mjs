@@ -45,8 +45,10 @@ function situation(s, t) {
  * coordinator's own harness (atf dispatch), so it shares the coordinator's environment and
  * must name itself on every atf command (`--as <name>`).
  */
-export function buildPrompt({ s, t, name, mode, pkg, kindCfg = {}, early = false, inSession = false }) {
-  const p = promptBody({ s, t, name, mode, pkg, kindCfg, early });
+export function buildPrompt({ s, t, name, mode, pkg, kindCfg = {}, early = false, inSession = false, dir = null }) {
+  // its task's directory (src/workspace.mjs): a worktree of each repository, on the task's branch
+  const where = dir ? ` Work in ${dir} (your task's directory: a worktree of each repository it changes, on its branch); do not change files in other checkouts.` : '';
+  const p = promptBody({ s, t, name, mode, pkg, kindCfg, early }) + where;
   if (!inSession) return p;
   return (
     `${p.replace(/`atf ([^`]*)`/g, (_, c) => `\`atf ${c} --as ${name}\``)} ` +
@@ -115,6 +117,9 @@ export function coordinatorPrompt(s, mode, name) {
   return (
     `You are "${name}", the coordinator of ATF plan "${s.title}" (${plan}), in a new session. Follow the atf skill, coordinator part: you make the decisions and start every subagent. ` +
     `Get up to speed first: \`atf plan show ${plan}\` (goal, documents, the plan checkpoint from the previous session),${docs} then \`atf status ${plan}\`. ` +
+    (s.task_dirs
+      ? `This plan uses task directories: a task you implement (it changes code, in any number of repositories) gets one, \`atf workspace <task> --repo <repository> ${plan}\` (a worktree of each on one branch); agents for it and its subtasks start there, never in another task's. \`atf plan show\` lists them and warns when two open tasks change one repository. `
+      : '') +
     `The plan's documents (notes, summaries, requirements, approaches, design, decisions) go in its documents folder (\`atf plan docs ${plan}\` names it; subfolders as you like): whatever is there is a plan document, nothing to attach. Temporary artifacts go in its scratch folder (\`atf plan scratch ${plan} --path\`): not documents, not recorded, not shared. ` +
     `Then handle what needs attention and run \`atf wait ${plan}\` (if it says you will be woken, end your turn; otherwise keep waiting in a loop). Your identity is set (ATF_ACTOR=${name}, ATF_ROLE=coordinator).`
   );

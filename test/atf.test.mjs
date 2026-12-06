@@ -4335,3 +4335,120 @@ test('atf team check: the token, the connection, who you are, LISTEN/NOTIFY', as
     await pg.stop();
   }
 });
+
+test('a directory per task: a worktree per repository on one branch, recorded by URL, rebuilt on another devpod; agents work there; older plans unchanged', async () => {
+  const W = await import('../src/workspace.mjs');
+  const { buildPrompt } = await import('../src/prompts.mjs');
+  const g = (cwd, ...args) => execFileSync('git', args, { cwd, stdio: 'pipe' }).toString().trim();
+  // two repositories with an origin each (bare repositories stand in for GitLab)
+  const remotes = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-origins-'));
+  const clone = (dir, name) => {
+    const bare = path.join(remotes, `${name}.git`);
+    if (!fs.existsSync(bare)) {
+      g(remotes, 'init', '-q', '--bare', '-b', 'main', bare);
+      const seed = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-seed-'));
+      g(seed, 'init', '-q', '-b', 'main');
+      fs.writeFileSync(path.join(seed, 'README'), name);
+      g(seed, 'add', '.');
+      g(seed, '-c', 'user.email=s@x', '-c', 'user.name=s', 'commit', '-qm', 'seed');
+      g(seed, 'push', '-q', bare, 'main');
+      fs.rmSync(seed, { recursive: true, force: true });
+    }
+    g(dir, 'clone', '-q', bare, name);
+    return path.join(dir, name);
+  };
+  const a = sandbox();
+  const root = path.join(a.dir, '.atf');
+  const plan = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  assert.equal(a.run(['plan', 'show']).task_dirs, true, 'new plans have task directories');
+  const pay = clone(a.dir, 'payment-service');
+  clone(a.dir, 'web-app');
+  a.run(['add', 'Cancellation fees']);
+  a.run(['add', 'Invoice layout']);
+  a.run(['add', 'Fee table', '--parent', 'T1']);
+  const sub = Object.values(a.run(['plan', 'show']).tasks).find((t) => t.title === 'Fee table').id;
+  // T1: two repositories, one branch
+  const r = a.run(['workspace', 'T1', '--repo', pay, '--repo', path.join(a.dir, 'web-app')]);
+  assert.equal(r.dir, path.join(fs.realpathSync(a.dir), 'T1-cancellation-fees'));
+  assert.deepEqual(r.made.map((m) => m.name).sort(), ['payment-service', 'web-app']);
+  assert.equal(g(path.join(r.dir, 'web-app'), 'rev-parse', '--abbrev-ref', 'HEAD'), `atf/${plan}/T1`);
+  const ws = a.run(['show', 'T1']).workspace;
+  assert.deepEqual([ws.name, ws.branch, ws.repos.map((x) => x.name).sort(), ws.person], ['T1-cancellation-fees', `atf/${plan}/T1`, ['payment-service', 'web-app'], 'lead@example.test']);
+  assert.ok(ws.repos.every((x) => !x.url.startsWith(a.dir) || x.url.endsWith('.git')), 'by remote URL');
+  assert.ok(!JSON.stringify(ws).includes(r.dir), 'no local path in the log');
+  // T2 in parallel on payment-service: its own worktree; the coordinator is warned
+  a.run(['workspace', 'T2', '--repo', pay]);
+  assert.equal(g(path.join(a.dir, 'T2-invoice-layout', 'payment-service'), 'rev-parse', '--abbrev-ref', 'HEAD'), `atf/${plan}/T2`);
+  const show = execFileSync('node', [ATF, 'plan', 'show'], { cwd: a.dir, env: a.env }).toString();
+  assert.match(show, /task directories:[\s\S]*T1 T1-cancellation-fees[\s\S]*T2 T2-invoice-layout/);
+  assert.match(show, /payment-service: changed by T1.* and T2.* at the same time/);
+  // a subtask works in its parent's directory; the agent's prompt names it
+  assert.deepEqual([a.run(['workspace', sub]).in, a.run(['workspace', sub]).dir], ['T1', r.dir]);
+  const st = a.run(['plan', 'show']);
+  assert.equal(W.workspaceOf(st, sub).task, 'T1');
+  assert.match(buildPrompt({ s: st, t: st.tasks[sub], name: 'w1', mode: 'fresh', dir: r.dir }), new RegExp(`Work in ${r.dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  const d = a.run(['dispatch', sub, '--name', 'w1']);
+  assert.ok(d.prompt.includes(r.dir), 'dispatch: the prompt names the directory');
+  // work pushed on T1's branch; Greg rebuilds T1's directory on his devpod from his clones
+  fs.writeFileSync(path.join(r.dir, 'payment-service', 'fees.txt'), 'fees');
+  g(path.join(r.dir, 'payment-service'), 'add', '.');
+  g(path.join(r.dir, 'payment-service'), '-c', 'user.email=l@x', '-c', 'user.name=l', 'commit', '-qm', 'fees');
+  g(path.join(r.dir, 'payment-service'), 'push', '-q', 'origin', `atf/${plan}/T1`);
+  const b = sandbox();
+  const rootB = path.join(b.dir, '.atf');
+  fs.mkdirSync(path.join(rootB, 'plans', plan), { recursive: true });
+  fs.copyFileSync(path.join(root, 'plans', plan, 'events.jsonl'), path.join(rootB, 'plans', plan, 'events.jsonl'));
+  clone(b.dir, 'payment-service'); // Greg has payment-service, not web-app
+  const rb = b.run(['workspace', 'T1', '--plan', plan]);
+  assert.equal(rb.dir, path.join(fs.realpathSync(b.dir), 'T1-cancellation-fees'), 'under Greg\'s own project folder');
+  assert.deepEqual(rb.made.map((m) => [m.name, m.how]), [['payment-service', 'the pushed branch']]);
+  assert.equal(fs.readFileSync(path.join(rb.dir, 'payment-service', 'fees.txt'), 'utf8'), 'fees', 'Lea\'s pushed work');
+  assert.deepEqual(rb.missing.map((m) => m.name), ['web-app']);
+  // an older plan: no setting, nothing said about task directories
+  const old = sandbox();
+  const oldRoot = path.join(old.dir, '.atf');
+  const oldPlan = fs.readFileSync(path.join(oldRoot, 'current'), 'utf8').trim();
+  const evf = path.join(oldRoot, 'plans', oldPlan, 'events.jsonl');
+  fs.writeFileSync(evf, fs.readFileSync(evf, 'utf8').replace('"task_dirs":true,', ''));
+  const oldShow = execFileSync('node', [ATF, 'plan', 'show'], { cwd: old.dir, env: old.env }).toString();
+  assert.doesNotMatch(oldShow, /task directories/);
+  const { coordinatorPrompt } = await import('../src/prompts.mjs');
+  assert.doesNotMatch(coordinatorPrompt(old.run(['plan', 'show']), 'fresh', 'lead'), /task directories/);
+  assert.match(coordinatorPrompt(st, 'fresh', 'lead'), /This plan uses task directories/);
+  old.run(['plan', 'update', '--task-dirs', 'on']);
+  assert.equal(old.run(['plan', 'show']).task_dirs, true, 'opted in');
+  fs.rmSync(remotes, { recursive: true, force: true });
+});
+
+test('atf spawn: an agent starts in its task\'s directory (its parent\'s for a subtask), else the project folder', async () => {
+  const { dir, run } = sandbox();
+  const root = path.join(dir, '.atf');
+  const planId = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  run(['add', 'Fees']);
+  run(['add', 'Fee table', '--parent', 'T1']);
+  run(['add', 'Docs only']);
+  // a recorded directory (another way it can be there: made, then recorded)
+  fs.mkdirSync(path.join(dir, 'T1-fees'));
+  const { transact, resolveActor } = await import('../src/store.mjs');
+  const { launchAgent } = await import('../src/launch.mjs');
+  const saved = { ...process.env };
+  Object.assign(process.env, { ATF_ACTOR: 'lead', ATF_ROLE: 'coordinator', ATF_AGENT_KIND: '', ATF_REGISTRY: path.join(dir, 'registry.json') });
+  const opened = [];
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-hb-'));
+  const backend = {
+    name: 'fake', config: () => ({ agent_kind: 'pi' }), stateDir: () => state, socket: () => null, agents: () => new Map(), local: () => true, find: () => null,
+    nameTaken: () => false, sessionRef: () => null, begin: () => true, prompt: () => true, close: () => {}, interrupt: () => {},
+    open: (o) => (opened.push(o), { handle: `h${opened.length}` }),
+  };
+  try {
+    transact(root, planId, resolveActor({ id: 'lead', role: 'coordinator' }), () => [{ type: 'task.workspace', task: 'T1', data: { name: 'T1-fees', branch: `atf/${planId}/T1`, repos: [] } }]);
+    launchAgent({ backend, root, planId, taskId: 'T2', name: 'w1' });
+    assert.equal(fs.realpathSync(opened.at(-1).cwd), fs.realpathSync(path.join(dir, 'T1-fees')), 'the subtask: in its parent\'s directory');
+    launchAgent({ backend, root, planId, taskId: 'T3', name: 'w2' });
+    assert.equal(fs.realpathSync(opened.at(-1).cwd), fs.realpathSync(dir), 'no directory: the project folder');
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+    fs.rmSync(state, { recursive: true, force: true });
+  }
+});

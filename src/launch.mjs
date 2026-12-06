@@ -36,6 +36,7 @@ import { TERMINAL, attentionFor, launchPlan } from './core.mjs';
 import { listPlanIds, loadPlan, transact, skillInstalled, resolveActor, hasLiveWaiter } from './store.mjs';
 import { resolveAgentDef, piArgsForAgent } from './agents.mjs';
 import { SKILL_DIR, buildPrompt, coordinatorPrompt } from './prompts.mjs';
+import { workspaceDir, workspaceOf } from './workspace.mjs';
 import { readConfigFile } from './toml.mjs';
 import { userConfigDir } from './config.mjs';
 
@@ -370,14 +371,20 @@ export function launchAgent({ backend, root, planId, taskId, name, kind, agent, 
       note(`${leaf.id}: ${e.message}; the plan's or the config's setting is used`);
     }
   }
-  const run = runArgs(backend, s, kind, kindCfg, 'agent', agent, path.dirname(root), over, root);
+  // where it works: its task's directory (the nearest up the tree), else the project folder
+  const ws = workspaceOf(s, leaf.id);
+  let cwd = path.dirname(root);
+  if (ws && fs.existsSync(workspaceDir(root, ws))) cwd = workspaceDir(root, ws);
+  else if (ws) note(`${ws.task}'s directory is not on this devpod: the agent starts in the project folder (atf workspace ${ws.task} rebuilds it)`);
+  else if (s.task_dirs) note(`${target.id} has no task directory: its agent starts in the project folder. If it changes code: atf workspace ${target.id} --repo <repository>`);
+  const run = runArgs(backend, s, kind, kindCfg, 'agent', agent, cwd, over, root);
 
   const env = agentEnv(backend, root, { ATF_PLAN: planId, ATF_ACTOR: name, ATF_ROLE: 'subagent', ATF_LIFECYCLE: lifecycle(backend), ...kindEnv(kindCfg) });
   const newSession = crypto.randomUUID();
   const kindArgs = [...withoutSkill(mode === 'resume' ? kindCfg.resume : kindCfg.start || []), ...(kindCfg.agent || [])];
   const known = mode === 'resume' ? session : kindArgs.includes('{newsession}') ? newSession : null;
   const args = [...fill(kindArgs, { skill: SKILL_DIR, session, newsession: newSession, live: LIVE_EXT }), ...run.args, ...extraArgs];
-  const opened = backend.open({ role: 'subagent', name, label: name, kind, kindCfg, model: run.model, thinking: run.thinking, args, env, cwd: path.dirname(root), root, task: target.id, place });
+  const opened = backend.open({ role: 'subagent', name, label: name, kind, kindCfg, model: run.model, thinking: run.thinking, args, env, cwd, root, task: target.id, place });
   // register before anything writes to the plan: hooks fired by the assignment below
   // must already know this agent was just launched (no duplicate kickoff nudge)
   updateRegistry(backend, (reg) => {
@@ -391,7 +398,7 @@ export function launchAgent({ backend, root, planId, taskId, name, kind, agent, 
     transact(root, planId, { ...resolveActor(), role: 'coordinator' }, () => [{ type: 'task.assigned', task: target.id, data: { assignee: name } }]);
   }
   const fresh = loadPlan(root, planId);
-  firstPrompt(backend, opened.handle, buildPrompt({ s: fresh, t: fresh.tasks[leaf.id], name, mode, pkg: isPackage ? fresh.tasks[target.id] : null, kindCfg, early }));
+  firstPrompt(backend, opened.handle, buildPrompt({ s: fresh, t: fresh.tasks[leaf.id], name, mode, pkg: isPackage ? fresh.tasks[target.id] : null, kindCfg, early, dir: cwd !== path.dirname(root) ? cwd : null }));
   // file the session on what was spawned (the package or the task), not on a guess of
   // which leaf the agent will pick: leaves get it when the agent works on them (hook)
   recordSession(backend, root, planId, [target.id], name, kind, opened.handle, known);
