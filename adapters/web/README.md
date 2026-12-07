@@ -172,7 +172,8 @@ the terminal panel stay the same in each.
   line in the source. `E` edits it in your `$EDITOR` in the terminal panel, `g` its plan's
   coordinator. Images (png, jpg, gif, webp, avif, bmp, ico) are shown as a picture, fitted to
   the view on a checkerboard, with their size in pixels; a click shows one at its own size.
-  Two modes: **Projects** (the plans' projects) and **Folders** (any folder: a path to click
+  Two modes: **Projects** (those with an active plan; the list's
+  switch, or `a` in it, adds the ones whose plans are all paused or closed) and **Folders** (any folder: a path to click
   up or type with ✎; it starts in your start folder, then where you left it; Settings ›
   Workspace: Files): the same tree, viewer, download, upload, delete, editor and shells,
   without the plans' marks and the coordinator.

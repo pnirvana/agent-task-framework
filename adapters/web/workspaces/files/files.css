@@ -72,6 +72,8 @@ body.fx-resizing, body.fx-resizing * { cursor: col-resize !important; user-selec
 .fx-opt { padding: 5px 8px; border-radius: 4px; cursor: pointer; }
 .fx-opt:hover, .fx-opt.at { background: var(--surface0); }
 .fx-opt.cur .l1 { color: var(--accent); }
+.fx-pick .l1 .tag { margin: 0 6px 0 0; }
+.fx-inactive { display: block; margin: 6px 8px 4px; padding: 2px 7px; }
 .fx-row .hits { font: 600 10.5px var(--mono); color: var(--crust); background: var(--accent); border-radius: 8px; padding: 0 6px; flex: none; }
 /* the search field and its "ignored too" switch */
 .fx-findrow { display: flex; gap: 6px; align-items: stretch; }

@@ -185,10 +185,19 @@ export default function mount(host, atf) {
     if (!f) for (const pr of atf.projects()) if (!seen.has(pr.root)) seen.set(pr.root, pr);
     return [...seen.values()];
   };
+  // the ones offered: with an active plan (open, not paused; in focus: the focused one's); the
+  // others with the list's switch (kept, this browser). The project shown stays, whatever its plans do
+  const paused = (p) => p.st?.status === 'paused';
+  const activeRoots = () => new Set(atf.plans().filter((p) => !paused(p) || p.id === atf.focus()).map((p) => p.root));
+  let withInactive = localStorage.getItem('atf.files.inactive') === '1';
+  const offered = () => {
+    const act = activeRoots();
+    return projects().filter((p) => withInactive || act.has(p.root));
+  };
+  const firstProject = () => (projects().find((p) => activeRoots().has(p.root)) ?? projects()[0])?.root ?? null; // (none active: the first)
   function pickDefault() {
-    const ps = projects();
     if (isFolder(S.root)) return; // a folder chosen: stays
-    if (!S.picked || !ps.some((p) => p.root === S.root)) setRoot(ps[0]?.root ?? null, false);
+    if (!projects().some((p) => p.root === S.root)) setRoot(firstProject(), false);
   }
   function setRoot(root, byHand = true) {
     if (root === S.root) return;
@@ -325,10 +334,11 @@ export default function mount(host, atf) {
   const pickBtn = el('button', { class: 'fx-field fx-pickbtn', 'aria-haspopup': 'listbox' });
   const pickList = el('div', { class: 'fx-picklist', role: 'listbox', hidden: '' });
   pick.append(pickBtn, pickList);
-  const planTitles = (root) => atf.plans().filter((p) => p.root === root).map((p) => p.title);
-  const twoLines = (pr) => {
-    const t = planTitles(pr.root);
-    return [el('span', { class: 'l1' }, t.length ? t.join(', ') : pr.name), el('span', { class: 'l2' }, `\u200e${pr.dir}\u200e`)];
+  const planTitles = (root) => {
+    // its active plans' titles; without one, the paused ones'
+    const ps = atf.plans().filter((p) => p.root === root);
+    const act = ps.filter((p) => !paused(p));
+    return (act.length ? act : ps).map((p) => p.title);
   };
   const tipOf = (pr) => {
     const t = planTitles(pr.root);
@@ -346,9 +356,15 @@ export default function mount(host, atf) {
     },
     () => {},
   );
-  /** What the dropdown offers (Projects): the projects. */
+  /** What the dropdown offers (Projects): those with an active plan, the one shown, with the switch all; active ones first. */
   function options() {
-    return projects().map((pr) => ({ key: pr.root, l1: planTitles(pr.root).join(', ') || pr.name, l2: pr.dir, tip: tipOf(pr) }));
+    const act = activeRoots();
+    const held = new Set(atf.plans().filter(paused).map((p) => p.root));
+    const on = new Set(offered().map((p) => p.root));
+    return projects()
+      .filter((pr) => on.has(pr.root) || pr.root === S.root)
+      .sort((a, b) => act.has(b.root) - act.has(a.root))
+      .map((pr) => ({ key: pr.root, l1: planTitles(pr.root).join(', ') || pr.name, l2: pr.dir, tip: tipOf(pr), state: act.has(pr.root) ? '' : held.has(pr.root) ? 'paused' : 'no open plan' }));
   }
   /** Projects or Folders: each comes back to where it was left. */
   function setMode(mode) {
@@ -359,10 +375,10 @@ export default function mount(host, atf) {
     } else {
       if (!isFolder(S.root)) return drawSide();
       const last = localStorage.getItem('atf.files.root');
-      setRoot(last && !isFolder(last) && projects().some((p) => p.root === last) ? last : projects()[0]?.root ?? null);
+      setRoot(last && !isFolder(last) && projects().some((p) => p.root === last) ? last : firstProject());
     }
   }
-  const optLines = (o) => [el('span', { class: 'l1' }, o.l1), el('span', { class: 'l2' }, `\u200e${o.l2}\u200e`)];
+  const optLines = (o) => [el('span', { class: 'l1' }, o.state ? el('span', { class: 'tag' }, o.state) : '', o.l1), el('span', { class: 'l2' }, `\u200e${o.l2}\u200e`)];
   let pickAt = -1;
   const openPick = (on = pickList.hidden) => {
     pickList.hidden = !on;
@@ -396,7 +412,19 @@ export default function mount(host, atf) {
   function drawPickList() {
     const os = options();
     pickList.replaceChildren(...os.map((o, i) => el('div', { class: `fx-opt${o.key === S.root ? ' cur' : ''}${i === pickAt ? ' at' : ''}`, role: 'option', title: o.tip, onclick: () => (openPick(false), setRoot(o.key), pickBtn.focus()) }, optLines(o))));
+    // the switch: the projects without an active plan too
+    const act = activeRoots();
+    const n = projects().filter((p) => !act.has(p.root)).length;
+    if (n) pickList.append(el('button', { class: 'fx-ignbtn fx-inactive', 'aria-pressed': String(withInactive), title: 'also the projects whose plans are all paused or closed (a)', onclick: toggleInactive }, `paused and closed (${n})`));
     pickList.querySelector('.at')?.scrollIntoView({ block: 'nearest' });
+  }
+  function toggleInactive() {
+    const at = options()[pickAt]?.key;
+    withInactive = !withInactive;
+    localStorage.setItem('atf.files.inactive', withInactive ? '1' : '');
+    pickAt = Math.max(0, options().findIndex((o) => o.key === at));
+    drawPickList();
+    pickBtn.focus(); // (the list's keys)
   }
   pickBtn.addEventListener('click', () => openPick());
   pickBtn.addEventListener('keydown', (e) => {
@@ -409,6 +437,7 @@ export default function mount(host, atf) {
     if (e.key === 'ArrowDown' || e.key === 'j') e.preventDefault(), (pickAt = Math.min(ps.length - 1, pickAt + 1)), drawPickList();
     else if (e.key === 'ArrowUp' || e.key === 'k') e.preventDefault(), (pickAt = Math.max(0, pickAt - 1)), drawPickList();
     else if (e.key === 'Enter' || e.key === ' ') e.preventDefault(), openPick(false), ps[pickAt] && setRoot(ps[pickAt].root);
+    else if (e.key === 'a') e.preventDefault(), toggleInactive();
     else if (e.key === 'Escape' || e.key === 'Tab') openPick(false);
   });
   const filterEl = el('input', { class: 'fx-field', placeholder: 'find a file or folder…  (↓↑ ⏎ · name/: folders)', spellcheck: 'false' });
@@ -1508,7 +1537,7 @@ export default function mount(host, atf) {
   const last = localStorage.getItem('atf.files.root');
   if (pending) setRoot(pending.root, true), openAt(pending.root, pending.file, pending.opts), (pending = null);
   // a page load opens Projects (the default); Folders comes back to its last folder when switched to
-  else if (last && !isFolder(last) && projects().some((p) => p.root === last)) setRoot(last, true);
+  else if (last && !isFolder(last) && offered().some((p) => p.root === last)) setRoot(last, true);
   else pickDefault();
   draw();
 }
