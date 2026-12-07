@@ -270,6 +270,12 @@ async function coordinator() {
     }
     await run(['plan', 'checkpoint', `Planned ${SCENARIO.length} tasks. Each devpod's coordinator starts the agents of its person's tasks (label). Waiting for: the bursar's fee amounts (${PLANNER}).`]);
   }
+  // the demo started again: its tasks that were in progress get a new agent (where they stood)
+  for (const t of Object.values(st?.tasks ?? {}))
+    if (t.labels?.includes(ME) && t.status === 'in_progress') {
+      await think([`${t.id} was in progress when the demo stopped: a new agent goes on with it.`]);
+      await run(['spawn', t.id]);
+    }
   for (;;) {
     state('idle');
     await sleep(3);

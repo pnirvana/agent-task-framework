@@ -804,3 +804,11 @@ textarea.vi-normal::selection, input.vi-normal::selection { background: var(--fg
 .item.other.nobody { opacity: 1; }
 .nobody-chip { background: none; border: 1px solid color-mix(in srgb, var(--yellow) 50%, transparent); border-radius: 10px; padding: 0 8px; font: inherit; font-size: 11px; font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--yellow); cursor: pointer; white-space: nowrap; }
 .nobody-chip:hover { background: color-mix(in srgb, var(--yellow) 15%, transparent); }
+.nobody-chip.others { color: var(--subtext0); border-color: var(--surface2); }
+.nobody-chip.others:hover { background: var(--surface0); }
+.lens.top { margin-left: 10px; border-radius: 7px; }
+.lens.top button { padding: 4px 12px; font-size: 12px; }
+.lens.top button.on { background: var(--accent); color: var(--base); }
+/* the lens is the cockpit's; over another workspace only with Needs you open */
+body.ws-other:not(.needs-slide) #lens { display: none; }
+#needs-nobody, #todos-nobody { margin-right: 6px; }

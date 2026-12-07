@@ -17,6 +17,7 @@
 //
 // Started again, a demo goes on where it was. Ctrl-C stops it (atf-web, sessions, Postgres).
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setupTeam, startWebs, stopOnSignal, atfAs, gitAs, tilde } from './team.mjs';
@@ -120,6 +121,14 @@ if (!demo) {
 
 // ---- their atf-webs; in sim, both coordinators at work
 const port0 = Number(flag('port', mode === 'sim' ? 7441 : 7451));
+// a port taken (another demo, an atf-web left running): said, not a crash later
+const free = (port) => new Promise((r) => { const srv = net.createServer().once('error', () => r(false)).once('listening', () => srv.close(() => r(true))).listen(port, '127.0.0.1'); });
+for (const [i, p] of people.entries())
+  if (!(await free(port0 + i))) {
+    console.error(`port ${port0 + i} (${p}'s atf-web) is in use: another demo or atf-web runs there. Stop it, or choose others: --port <first port>`);
+    await team.pg.stop();
+    process.exit(1);
+  }
 const quiet = new Set(); // atf-web's own lines: only its errors
 const webs = startWebs({ homes, port0, log: (l) => /error|exited|warn/i.test(l) && !quiet.has(l) && (quiet.add(l), console.log(l)) });
 const up = async (port) => {

@@ -430,7 +430,9 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       shared = { kind: cfg.kind, where: cfg.kind === 'dir' ? cfg.path : cfg.host, by: st.shared?.person ?? null, at: st.shared?.ts ?? null, synced: s.synced ?? 0, syncedAt: s.at ?? null, error: s.error ?? null, since: s.since ?? null, pending: pendingOf(root, id).length, running: !!syncRunning() };
     }
     const ws = workspacesOf(st, root);
-    return { me: me?.email ?? null, names, show: showPersons(st, me), shared, workspaces: ws.list, sameRepo: ws.shared };
+    // whose each actor is (an agent's, a coordinator's: the person it wrote as): whose work a task is
+    const persons = Object.fromEntries(Object.values(st.actors ?? {}).filter((x) => x.person).map((x) => [x.id, x.person]));
+    return { me: me?.email ?? null, names, show: showPersons(st, me), shared, workspaces: ws.list, sameRepo: ws.shared, persons };
   }
 
   /** `only`: the keys of the plans to send (the others the page has: {key, same: true}). */

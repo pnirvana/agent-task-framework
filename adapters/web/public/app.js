@@ -1182,8 +1182,10 @@ function renderSummary() {
   const vis = all.filter(inFocus);
   const here = vis.reduce((a, p) => a + needsOf(p), 0);
   const others = all.filter((p) => !inFocus(p) && needsOf(p));
-  const running = vis.reduce((a, p) => a + currentWork(p.st).length, 0);
+  const running = vis.reduce((a, p) => a + workOf(p).length, 0);
   const showNeeds = () => (ws.current() !== 'cockpit' ? ws.toggleNeeds(true) : (shown('needs') || togglePanel('needs', true), $('#needs .body').scrollTo({ top: 0 })));
+  // the lens: the whole view, yours or the whole feature (V)
+  $('#lens').replaceChildren(...['mine', 'feature'].map((l) => h('button', { class: S.lens === l ? 'on' : '', title: l === 'mine' ? 'Mine: what is yours (V)' : 'Whole feature: everything open on it, by whom it waits for (V)', onclick: () => S.lens !== l && setLens(l) }, l === 'mine' ? 'Mine' : 'Whole feature')));
   $('#summary').replaceChildren(
     S.focus
       ? h('span', { class: 'focus', style: fp ? `--pc:${colourOf(fp)}` : '', title: 'only this plan shows: click for the focus menu (F): all plans, a new tab, a window', onclick: (e) => fp && focusMenu(fp, e.currentTarget) }, h('span', { class: 'mk' }), h('span', { class: 'fl' }, 'Focus'), h('b', {}, fp ? planTitle(fp) : `${S.focus} (not open)`), h('button', { class: 'icon', title: 'show all plans (F F)', onclick: (e) => (e.stopPropagation(), setFocus(null)) }, '×'))
@@ -1567,7 +1569,6 @@ function renderNeeds() {
   // what nobody has taken up yet, in the open plans: in the header (Mine; V: the whole feature)
   const nobody = plans.flatMap((p) => othersNow(p).filter((x) => !x.whose).map((x) => ({ ...x, p })));
   $('#needs-nobody').replaceChildren(S.lens === 'feature' ? '' : nobodyChip(nobody, (x) => `${x.question ?? x.task}: ${first(mdPlain(x.message ?? ''), 80)}${plans.length > 1 ? ` (${planTitle(x.p)})` : ''}`) || '');
-  $('#lens').replaceChildren(...['mine', 'feature'].map((l) => h('button', { class: S.lens === l ? 'on' : '', title: l === 'mine' ? 'what needs you (V)' : 'everything open on the feature, by whom it waits for (V)', onclick: () => S.lens !== l && setLens(l) }, l === 'mine' ? 'Mine' : 'Whole feature')));
   if (S.lens === 'feature' && kids.length) n = -1; // (the groups say it)
   if (!n) kids.push(h('div', { class: 'empty' }, S.focus ? (plans.length ? `Nothing needs you in ${planTitle(plans[0])}.` : 'The plan in focus is not open.') : plans.length ? 'Nothing needs you: every plan is moving on its own.' : 'No open plans.'));
   redraw($('#needs .body'), kids);
@@ -1826,6 +1827,18 @@ function renderRail() {
 // per task in progress. Cards keep their size and place (the plan's order): only their
 // content changes. What waits for someone is in Needs you, not here.
 const currentWork = (st) => st.order.map((id) => st.tasks[id]).filter((t) => !t.children.length && t.status === 'in_progress');
+/**
+ * Whose a task's work is: its owner's person (an agent's or coordinator's, from what it wrote;
+ * a person's own), null when unknown. Yours: yours, or a plan without other people.
+ */
+const personOfTask = (p, t) => {
+  return p.team?.persons?.[t.owner] ?? (typeof t.owner === 'string' && t.owner.includes('@') ? t.owner : t.owner === (S.ov?.human ?? 'human') ? t.owner_person ?? null : null);
+};
+const teamPlan = (p) => !!p.team?.me && Object.keys(p.team?.names ?? {}).length > 1;
+const yoursToo = (p, t) => !teamPlan(p) || (personOfTask(p, t) ?? p.team.me) === p.team.me;
+/** The work in progress the lens shows: Mine, yours (your coordinator's and agents'); the whole feature, all of it. */
+const workOf = (p) => currentWork(p.st).filter((t) => S.lens === 'feature' || yoursToo(p, t));
+const othersWork = (p) => currentWork(p.st).filter((t) => !yoursToo(p, t));
 function idleReason(st) {
   const leaves = st.order.map((id) => st.tasks[id]).filter((t) => !t.children.length);
   if (!leaves.length) return 'no tasks yet';
@@ -1975,16 +1988,17 @@ function renderFlight() {
     const st = p.st;
     const c = p.coordinator || {};
     const ca = coordAgentOf(p);
-    const work = currentWork(st);
+    const work = workOf(p);
     running += work.length;
     const leaves = st.order.filter((id) => !st.tasks[id].children.length);
     const fin = leaves.filter((id) => ['done', 'cancelled'].includes(st.tasks[id].status)).length;
     const pct = Math.round((st.progress || 0) * 100);
     const queued = p.attention.queued || [];
-    const coordEl = c.away
-      ? h('span', { class: 'coord' }, h('span', { class: 'dot idle' }), `coordinator ${c.id} elsewhere`)
-      : ca
-        ? h('span', { class: 'coord click', title: 'its terminal', onclick: (e) => (e.stopPropagation(), showTerminal(ca.handle, true)) }, h('span', { class: `dot ${ca.status}` }), `coordinator ${ca.name} ${ca.status} ${ago(ca.since)}`)
+    // your coordinator when it runs here (in a shared plan: yours, not the plan's first one's)
+    const coordEl = ca
+      ? h('span', { class: 'coord click', title: 'its terminal', onclick: (e) => (e.stopPropagation(), showTerminal(ca.handle, true)) }, h('span', { class: `dot ${ca.status}` }), `coordinator ${ca.name} ${ca.status} ${ago(ca.since)}`)
+      : c.away
+        ? h('span', { class: 'coord' }, h('span', { class: 'dot idle' }), `coordinator ${c.id} elsewhere`)
         : h('span', { class: 'coord c-red' }, h('span', { class: 'dot off' }), 'no coordinator');
     kids.push(
       h(
@@ -2001,12 +2015,17 @@ function renderFlight() {
         ),
         partsOf(p) ?? '',
         st.checkpoint?.message ? h('div', { class: 'stand', title: `${st.checkpoint.message}\n— ${st.checkpoint.actor}, ${ago(st.checkpoint.ts)} ago` }, h('span', { class: 'lbl' }, 'Where it stands'), first(mdPlain(st.checkpoint.message), 240)) : '',
-        work.length ? workGroups(p, work) : h('div', { class: 'why' }, idleReason(st)),
+        work.length ? workGroups(p, work) : h('div', { class: 'why' }, S.lens !== 'feature' && othersWork(p).length ? `Nothing of yours in progress: ${othersWork(p).length} of others’ (the whole feature, V)` : idleReason(st)),
       ),
     );
   }
   if (!plans.length) kids.push(h('div', { class: 'empty' }, 'No open plans. Start one with your coordinator (atf coordinate), or `atf init` in a project.'));
-  $('#flight-sum').textContent = plans.length ? `${running} task${running === 1 ? '' : 's'} in progress · ${plans.length} plan${plans.length === 1 ? '' : 's'}` : '';
+  $('#flight-sum').textContent = plans.length ? `${running} task${running === 1 ? '' : 's'} ${S.lens === 'feature' ? '' : 'of yours '}in progress · ${plans.length} plan${plans.length === 1 ? '' : 's'}` : '';
+  // others' work in progress (Mine): a click away, as what is nobody's yet
+  const elsewhere = S.lens === 'feature' ? [] : plans.flatMap((p) => othersWork(p).map((t) => ({ t, p })));
+  $('#flight-others').replaceChildren(
+    elsewhere.length ? h('button', { class: 'nobody-chip others', title: `in progress for others: the whole feature shows it (V)\n${elsewhere.map(({ t, p }) => `${t.id} ${t.title} · ${whoOf(p, personOfTask(p, t) ?? '?')}`).join('\n')}`, onclick: () => setLens('feature') }, `${elsewhere.length} of others`) : '',
+  );
   redraw($('#flight .body'), kids);
   markOpen();
 }
@@ -2088,7 +2107,7 @@ function paletteItems(wide = false) {
     cmd(`Coordinator of ${planTitle(p)}`, c.tip, () => openCoordinator(p), here?.key === p.key ? 'C' : null, here?.key === p.key ? 1 : 2, h('span', { class: `dot ${c.cls}` }), 'open go to jump switch show terminal chat talk');
   }
   if (S.focus) cmd('Show all plans', 'end the focus', () => setFocus(null), 'F F', 1, '◎');
-  cmd(S.lens === 'feature' ? 'Lens: Mine' : 'Lens: Whole feature', S.lens === 'feature' ? 'only what needs you' : 'everything open on the feature, by whom it waits for', () => setLens(), 'V', 1, '◐', 'lens view everything unfiltered all people team whole feature mine filter');
+  if (ws.current() === 'cockpit' || ws.needsOpen()) cmd(S.lens === 'feature' ? 'Lens: Mine' : 'Lens: Whole feature', S.lens === 'feature' ? 'only what needs you' : 'everything open on the feature, by whom it waits for', () => setLens(), 'V', 1, '◐', 'lens view everything unfiltered all people team whole feature mine filter');
   cmd('atf in a window of its own', 'install as an app, or a shortcut that opens it without tabs', () => openSettings('browser'), null, 3, '▣', 'install app window shortcut pwa desktop taskbar standalone');
   cmd('Reset the layout', 'panel sizes, what is hidden or folded: as it comes (this browser)', resetLayout, null, 3, '↺', 'restore factory default layout panels sizes');
   cmd('Terminal: check the selection', 'measures of the terminal shown, then where a drag starts', checkSelection, null, 3, '⌖', 'select selection drag offset mouse diagnose debug');
@@ -2615,7 +2634,8 @@ document.addEventListener('keydown', (e) => {
   const wk = wsKeys.find((k) => k.ws === ws.current() && k.key === e.key);
   if (wk) return e.preventDefault(), wk.run();
   if (e.key === 'F') return e.preventDefault(), focusMenu();
-  if (e.key === 'V') return e.preventDefault(), setLens();
+  // the lens: the cockpit's (and Needs you's, open over another workspace)
+  if (e.key === 'V') return e.preventDefault(), ws.current() === 'cockpit' || ws.needsOpen() ? setLens() : toast('the lens (Mine / Whole feature) is the cockpit’s: open Needs you (n) or the cockpit', true);
   if (e.key === 'n') {
     e.preventDefault();
     // Needs you, and the keyboard in it (j k ⏎)
