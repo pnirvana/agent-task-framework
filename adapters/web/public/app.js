@@ -250,6 +250,9 @@ function whoOf(p, id, person = null) {
   const name = (e) => (e && e !== tm.me ? tm.names?.[e] ?? String(e).split('@')[0] : 'you');
   if (id === (S.ov?.human ?? 'human')) return person ? name(person) : 'you';
   if (typeof id === 'string' && id.includes('@')) return name(id);
+  // a coordinator or agent of another person (a shared plan): with their name (hannibal · lea)
+  const theirs = person ?? tm.persons?.[id];
+  if (id && theirs && tm.me && theirs !== tm.me && Object.keys(tm.names ?? {}).length > 1) return `${id} · ${name(theirs)}`;
   return id;
 }
 /** Asking to share: the plan page, its Share card open (sharing is not undone: said there first). */
@@ -1184,6 +1187,9 @@ function renderSummary() {
   const others = all.filter((p) => !inFocus(p) && needsOf(p));
   const running = vis.reduce((a, p) => a + workOf(p).length, 0);
   const showNeeds = () => (ws.current() !== 'cockpit' ? ws.toggleNeeds(true) : (shown('needs') || togglePanel('needs', true), $('#needs .body').scrollTo({ top: 0 })));
+  // who you are (what ATF records your work as)
+  const you = S.ov?.person;
+  $('#me').replaceChildren(you ? h('span', { title: `you: ${you.name ? `${you.name} <${you.email}>` : you.email} · what ATF records your work as (git user.email, or [person] in your ATF config)` }, h('span', { class: 'av' }, (you.name ?? you.email)[0].toUpperCase()), you.name ?? you.email.split('@')[0]) : h('span', { class: 'c-red', title: 'ATF does not know who you are: set git user.email (and user.name), or [person] in ~/.config/atf/config.toml' }, 'who are you?'));
   // the lens: the whole view, yours or the whole feature (V)
   $('#lens').replaceChildren(...['mine', 'feature'].map((l) => h('button', { class: S.lens === l ? 'on' : '', title: l === 'mine' ? 'Mine: what is yours (V)' : 'Whole feature: everything open on it, by whom it waits for (V)', onclick: () => S.lens !== l && setLens(l) }, l === 'mine' ? 'Mine' : 'Whole feature')));
   $('#summary').replaceChildren(
@@ -1998,7 +2004,7 @@ function renderFlight() {
     const coordEl = ca
       ? h('span', { class: 'coord click', title: 'its terminal', onclick: (e) => (e.stopPropagation(), showTerminal(ca.handle, true)) }, h('span', { class: `dot ${ca.status}` }), `coordinator ${ca.name} ${ca.status} ${ago(ca.since)}`)
       : c.away
-        ? h('span', { class: 'coord' }, h('span', { class: 'dot idle' }), `coordinator ${c.id} elsewhere`)
+        ? h('span', { class: 'coord' }, h('span', { class: 'dot idle' }), `coordinator ${whoOf(p, c.id)} elsewhere`)
         : h('span', { class: 'coord c-red' }, h('span', { class: 'dot off' }), 'no coordinator');
     kids.push(
       h(

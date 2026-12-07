@@ -4744,3 +4744,16 @@ test('a shared plan: another person\'s coordinator gets a name of its own (hanni
   assert.match(as('greg@example.test', (root) => coordinatorFor(s, root)), /-greg$/, 'another person\'s: theirs');
   assert.equal(as('greg@example.test', (root) => coordinatorFor({ ...s, shared: null }, root)), 'hannibal', 'a private plan: as before');
 });
+
+test('a shared plan: each person\'s view has their own coordinator, not another person\'s running elsewhere', async () => {
+  const { coordinatorOf } = await import('../src/attention.mjs');
+  // Greg's devpod: Lea's coordinator runs elsewhere
+  const lv = { known: true, local: (a) => a.person === 'greg@example.test', agent: () => null };
+  const st = { shared: { ts: '' }, coordinator: 'hannibal', actors: { hannibal: { id: 'hannibal', role: 'coordinator', person: 'lea@example.test' } }, tasks: {}, order: [] };
+  assert.equal(coordinatorOf(lv, st, 'lea@example.test').id, 'hannibal', 'its own person: the plan\'s');
+  const g = coordinatorOf(lv, st, 'greg@example.test');
+  assert.deepEqual([g.id, g.away], [null, false], 'none of Greg\'s yet: nothing handles his items, he can start one');
+  st.actors['hannibal-greg'] = { id: 'hannibal-greg', role: 'coordinator', person: 'greg@example.test' };
+  assert.equal(coordinatorOf(lv, st, 'greg@example.test').id, 'hannibal-greg', 'his, once it ran');
+  assert.deepEqual(Object.values(coordinatorOf(lv, { ...st, shared: null }, 'greg@example.test')), ['hannibal', null, true], 'a private plan: as before');
+});

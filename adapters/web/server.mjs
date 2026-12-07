@@ -392,7 +392,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     const st = plan(root, id);
     const key = `${root}#${id}`;
     const open = ['active', 'paused'].includes(st.status);
-    const att = open ? attentionOf(lv, { root, id, st, key }) : { mine: [], queued: [], todos: [], others: [], coord: { id: st.coordinator || null, live: null, away: false } };
+    const att = open ? attentionOf(lv, { root, id, st, key, person: currentPerson(root)?.email ?? null }) : { mine: [], queued: [], todos: [], others: [], coord: { id: st.coordinator || null, live: null, away: false } };
     const runs = open ? activeRuns(root, id) : [];
     const lives = new Map();
     return {
@@ -458,7 +458,9 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       .filter((x) => !x.exited && x.meta?.role === 'new' && !x.meta.plan && x.meta.root)
       .filter((x) => !newPlanOf(x))
       .map((x) => ({ ...sessionAgent(x), dir: path.dirname(x.meta.root), root: real(x.meta.root) }));
-    return { human: HUMAN, now: Date.now(), home: os.homedir(), projects, shells: shellsOf(), drafts, sessions: sessions.length };
+    // who you are here (git's user.email / user.name, else [person] in your ATF config)
+    const you = currentPerson(os.homedir());
+    return { human: HUMAN, now: Date.now(), home: os.homedir(), person: you ? { email: you.email, name: you.name ?? null } : null, projects, shells: shellsOf(), drafts, sessions: sessions.length };
   }
 
   // ---------- shells: the user's own terminals on this machine, in the daemon too ----------

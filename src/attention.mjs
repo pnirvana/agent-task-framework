@@ -44,8 +44,12 @@ export function agentFor(lv, st, t) {
   return { ...a, stale };
 }
 
-export function coordinatorOf(lv, st) {
-  const id = st.coordinator || Object.values(st.actors).find((a) => a.role === 'coordinator')?.id || null;
+export function coordinatorOf(lv, st, person = null) {
+  let id = st.coordinator || Object.values(st.actors).find((a) => a.role === 'coordinator')?.id || null;
+  // a shared plan: each person's own coordinator (another's, running on their devpod, does
+  // not handle what is yours); none of yours yet: none (its name comes when it starts)
+  if (person && st.shared && id && st.actors[id]?.person && st.actors[id].person !== person)
+    id = Object.values(st.actors).find((a) => a.role === 'coordinator' && a.person === person)?.id ?? null;
   return { id, live: id ? liveAgent(lv, st, id) : null, away: !!id && elsewhere(lv, st, id) };
 }
 
@@ -72,12 +76,12 @@ export function inboxOf(lv, p) {
 export function attentionOf(lv, p) {
   const st = p.st;
   // a paused plan is set aside: nothing of it needs anyone until it is resumed
-  if (st.status === 'paused') return { mine: [], queued: [], coord: coordinatorOf(lv, st), todos: [], others: [] };
+  if (st.status === 'paused') return { mine: [], queued: [], coord: coordinatorOf(lv, st, p.person), todos: [], others: [] };
   const mine = [];
   const others = [];
   const queued = [];
   const at = (x) => ({ ...x, root: p.root, plan: p.id, st, key: p.key });
-  const coord = coordinatorOf(lv, st);
+  const coord = coordinatorOf(lv, st, p.person);
   // an agent waiting for the human in its own terminal (an approval, a question); one whose
   // harness asked through ATF (a permission request) is listed as that request instead
   const asking = new Set(pendingPermissions(st).map((x) => x.actor));

@@ -85,11 +85,11 @@ const btn = (a) =>
     a.label,
     a.key ? h('kbd', {}, a.key) : '',
   );
-const notes = (list, max = 12) =>
+const notes = (p, list, max = 12) =>
   [...list]
     .reverse()
     .slice(0, max)
-    .map((n) => h('div', { class: 'note' }, h('div', { class: 'who' }, `${n.actor} · ${n.kind} · ${ago(n.ts)} ago`), prose(n.message, `msg kind-${n.kind}`)));
+    .map((n) => h('div', { class: 'note' }, h('div', { class: 'who' }, `${ctx.whoOf(p, n.actor, n.person)} · ${n.kind} · ${ago(n.ts)} ago`), prose(n.message, `msg kind-${n.kind}`)));
 
 /** The composer for a tab's pending action (answer, change request, note, …). */
 function composer(t) {
@@ -161,9 +161,9 @@ function taskPage(tab, p) {
   out.push(h('div', { class: 'toolbar' }, ctx.actionsFor({ p, task: t.id, tab }).map(btn)));
   out.push(composer(tab));
   if (b?.question)
-    out.push(h('div', { class: 'card ask' }, h('h3', {}, b.question.for === ctx.human ? `Question for ${ctx.whoOf(p, ctx.human, t.blocked_person)}` : 'Question for the coordinator'), prose(b.question.message), h('p', { class: 'meta' }, `asked by ${b.question.asked_by ?? '?'} · ${ago(b.question.ts)} ago`), b.question.recommend ? h('p', {}, h('b', {}, 'Recommended: '), b.question.recommend) : '', b.question.original ? h('p', { class: 'meta' }, `originally from ${b.question.original.actor}: ${b.question.original.message}`) : ''));
+    out.push(h('div', { class: 'card ask' }, h('h3', {}, b.question.for === ctx.human ? `Question for ${ctx.whoOf(p, ctx.human, t.blocked_person)}` : 'Question for the coordinator'), prose(b.question.message), h('p', { class: 'meta' }, `asked by ${b.question.asked_by ? ctx.whoOf(p, b.question.asked_by) : '?'} · ${ago(b.question.ts)} ago`), b.question.recommend ? h('p', {}, h('b', {}, 'Recommended: '), b.question.recommend) : '', b.question.original ? h('p', { class: 'meta' }, `originally from ${ctx.whoOf(p, b.question.original.actor)}: ${b.question.original.message}`) : ''));
   if (b?.review)
-    out.push(h('div', { class: 'card review' }, h('h3', {}, `Submitted for review${b.review.round > 1 ? ` · round ${b.review.round}` : ''}`), prose(b.review.submitted?.message), h('p', { class: 'meta' }, b.review.submitted ? `by ${b.review.submitted.actor} · ${ago(b.review.submitted.ts)} ago` : ''), ...b.review.notes.map((n) => h('p', {}, h('span', { class: 'dim' }, `${n.kind}: `), n.message)), b.review.assessment ? h('p', {}, h('b', {}, 'Coordinator: '), b.review.assessment) : ''));
+    out.push(h('div', { class: 'card review' }, h('h3', {}, `Submitted for review${b.review.round > 1 ? ` · round ${b.review.round}` : ''}`), prose(b.review.submitted?.message), h('p', { class: 'meta' }, b.review.submitted ? `by ${ctx.whoOf(p, b.review.submitted.actor)} · ${ago(b.review.submitted.ts)} ago` : ''), ...b.review.notes.map((n) => h('p', {}, h('span', { class: 'dim' }, `${n.kind}: `), n.message)), b.review.assessment ? h('p', {}, h('b', {}, 'Coordinator: '), b.review.assessment) : ''));
   if (b?.failure) out.push(h('div', { class: 'card fail' }, h('h3', {}, 'Failed'), prose(b.failure.message)));
   if (t.description && t.description !== t.title) out.push(sec('Description', prose(t.description)));
   if (t.acceptance?.length) out.push(sec('Acceptance', h('ul', {}, t.acceptance.map((a) => h('li', {}, a)))));
@@ -208,13 +208,13 @@ function taskPage(tab, p) {
         })),
       ),
     );
-  if (t.notes?.length) out.push(sec('Notes', ...notes(t.notes)));
+  if (t.notes?.length) out.push(sec('Notes', ...notes(p, t.notes)));
   const hist = [...(t.history ?? [])].reverse().slice(0, 15);
   if (hist.length)
     out.push(
       sec(
         'History',
-        h('div', { class: 'rows' }, hist.map((x) => h('div', { class: 'r' }, h('span', { class: 'dim mono' }, new Date(x.ts).toLocaleTimeString()), h('span', { class: 'm' }, h('b', {}, x.actor), ' ', x.type === 'status' ? h('span', { class: `s-${x.to}` }, `→ ${String(x.to).replace('_', ' ')}`) : x.type, x.message ? h('span', { class: 'dim' }, `  ${first(x.message, 140)}`) : x.percent != null ? h('span', { class: 'dim' }, `  ${x.percent}%`) : x.assignee ? h('span', { class: 'dim' }, `  ${x.assignee}`) : ''), h('span', { class: 'dim' }, `${ago(x.ts)} ago`)))),
+        h('div', { class: 'rows' }, hist.map((x) => h('div', { class: 'r' }, h('span', { class: 'dim mono' }, new Date(x.ts).toLocaleTimeString()), h('span', { class: 'm' }, h('b', {}, ctx.whoOf(p, x.actor, x.person)), ' ', x.type === 'status' ? h('span', { class: `s-${x.to}` }, `→ ${String(x.to).replace('_', ' ')}`) : x.type, x.message ? h('span', { class: 'dim' }, `  ${first(x.message, 140)}`) : x.percent != null ? h('span', { class: 'dim' }, `  ${x.percent}%`) : x.assignee ? h('span', { class: 'dim' }, `  ${x.assignee}`) : ''), h('span', { class: 'dim' }, `${ago(x.ts)} ago`)))),
       ),
     );
   return h('div', { class: 'page' }, out);
@@ -242,8 +242,8 @@ function planPage(tab, p) {
   out.push(composer(tab));
   if (st.status === 'paused') out.push(h('div', { class: 'card' }, h('h3', {}, '⏸ Paused'), h('p', {}, st.status_message && st.status_message !== 'paused by the human' ? st.status_message : 'Set aside: nothing of it shows under Needs you, no notifications, its coordinator starts nothing.'), h('p', { class: 'meta' }, 'Resume it (above) to go on.')));
   for (const it of p.attention?.mine ?? []) {
-    if (it.kind === 'plan-question') out.push(h('div', { class: 'card ask' }, h('h3', {}, 'Question for you'), prose(it.message), h('p', { class: 'meta' }, `${it.actor} · ${ago(it.ts)} ago`), h('div', { class: 'toolbar' }, btn({ label: 'Answer', primary: true, run: () => compose(tab, 'plan-note', p, null, 'Your answer, for the coordinator', { button: 'Send answer' }) }))));
-    if (it.kind === 'plan-reply') out.push(h('div', { class: 'card review' }, h('h3', {}, 'The coordinator answered'), prose(it.message), h('p', { class: 'meta' }, `${it.actor} · ${ago(it.ts)} ago`), h('div', { class: 'toolbar' }, btn({ label: 'Seen', primary: true, run: () => ctx.act('plan-seen', p).then((ok) => ok && ctx.refreshTab(tab)) }), btn({ label: 'Reply', run: () => compose(tab, 'plan-note', p, null, 'Your message, for the coordinator', { button: 'Send' }) }))));
+    if (it.kind === 'plan-question') out.push(h('div', { class: 'card ask' }, h('h3', {}, 'Question for you'), prose(it.message), h('p', { class: 'meta' }, `${ctx.whoOf(p, it.actor)} · ${ago(it.ts)} ago`), h('div', { class: 'toolbar' }, btn({ label: 'Answer', primary: true, run: () => compose(tab, 'plan-note', p, null, 'Your answer, for the coordinator', { button: 'Send answer' }) }))));
+    if (it.kind === 'plan-reply') out.push(h('div', { class: 'card review' }, h('h3', {}, 'The coordinator answered'), prose(it.message), h('p', { class: 'meta' }, `${ctx.whoOf(p, it.actor)} · ${ago(it.ts)} ago`), h('div', { class: 'toolbar' }, btn({ label: 'Seen', primary: true, run: () => ctx.act('plan-seen', p).then((ok) => ok && ctx.refreshTab(tab)) }), btn({ label: 'Reply', run: () => compose(tab, 'plan-note', p, null, 'Your message, for the coordinator', { button: 'Send' }) }))));
     if (it.kind === 'finished') out.push(h('div', { class: 'card review' }, h('h3', {}, 'All tasks finished'), h('p', {}, 'Every task is done, failed or cancelled. Close the plan when you are satisfied.')));
     if (it.kind === 'no-coordinator') out.push(h('div', { class: 'card fail' }, h('h3', {}, 'No coordinator runs'), h('p', {}, 'Nobody decides or starts anything for this plan. Start its coordinator: it resumes its last session, or starts fresh from the plan checkpoint.')));
   }
@@ -255,7 +255,7 @@ function planPage(tab, p) {
         p.attention?.queued.length ? h('p', { class: 'meta' }, `waiting on it: ${p.attention.queued.map((i) => `${i.task ?? 'plan'} ${i.kind}`).join(', ')}`) : '',
       ),
     );
-  if (st.checkpoint) out.push(sec('Where it stands', prose(st.checkpoint.message), h('p', { class: 'meta' }, `${st.checkpoint.actor} · ${ago(st.checkpoint.ts)} ago`)));
+  if (st.checkpoint) out.push(sec('Where it stands', prose(st.checkpoint.message), h('p', { class: 'meta' }, `${ctx.whoOf(p, st.checkpoint.actor, st.checkpoint.person)} · ${ago(st.checkpoint.ts)} ago`)));
   if (st.goal) out.push(sec('Goal', h('p', {}, st.goal)));
   if (st.description) out.push(sec('Description', prose(st.description)));
   // what coordinators and agents wrote outside the code and the documents folder (src/writes.mjs)
@@ -268,7 +268,7 @@ function planPage(tab, p) {
         h('div', { class: 'rows' }, written.map((f) => {
           const v = f.versions.at(-1);
           const href = `/api/written?${q({ root: p.root, plan: p.id, path: f.path })}`;
-          return h('div', { class: 'r click', onclick: () => window.open(href, '_blank', 'noopener') }, h('span', {}, '✎'), h('span', { class: 'm' }, f.rel ?? f.path), h('span', { class: 'dim' }, `${v.actor ?? '?'} · ${ago(v.ts)} ago${f.versions.length > 1 ? ` · ${f.versions.length} versions` : ''}`));
+          return h('div', { class: 'r click', onclick: () => window.open(href, '_blank', 'noopener') }, h('span', {}, '✎'), h('span', { class: 'm' }, f.rel ?? f.path), h('span', { class: 'dim' }, `${v.actor ? ctx.whoOf(p, v.actor) : '?'} · ${ago(v.ts)} ago${f.versions.length > 1 ? ` · ${f.versions.length} versions` : ''}`));
         })),
       ),
     );
@@ -307,7 +307,7 @@ function planPage(tab, p) {
       })),
     ),
   );
-  if (st.notes.length) out.push(sec('Notes', ...notes(st.notes, 15)));
+  if (st.notes.length) out.push(sec('Notes', ...notes(p, st.notes, 15)));
   return h('div', { class: 'page' }, out);
 }
 
