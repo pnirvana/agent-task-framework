@@ -669,15 +669,24 @@ export function driverInbox(plan) {
  * (driverInbox), and notify once.
  */
 export function humanTasks(plan, me = null) {
+  // yours: for `human` written by you (or before people were recorded), or for your email
+  return personTasks(plan).filter((it) => (it.owner === HUMAN && (!me || !it.person || it.person === me)) || (me && it.owner === me)).map(({ owner, ...it }) => it);
+}
+
+/**
+ * Every person's open tasks (owned by `human` or by an email), in plan order: as humanTasks,
+ * each with its `owner` and, when known, its `person` (whose they are). The whole feature's
+ * view (atf-web's lens) lists other people's too.
+ */
+export function personTasks(plan) {
   const items = [];
   for (const id of plan.order) {
     const t = plan.tasks[id];
-    // yours: for `human` written by you (or before people were recorded), or for your email
-    const yours = (t.owner === HUMAN && (!me || !t.owner_person || t.owner_person === me)) || (me && t.owner === me);
-    if (t.children.length || !yours || TERMINAL.has(t.status) || t.status === 'review') continue;
+    const person = t.owner === HUMAN ? t.owner_person ?? null : typeof t.owner === 'string' && t.owner.includes('@') ? t.owner : null;
+    if (t.children.length || !(t.owner === HUMAN || person) || TERMINAL.has(t.status) || t.status === 'review') continue;
     const waiting = plan.order.filter((x) => plan.tasks[x].waiting_on?.includes(id) || (plan.tasks[x].status === 'blocked' && plan.tasks[x].blocked_on.includes(id)));
     const since = [...t.history].reverse().find((h) => h.type === 'assigned')?.ts ?? t.created_at;
-    items.push({ kind: 'your-task', for: 'human', ...(t.owner === HUMAN && t.owner_person ? { person: t.owner_person } : {}), task: id, ts: since, actor: t.created_by, message: t.description || t.title, waiting });
+    items.push({ kind: 'your-task', for: 'human', owner: t.owner, ...(person ? { person } : {}), task: id, ts: since, actor: t.created_by, message: t.description || t.title, waiting });
   }
   return items;
 }

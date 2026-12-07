@@ -392,7 +392,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     const st = plan(root, id);
     const key = `${root}#${id}`;
     const open = ['active', 'paused'].includes(st.status);
-    const att = open ? attentionOf(lv, { root, id, st, key }) : { mine: [], queued: [], todos: [], coord: { id: st.coordinator || null, live: null, away: false } };
+    const att = open ? attentionOf(lv, { root, id, st, key }) : { mine: [], queued: [], todos: [], others: [], coord: { id: st.coordinator || null, live: null, away: false } };
     const runs = open ? activeRuns(root, id) : [];
     const lives = new Map();
     return {
@@ -401,7 +401,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       id,
       ...(open ? planSince(root, id, seq) : { st: slimPlan(root, id) }),
       open,
-      attention: { mine: att.mine.map(said), queued: att.queued.map(strip), todos: att.todos.map(said) },
+      attention: { mine: att.mine.map(said), queued: att.queued.map(strip), todos: att.todos.map(said), others: att.others.map((it) => ({ ...strip(it), nkey: `o|${keyOf(it)}${it.whose ? `|${it.whose}` : ''}` })) },
       live: open ? liveBadges(root, id, st, runs, lives) : {},
       glance: open ? liveGlances(root, id, st, runs, lives) : {},
       health: open ? healthOf(lv, root, id, st) : {},
@@ -1277,7 +1277,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         const b = await readBody(req);
         if (!ACTIONS.includes(b.action)) return json(res, 400, { error: `unknown action ${b.action}` });
         const root = known(b.root, b.plan);
-        const r = humanAction(root, b.plan, b.action, { task: b.task, message: b.message, status: b.status, id: b.id, session: b.session === true });
+        const r = humanAction(root, b.plan, b.action, { task: b.task, message: b.message, status: b.status, id: b.id, session: b.session === true, for: b.for ?? null });
         poll().catch(() => {});
         return json(res, r.ok ? 200 : 409, r);
       }
@@ -1352,7 +1352,9 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     }
     if (url.searchParams.get('token') === token) {
       // a year: the token URL once per browser, then http://localhost:<port> is enough
-      res.writeHead(302, { 'Set-Cookie': `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`, Location: '/' });
+      // (the rest of the URL kept: ?focus=, ?lens=)
+      url.searchParams.delete('token');
+      res.writeHead(302, { 'Set-Cookie': `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`, Location: `/${url.search}` });
       return res.end();
     }
     if (!cookieOk(req)) {

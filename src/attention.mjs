@@ -13,7 +13,7 @@
 //
 // `blocked` means the agent waits for the human in its own terminal (a tool approval, a
 // question in its prompt); `idle`/`done` that it finished its turn.
-import { TERMINAL, driverInbox, humanTasks, pendingPermissions, HUMAN } from './core.mjs';
+import { TERMINAL, driverInbox, humanTasks, personTasks, pendingPermissions, HUMAN } from './core.mjs';
 import { hasLiveWaiter } from './store.mjs';
 import { currentPerson, itemForMe, isPerson } from './person.mjs';
 
@@ -66,12 +66,15 @@ export function inboxOf(lv, p) {
  * A plan's attention items, split into what needs the human (`mine`) and what its live
  * coordinator handles (`queued`), plus the human's own tasks (`todos`). Without liveness
  * nothing is known to run: all of it is the human's. p: {root, id, st, key}.
+ * `others`: what waits for other people, or for nobody yet (the whole feature's view, not
+ * yours to act on): each with `whose`, an email or null (nobody's: a question nobody took up).
  */
 export function attentionOf(lv, p) {
   const st = p.st;
   // a paused plan is set aside: nothing of it needs anyone until it is resumed
-  if (st.status === 'paused') return { mine: [], queued: [], coord: coordinatorOf(lv, st), todos: [] };
+  if (st.status === 'paused') return { mine: [], queued: [], coord: coordinatorOf(lv, st), todos: [], others: [] };
   const mine = [];
+  const others = [];
   const queued = [];
   const at = (x) => ({ ...x, root: p.root, plan: p.id, st, key: p.key });
   const coord = coordinatorOf(lv, st);
@@ -100,12 +103,30 @@ export function attentionOf(lv, p) {
     const yours = itemForMe(it, me);
     // (a feature-level question is always for a person, by whatever name it was given;
     // another person's `human` is theirs)
-    if (!yours && (isPerson(it.for) || it.kind === 'feature-question' || it.kind === 'conflict' || it.for === 'human')) continue;
+    if (!yours && (isPerson(it.for) || it.kind === 'feature-question' || it.kind === 'conflict' || it.for === 'human')) {
+      others.push(at({ ...it, whose: it.for === HUMAN ? it.person ?? null : isPerson(it.for) ? it.for : null }));
+      continue;
+    }
     // items for the human, and the coordinator's own when no coordinator handles them
     const human = yours || !handles;
     (human ? mine : queued).push(at(it));
   }
   // the human's own tasks: listed apart from what needs them now (and notified once)
   const todos = humanTasks(st, me?.email).map(at);
-  return { mine, queued, coord, todos };
+  // the whole feature: other people's tasks, and the questions nobody has taken up yet (a
+  // conflict of yours and theirs: once, with yours)
+  const mineC = new Set(mine.map((x) => x.conflict).filter(Boolean));
+  for (let i = others.length - 1; i >= 0; i--) if (others[i].conflict && mineC.has(others[i].conflict)) others.splice(i, 1);
+  const mineT = new Set(todos.map((x) => x.task));
+  for (const { owner, ...it } of personTasks(st)) if (!mineT.has(it.task)) others.push(at({ ...it, whose: it.person ?? null }));
+  // feature-level tasks nobody has taken up (atf add --feature): a person's to do, not an agent's
+  for (const tid of st.order) {
+    const t = st.tasks[tid];
+    if (t.feature && !t.owner && !t.children.length && !TERMINAL.has(t.status)) others.push(at({ kind: 'feature-task', for: null, whose: null, task: tid, ts: t.created_at, actor: t.created_by, message: t.description || t.title }));
+  }
+  for (const id of st.open_questions ?? []) {
+    const q = st.fquestions[id];
+    if (!q.for) others.push(at({ kind: 'feature-question', for: null, whose: null, task: null, question: id, ts: q.ts, actor: q.actor, message: q.message }));
+  }
+  return { mine, queued, coord, todos, others };
 }

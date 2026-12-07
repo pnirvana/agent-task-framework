@@ -31,6 +31,7 @@ const NEED = {
   question: ['⊘', 'a question for you'],
   'plan-question': ['?', 'a question about the plan'],
   'feature-question': ['?', 'a question for you, at the feature level'],
+  'feature-task': ['□', 'a task at the feature level: a person’s to do, nobody’s yet'],
   conflict: ['⇄', 'changed by two people at once, out of sync'],
   'plan-reply': ['↩', 'the coordinator answered you'],
   failed: ['✗', 'failed'],
@@ -73,6 +74,20 @@ function setFocus(p) {
   S.focus = p ? p.id : null;
   const u = new URL(location.href);
   p ? u.searchParams.set('focus', p.id) : u.searchParams.delete('focus');
+  history.replaceState(history.state, '', u);
+  render();
+}
+/**
+ * The lens: how much of each plan shows. Mine (the default): what needs you. Whole feature:
+ * everything open on it, by whom it waits for (you, each other person, nobody yet, the
+ * coordinator): others' items to read, nobody's questions to take up. ?lens=feature keeps a
+ * browser tab on it; V switches.
+ */
+S.lens = new URLSearchParams(location.search).get('lens') === 'feature' ? 'feature' : 'mine';
+function setLens(l = S.lens === 'feature' ? 'mine' : 'feature') {
+  S.lens = l;
+  const u = new URL(location.href);
+  l === 'feature' ? u.searchParams.set('lens', 'feature') : u.searchParams.delete('lens');
   history.replaceState(history.state, '', u);
   render();
 }
@@ -599,7 +614,7 @@ const editedFrom = new Map(); // an editor's session -> the session shown before
 const wsPanels = [];
 const wsSettingsFns = []; // {ws, fn}: atf.on('settings', fn) // panels workspaces declared, for the rail: {ws, id, label, svg|icon, shown(), toggle(), badge?()}
 // the frame's own keys: a workspace cannot take them
-const FRAME_KEYS = new Set(['n', 'F', 'f', 'C', 'g', ',', '?', '>', 's', 'S', 'N', 'm', 'c', 'a', 'x', 'r', 'L', 'd', 'o', '[', ']', 'Escape']);
+const FRAME_KEYS = new Set(['n', 'F', 'V', 'f', 'C', 'g', ',', '?', '>', 's', 'S', 'N', 'm', 'c', 'a', 'x', 'r', 'L', 'd', 'o', '[', ']', 'Escape']);
 const ws = createWorkspaces({
   onSwitch: () => (render(), terms.refit()),
   onNeeds: () => (ws.needsOpen() || peek.close(), $('#needs-peek').classList.remove('alone'), store.set('needsOpen', ws.needsOpen()), renderRail()),
@@ -1284,7 +1299,7 @@ function needLabel(it, p) {
   if (it.kind === 'question') return [h('b', {}, it.task), h('span', { class: 'asks' }, 'asks you'), t ? h('span', { class: 'dim' }, ` · ${t.title}`) : ''];
   if (it.kind === 'permission') return [h('b', {}, it.actor), it.task ? `on ${it.task} ` : '', h('span', { class: 'asks' }, 'asks to run')];
   if (it.kind === 'plan-question') return [h('span', { class: 'asks' }, 'The coordinator asks you')];
-  if (it.kind === 'feature-question') return [h('b', {}, it.question), h('span', { class: 'asks' }, 'for you'), h('span', { class: 'dim' }, ` · asked by ${it.actor ?? '?'}`)];
+  if (it.kind === 'feature-question') return [h('b', {}, it.question), h('span', { class: 'asks' }, 'for you'), h('span', { class: 'dim' }, ` · asked by ${askerOf(p, it)}`)];
   if (it.kind === 'conflict') return [h('b', {}, it.conflict), ' ', it.task ? h('b', {}, it.task) : '', h('span', { class: 'dim' }, ' changed at once, out of sync')];
   // a reply (in the replies, below what needs you): whose
   if (it.kind === 'plan-reply') return [h('b', {}, it.actor ?? 'the coordinator'), h('span', { class: 'dim' }, `answered you · coordinator of ${planTitle(p)}`)];
@@ -1539,20 +1554,111 @@ function renderNeeds() {
   for (const p of plans) {
     const items = [...actOf(p), ...orphansOf(p)].sort((a, b) => RANK[a.kind] - RANK[b.kind] || (a.ts || '').localeCompare(b.ts || ''));
     n += items.length;
+    if (S.lens === 'feature') {
+      const g = featureGroups(p, items);
+      if (g) kids.push(g);
+      continue;
+    }
+    // what nobody has taken up yet on the feature: not yours, but not to be missed (V shows it)
     if (!items.length) continue;
     kids.push(h('section', { class: 'pgrp', style: `--pc:${colourOf(p)}` }, planHead(p, [h('span', { class: 'n c-red' }, String(items.length))]), h('div', { class: 'grp-body' }, items.map((it) => needItem(it, p)))));
   }
   $('#needs-n').textContent = n || '';
+  // what nobody has taken up yet, in the open plans: in the header (Mine; V: the whole feature)
+  const nobody = plans.flatMap((p) => othersNow(p).filter((x) => !x.whose).map((x) => ({ ...x, p })));
+  $('#needs-nobody').replaceChildren(S.lens === 'feature' ? '' : nobodyChip(nobody, (x) => `${x.question ?? x.task}: ${first(mdPlain(x.message ?? ''), 80)}${plans.length > 1 ? ` (${planTitle(x.p)})` : ''}`) || '');
+  $('#lens').replaceChildren(...['mine', 'feature'].map((l) => h('button', { class: S.lens === l ? 'on' : '', title: l === 'mine' ? 'what needs you (V)' : 'everything open on the feature, by whom it waits for (V)', onclick: () => S.lens !== l && setLens(l) }, l === 'mine' ? 'Mine' : 'Whole feature')));
+  if (S.lens === 'feature' && kids.length) n = -1; // (the groups say it)
   if (!n) kids.push(h('div', { class: 'empty' }, S.focus ? (plans.length ? `Nothing needs you in ${planTitle(plans[0])}.` : 'The plan in focus is not open.') : plans.length ? 'Nothing needs you: every plan is moving on its own.' : 'No open plans.'));
   redraw($('#needs .body'), kids);
   renderTodos();
   markOpen();
 }
+/**
+ * A plan in the whole feature's lens: what waits for you (as in Mine), for each other person,
+ * for nobody yet, for the coordinator. null: nothing open at all.
+ */
+/** "2 nobody's yet": what nobody has taken up, a click away (the whole feature); null: none. */
+const nobodyChip = (items, line) =>
+  items.length ? h('button', { class: 'nobody-chip', title: `nobody has taken these up yet: the whole feature shows them (V)\n${items.map(line).join('\n')}`, onclick: (e) => (e.stopPropagation(), setLens('feature')) }, `${items.length} nobody’s yet`) : null;
+const isTask = (it) => it.kind === 'your-task' || it.kind === 'feature-task';
+/** What waits on others now (Needs you), apart from tasks: theirs to do eventually (Your tasks). */
+const othersNow = (p) => (p.attention.others ?? []).filter((x) => !isTask(x));
+const othersTasks = (p) => (p.attention.others ?? []).filter(isTask);
+function featureGroups(p, mine, others = othersNow(p), queued = p.attention.queued ?? [], { red = true } = {}) {
+  const byWhom = new Map();
+  for (const it of others) {
+    const w = it.whose ?? '';
+    byWhom.set(w, [...(byWhom.get(w) ?? []), it]);
+  }
+  const people = [...byWhom.keys()].filter(Boolean).sort((a, b) => whoOf(p, a).localeCompare(whoOf(p, b)));
+  const groups = [];
+  const grp = (title, items, item, cls = '') => groups.push(h('div', { class: `lens-g${cls}` }, h('div', { class: 'lens-h' }, h('span', {}, title), h('span', { class: 'n' }, String(items.length))), items.map((it) => item(it, p))));
+  if (mine.length) grp('You', mine, needItem, ' you');
+  for (const w of people) grp(whoOf(p, w), byWhom.get(w), otherItem);
+  if (byWhom.has('')) grp('Nobody yet', byWhom.get(''), otherItem, ' nobody');
+  if (queued.length) grp(p.coordinator?.id ? `The coordinator (${p.coordinator.id})` : 'The coordinator', queued, otherItem);
+  if (!groups.length) return null;
+  const total = mine.length + others.length + queued.length;
+  return h('section', { class: 'pgrp', style: `--pc:${colourOf(p)}` }, planHead(p, [h('span', { class: `n${mine.length && red ? ' c-red' : ''}`, title: `${mine.length} for you, ${total} open on the feature` }, mine.length ? `${mine.length} / ${total}` : String(total))]), h('div', { class: 'grp-body' }, groups));
+}
+/** Who asked a feature-level question: their person's name when recorded (you: you), else the actor. */
+const askerOf = (p, it) => {
+  const q = p.st.fquestions?.[it.question];
+  return q?.person ? whoOf(p, q.person) : it.actor ?? '?';
+};
+/** An item that waits for someone else (or nobody yet): to read; a question nobody took up, to take up. */
+function otherItem(it, p) {
+  const t = it.task ? p.st.tasks[it.task] : null;
+  const fq = it.kind === 'feature-question';
+  const label = fq
+    ? [h('b', {}, it.question), h('span', { class: 'asks' }, it.whose ? `for ${whoOf(p, it.whose)}` : 'nobody’s yet'), h('span', { class: 'dim' }, ` · asked by ${askerOf(p, it)}`)]
+    : it.kind === 'question' ? [h('b', {}, it.task), h('span', { class: 'asks' }, `asks ${it.whose ? whoOf(p, it.whose) : it.for}`), t ? h('span', { class: 'dim' }, ` · ${t.title}`) : '']
+    : it.kind === 'feature-task' && t ? [h('b', {}, t.id), h('span', { class: 'asks' }, 'nobody’s yet'), ' ', parentPath(p, t), t.title]
+    : t ? [h('b', {}, t.id), parentPath(p, t), t.title] : [NEED[it.kind]?.[1] ?? it.kind];
+  const msg = it.kind === 'feature-task' ? (it.message !== t?.title ? mdPlain(it.message ?? '') : '') : it.kind === 'your-task' ? (it.waiting?.length ? `${it.waiting.join(', ')} wait${it.waiting.length === 1 ? 's' : ''} on it` : '') : mdPlain(it.message ?? '');
+  const c = S.compose?.nkey === it.nkey ? S.compose : null;
+  const wait = S.pending.get(it.nkey);
+  const b = (label, run, primary = false) => h('button', { class: `${primary ? 'primary' : ''}${wait === label ? ' working' : ''}`, disabled: wait ? true : null, onclick: (e) => (e.stopPropagation(), run(e)) }, wait === label ? `${label}…` : label);
+  const open = () => (t ? openTask(p, t.id) : openPlan(p));
+  const tm = p.team ?? {};
+  const giveTo = (who) => pendingRun(it, 'Give to…', () => (fq ? act('question-for', p, null, null, undefined, it.question, { for: who }) : act('task-for', p, it.task, null, undefined, null, { for: who })));
+  const me = tm.me ?? S.ov.human ?? 'human';
+  const people = Object.keys(tm.names ?? {}).filter((x) => x !== tm.me && x !== it.whose);
+  const acts = it.kind === 'feature-task'
+    ? [b('Take it', () => pendingRun(it, 'Take it', () => act('task-for', p, it.task, null, undefined, null, { for: me })), true), ...(people.length ? [b('Give to…', (e) => menu(e, people.map((x) => ({ label: whoOf(p, x), run: () => giveTo(x) }))))] : []), b('Open', open)]
+    : fq
+    ? [
+        b('Take it', () => pendingRun(it, 'Take it', () => act('question-for', p, null, null, undefined, it.question, { for: tm.me ?? S.ov.human ?? 'human' })), !it.whose),
+        b('Give to…', (e) => menu(e, [...Object.keys(tm.names ?? {}).filter((x) => x !== tm.me && x !== it.whose).map((x) => ({ label: whoOf(p, x), run: () => giveTo(x) })), ...(it.whose ? [null, { label: 'Nobody (the team’s again)', run: () => giveTo(null) }] : [])])),
+        ...(it.whose ? [] : [b('Answer', inline(it, p, 'answer-question', `Your answer to ${it.question}`, 'Send answer')), b('Drop', inline(it, p, 'drop-question', `Drop ${it.question}: why does it no longer need an answer?`, 'Drop'))]),
+      ]
+    : [b(t ? 'Open' : 'Open the plan', open)];
+  return h(
+    'div',
+    { class: `item other${it.whose ? '' : ' nobody'}`, title: it.whose ? `waits for ${whoOf(p, it.whose)}: theirs to act on` : NEED[it.kind]?.[1], onclick: (e) => !e.target.closest('.icompose') && open() },
+    h('span', { class: `ic k-${it.kind}` }, NEED[it.kind]?.[0] ?? '·'),
+    h('span', { class: 't' }, label),
+    h('span', { class: 'side' }, ago(it.ts)),
+    msg ? h('span', { class: `sub${fq || it.kind === 'question' ? ' q' : ''}`, title: msg }, msg) : '',
+    c ? '' : h('span', { class: 'act' }, acts),
+    c ? composerFor(it, c) : '',
+  );
+}
 /** Your tasks: what you will have to do eventually (Needs you: what needs you now). */
 function renderTodos() {
-  const plans = planOrder().filter((p) => p.attention.todos.length);
+  const feature = S.lens === 'feature';
+  $('#todos-title').textContent = feature ? 'Tasks' : 'Your tasks';
+  const plans = planOrder().filter((p) => p.attention.todos.length || (feature && othersTasks(p).length));
   const n = plans.reduce((a, p) => a + p.attention.todos.length, 0);
   $('#todos-n').textContent = n || '';
+  // what nobody has taken up yet, in the open plans: in the header (Mine; V: the whole feature)
+  const nobody = planOrder().flatMap((p) => othersTasks(p).filter((x) => !x.whose).map((x) => ({ ...x, p })));
+  $('#todos-nobody').replaceChildren(feature ? '' : nobodyChip(nobody, (x) => `${x.task}: ${x.p.st.tasks[x.task]?.title ?? ''}${planOrder().length > 1 ? ` (${planTitle(x.p)})` : ''}`) || '');
+  if (feature) {
+    const kids = plans.map((p) => featureGroups(p, p.attention.todos, othersTasks(p), [], { red: false })).filter(Boolean);
+    return redraw($('#todos .body'), kids.length ? kids : [h('div', { class: 'empty' }, S.focus ? 'No open tasks for people in this plan.' : 'No open tasks for people in the open plans.')]);
+  }
   redraw($('#todos .body'), n ? plans.map((p) => h('section', { class: 'pgrp', style: `--pc:${colourOf(p)}` }, planHead(p, [h('span', { class: 'n' }, String(p.attention.todos.length))]), h('div', { class: 'grp-body' }, p.attention.todos.map((it) => needItem(it, p))))) : [h('div', { class: 'empty' }, S.focus ? 'No tasks of yours in this plan.' : 'No tasks of yours in the open plans.')]);
 }
 
@@ -1980,6 +2086,7 @@ function paletteItems(wide = false) {
     cmd(`Coordinator of ${planTitle(p)}`, c.tip, () => openCoordinator(p), here?.key === p.key ? 'C' : null, here?.key === p.key ? 1 : 2, h('span', { class: `dot ${c.cls}` }), 'open go to jump switch show terminal chat talk');
   }
   if (S.focus) cmd('Show all plans', 'end the focus', () => setFocus(null), 'F F', 1, '◎');
+  cmd(S.lens === 'feature' ? 'Lens: Mine' : 'Lens: Whole feature', S.lens === 'feature' ? 'only what needs you' : 'everything open on the feature, by whom it waits for', () => setLens(), 'V', 1, '◐', 'lens view everything unfiltered all people team whole feature mine filter');
   cmd('atf in a window of its own', 'install as an app, or a shortcut that opens it without tabs', () => openSettings('browser'), null, 3, '▣', 'install app window shortcut pwa desktop taskbar standalone');
   cmd('Reset the layout', 'panel sizes, what is hidden or folded: as it comes (this browser)', resetLayout, null, 3, '↺', 'restore factory default layout panels sizes');
   cmd('Terminal: check the selection', 'measures of the terminal shown, then where a drag starts', checkSelection, null, 3, '⌖', 'select selection drag offset mouse diagnose debug');
@@ -2506,6 +2613,7 @@ document.addEventListener('keydown', (e) => {
   const wk = wsKeys.find((k) => k.ws === ws.current() && k.key === e.key);
   if (wk) return e.preventDefault(), wk.run();
   if (e.key === 'F') return e.preventDefault(), focusMenu();
+  if (e.key === 'V') return e.preventDefault(), setLens();
   if (e.key === 'n') {
     e.preventDefault();
     // Needs you, and the keyboard in it (j k ⏎)

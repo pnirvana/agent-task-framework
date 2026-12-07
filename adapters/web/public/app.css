@@ -789,3 +789,18 @@ textarea.vi-normal::selection, input.vi-normal::selection { background: var(--fg
 
 /* a document's own images (Files: the project's png, jpg, gif, webp) */
 .md img { max-width: 100%; height: auto; border-radius: 6px; border: 1px solid var(--line); }
+
+/* the lens (Needs you): Mine | Whole feature */
+.lens { display: inline-flex; border: 1px solid var(--surface1); border-radius: 6px; overflow: hidden; text-transform: none; letter-spacing: 0; }
+.lens button { background: none; border: 0; padding: 2px 8px; font: inherit; font-size: 11px; font-weight: 500; color: var(--fg-dim); cursor: pointer; }
+.lens button + button { border-left: 1px solid var(--surface1); }
+.lens button.on { background: var(--surface0); color: var(--text); font-weight: 650; }
+.lens-g + .lens-g { border-top: 1px dashed var(--surface1); }
+.lens-h { display: flex; gap: 8px; align-items: baseline; padding: 6px 12px 2px; font-size: 11px; font-weight: 650; color: var(--subtext0); }
+.lens-h .n { color: var(--fg-dim); font-weight: 400; }
+.lens-g.you .lens-h { color: var(--red); }
+.lens-g.nobody .lens-h { color: var(--yellow); }
+.item.other { opacity: .85; }
+.item.other.nobody { opacity: 1; }
+.nobody-chip { background: none; border: 1px solid color-mix(in srgb, var(--yellow) 50%, transparent); border-radius: 10px; padding: 0 8px; font: inherit; font-size: 11px; font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--yellow); cursor: pointer; white-space: nowrap; }
+.nobody-chip:hover { background: color-mix(in srgb, var(--yellow) 15%, transparent); }

@@ -24,7 +24,7 @@ export function saveCoordinatorHarness(root, planId, { kind, model, thinking }, 
   });
 }
 
-export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'plan-seen', 'finish', 'close-plan', 'reopen-plan', 'pause-plan', 'resume-plan', 'allow', 'deny', 'answer-question', 'resolve-conflict'];
+export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'plan-seen', 'finish', 'close-plan', 'reopen-plan', 'pause-plan', 'resume-plan', 'allow', 'deny', 'answer-question', 'question-for', 'drop-question', 'task-for', 'resolve-conflict'];
 
 /**
  * Do `action` on plan `planId` as the human. Returns {ok, message} (message: what to tell
@@ -42,6 +42,10 @@ export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'plan-seen', 
  *                                 (session: what the request names, for the rest of its session)
  *   deny       {id, message?}    it may not (the message: why, for the record)
  *   answer-question {id, message}  a feature-level question (Q2): answered (docs/team-plans.md)
+ *   question-for {id, for}       who it is for: an email, `human` (you), or null (nobody's)
+ *   drop-question {id, message}  it no longer needs an answer (the message: why)
+ *   task-for   {task, for}       a feature-level task (atf add --feature), or a person's: for a
+ *                                 person (email, `human`), or nobody's again (null; feature ones)
  *   resolve-conflict {id, message?}  a conflict (C1, src/sync.mjs): checked, settled
  */
 export function humanAction(root, planId, action, opts = {}, actor = humanActor()) {
@@ -90,6 +94,30 @@ export function humanAction(root, planId, action, opts = {}, actor = humanActor(
       if (!text) return { ok: false, message: 'what is the answer?' };
       const waiting = st.order.filter((x) => st.tasks[x].status === 'blocked' && st.tasks[x].blocked_on.includes(q.id));
       return write([{ type: 'question.answered', data: { id: q.id, message: text } }], `answered ${q.id}${waiting.length ? `: ${waiting.join(', ')} can go on` : ''}`);
+    }
+    case 'question-for':
+    case 'drop-question': {
+      const q = st.fquestions?.[String(opts.id ?? '')];
+      if (!q) return { ok: false, message: opts.id ? `unknown question ${opts.id}` : 'which question?' };
+      if (q.status !== 'open') return { ok: false, message: `${q.id} is already ${q.status}` };
+      if (action === 'drop-question') {
+        if (!text) return { ok: false, message: 'why does it no longer need an answer?' };
+        return write([{ type: 'question.dropped', data: { id: q.id, message: text } }], `dropped ${q.id}`);
+      }
+      const who = opts.for ? String(opts.for).trim().toLowerCase() : null;
+      if (who && who !== HUMAN && !who.includes('@')) return { ok: false, message: `for whom? a person's email, not ${who}` };
+      return write([{ type: 'question.updated', data: { id: q.id, for: who } }], who ? `${q.id} is ${who === HUMAN ? 'yours' : `for ${who.split('@')[0]}`} now` : `${q.id} is nobody's now`);
+    }
+    case 'task-for': {
+      const t = needTask();
+      if (TERMINAL.has(t.status)) return { ok: false, message: `${t.id} is already ${t.status}` };
+      const person = (x) => x === HUMAN || (typeof x === 'string' && x.includes('@'));
+      // a person's work only: an agent's task is the coordinator's to hand out
+      if (!t.feature && !person(t.owner)) return { ok: false, message: `${t.id} is not a person's task (the coordinator hands it out)` };
+      const who = opts.for ? String(opts.for).trim().toLowerCase() : null;
+      if (who && !person(who)) return { ok: false, message: `for whom? a person's email, not ${who}` };
+      if (!who && !t.feature) return { ok: false, message: `${t.id} is not a feature-level task: it cannot be nobody's` };
+      return write([{ type: 'task.assigned', task: t.id, data: { assignee: who } }], who ? `${t.id} is ${who === HUMAN ? 'yours' : `for ${who.split('@')[0]}`} now` : `${t.id} is nobody's now`);
     }
     case 'resolve-conflict': {
       const c = st.conflicts?.[String(opts.id ?? '')];

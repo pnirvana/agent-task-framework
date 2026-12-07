@@ -4670,3 +4670,63 @@ test('atf-web: share a plan, who is whose, the team\'s shared plans, a document\
     fs.rmSync(remoteDir, { recursive: true, force: true });
   }
 });
+
+test('the whole feature (atf-web\'s lens): what waits for other people or nobody; questions given, taken, dropped', async () => {
+  const { dir, run, env } = sandbox(); // the person: lead@example.test
+  run(['add', 'Fees']); // T1
+  run(['add', 'Ask finance', '--assign', 'greg@example.test']); // T2: Greg's task
+  run(['add', 'Ask the bursar', '--assign', 'human']); // T3: yours
+  run(['question', 'ask', 'Do retired staff count as staff?', '--link', 'raised-by:T1']); // Q1: nobody's
+  run(['question', 'ask', 'Which payroll export?', '--for', 'greg@example.test']); // Q2: Greg's
+  run(['add', 'Ask legal about the retiree rate', '--feature']); // T4: a person's to do, nobody's yet
+  const root = path.join(dir, '.atf');
+  const id = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  const { attentionOf, NO_LIVENESS } = await import('../src/attention.mjs');
+  const { humanAction } = await import('../src/actions.mjs');
+  const { loadPlan } = await import('../src/store.mjs');
+  const saved = { ...process.env };
+  const restore = () => {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  };
+  Object.assign(process.env, env, { ATF_ACTOR: '', ATF_ROLE: '' });
+  try {
+    const att = () => attentionOf(NO_LIVENESS, { root, id, st: loadPlan(root, id), key: `${root}#${id}` });
+    let a = att();
+    assert.deepEqual(a.todos.map((x) => x.task), ['T3'], 'Mine: unchanged');
+    assert.ok(!a.mine.some((x) => x.kind === 'feature-question'));
+    assert.deepEqual(a.others.map((x) => [x.kind, x.task ?? x.question, x.whose]).sort(), [['feature-question', 'Q1', null], ['feature-question', 'Q2', 'greg@example.test'], ['feature-task', 'T4', null], ['your-task', 'T2', 'greg@example.test']]);
+    // a nobody's task: taken (your tasks), given to Greg (his), nobody's again; an agent's task is not handed out here
+    assert.equal(humanAction(root, id, 'task-for', { task: 'T4', for: 'lead@example.test' }).message, 'T4 is for lead now');
+    assert.ok(att().todos.some((x) => x.task === 'T4'), 'yours: in your tasks');
+    assert.equal(humanAction(root, id, 'task-for', { task: 'T4', for: 'greg@example.test' }).ok, true);
+    assert.deepEqual(att().others.filter((x) => x.task === 'T4').map((x) => [x.kind, x.whose]), [['your-task', 'greg@example.test']]);
+    assert.equal(humanAction(root, id, 'task-for', { task: 'T4', for: null }).message, 'T4 is nobody\'s now');
+    assert.equal(humanAction(root, id, 'task-for', { task: 'T1', for: 'lead@example.test' }).ok, false, 'an agent\'s task: the coordinator hands it out');
+    assert.equal(humanAction(root, id, 'task-for', { task: 'T2', for: null }).ok, false, 'not a feature-level task: someone\'s');
+    // nobody's: taken (it moves to Needs you), given back, dropped
+    assert.equal(humanAction(root, id, 'question-for', { id: 'Q1', for: 'lead@example.test' }).message, 'Q1 is for lead now');
+    a = att();
+    assert.ok(a.mine.some((x) => x.question === 'Q1') && !a.others.some((x) => x.question === 'Q1'), 'yours: in Needs you');
+    assert.equal(humanAction(root, id, 'question-for', { id: 'Q1', for: null }).message, 'Q1 is nobody\'s now');
+    assert.equal(humanAction(root, id, 'question-for', { id: 'Q1', for: 'greg' }).ok, false, 'a person by email');
+    assert.equal(humanAction(root, id, 'drop-question', { id: 'Q1' }).ok, false, 'dropping says why');
+    assert.equal(humanAction(root, id, 'drop-question', { id: 'Q1', message: 'decided in the meeting' }).message, 'dropped Q1');
+    assert.ok(!att().others.some((x) => x.question === 'Q1'), 'dropped: gone');
+    assert.equal(humanAction(root, id, 'question-for', { id: 'Q1', for: null }).ok, false, 'no longer open');
+  } finally {
+    restore();
+  }
+  // atf-web: the login keeps the rest of the URL (?lens=, ?focus=)
+  const { startWebServer } = await import('../adapters/web/server.mjs');
+  process.env.ATF_REGISTRY = path.join(dir, 'registry.json');
+  const w = await startWebServer({ port: 0, token: 'tok', supervise: false, pollMs: 150 });
+  try {
+    const login = await fetch(`http://127.0.0.1:${w.port}/?token=tok&lens=feature`, { redirect: 'manual' });
+    assert.equal(login.status, 302);
+    assert.equal(login.headers.get('location'), '/?lens=feature');
+  } finally {
+    await w.close();
+    restore();
+  }
+});
