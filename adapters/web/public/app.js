@@ -304,7 +304,7 @@ function colourOf(p) {
 /** The open plans in the cockpit's order: those that need you, then those at work, then the quiet ones. */
 const paused = (p) => p.st?.status === 'paused';
 function planOrder({ withPaused = false } = {}) {
-  const rank = (p) => (p.attention.mine.length ? 0 : currentWork(p.st).length ? 1 : 2);
+  const rank = (p) => (actOf(p).length ? 0 : currentWork(p.st).length ? 1 : 2);
   // a paused plan is set aside: out of the lists, unless it is in focus (or asked for)
   return openPlans().filter((p) => inFocus(p) && (withPaused || S.focus === p.id || !paused(p))).sort((a, b) => rank(a) - rank(b) || planTitle(a).localeCompare(planTitle(b)));
 }
@@ -1019,7 +1019,7 @@ function render() {
   renderSummary();
   notifyCheck();
   ws.changed();
-  if (ws.needsOpen() && !openPlans().filter(inFocus).some((p) => p.attention.mine.length + orphansOf(p).length)) ws.toggleNeeds(false);
+  if (ws.needsOpen() && !openPlans().filter(inFocus).some(needsOf)) ws.toggleNeeds(false);
 }
 /**
  * The top bar: what needs you (in front, in colour), what is in progress, the plans; in focus
@@ -1116,7 +1116,6 @@ addEventListener('click', (e) => {
 function renderSummary() {
   trackTurns(); // (also redrawn on its own, e.g. as a reply comes in: the news checked first, you may be there)
   const all = openPlans();
-  const needsOf = (p) => actOf(p).length + orphansOf(p).length; // (replies: apart, below)
   const n = all.reduce((a, p) => a + needsOf(p), 0);
   document.title = n ? `(${n}) ATF` : 'ATF';
   const fp = S.focus ? all.find((p) => p.id === S.focus) ?? null : null;
@@ -1474,6 +1473,8 @@ function orphansOf(p) {
 const isInfo = (it) => it.kind === 'plan-reply';
 const actOf = (p) => p.attention.mine.filter((it) => !isInfo(it));
 const repliesOf = (p) => p.attention.mine.filter(isInfo);
+/** How many need you in a plan: the one count for the list, the top bar and the rail. */
+const needsOf = (p) => actOf(p).length + orphansOf(p).length;
 function renderNeeds() {
   const kids = [];
   const plans = planOrder();
@@ -1626,7 +1627,7 @@ function togglePanel(id, show = !shown(id)) {
 }
 function renderRail() {
   const plans = S.ov ? openPlans().filter(inFocus) : [];
-  const needs = plans.reduce((a, p) => a + p.attention.mine.length + orphansOf(p).length, 0);
+  const needs = plans.reduce((a, p) => a + needsOf(p), 0);
   const todos = plans.reduce((a, p) => a + p.attention.todos.length, 0);
   const waiting = plans.some((p) => p.attention.mine.some((it) => it.kind === 'coordinator' || it.kind === 'prompt'));
   const badge = { needs: needs ? h('span', { class: 'badge hot' }, String(needs)) : '', todos: todos ? h('span', { class: 'badge todo' }, String(todos)) : '', terms: waiting ? h('span', { class: 'badge dot', title: 'a coordinator or agent waits for you' }) : '' };
