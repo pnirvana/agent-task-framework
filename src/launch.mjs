@@ -39,6 +39,7 @@ import { SKILL_DIR, buildPrompt, coordinatorPrompt } from './prompts.mjs';
 import { workspaceDir, workspaceOf } from './workspace.mjs';
 import { readConfigFile } from './toml.mjs';
 import { userConfigDir } from './config.mjs';
+import { currentPerson } from './person.mjs';
 
 /** The coordinators' name when none is given: Hannibal, the planner ("I love it when a plan comes together"). */
 export const DEFAULT_COORDINATOR = 'hannibal';
@@ -424,7 +425,7 @@ function runningCoordinator(backend, root, s, name) {
  */
 export function launchCoordinator({ backend, root, planId, fresh = false, kind, agent, model, thinking, handoffMs = 180_000, say = () => {}, dryRun = false, place = {}, prompt = null }) {
   const s = loadPlan(root, planId);
-  const name = s.coordinator || coordinatorName();
+  const name = coordinatorFor(s, root);
   const prev = readRegistry(backend)[regKey(root, name)];
   kind = kind || planKind(s) || (prev?.plan === planId && prev?.kind) || defaultKind(backend, root);
   // the agent definition it ran with last time, unless another is asked for (none: '')
@@ -474,6 +475,19 @@ export function launchCoordinator({ backend, root, planId, fresh = false, kind, 
   const ref = backend.sessionRef(opened.handle, root) || (kindArgs.includes('{newsession}') ? newSession : null);
   if (ref && ref !== s.session?.ref) transact(root, planId, launcherActor(backend), () => [{ type: 'plan.session', data: { ref, kind, actor: name } }]);
   return { name, hname, pane: opened.handle, mode, created: opened.created ?? null, leftover: where.inPlaceOf === where.leftover ? null : where.leftover ?? null };
+}
+
+/**
+ * The name of this person's coordinator of plan `s`: the plan's, or in a shared plan whose
+ * coordinator is another person's, one of their own (hannibal-greg: docs/team-plans.md, each
+ * person has their own coordinator).
+ */
+export function coordinatorFor(s, root) {
+  const theirs = s.coordinator ? s.actors?.[s.coordinator]?.person : null;
+  const me = currentPerson(root)?.email;
+  if (!s.coordinator) return coordinatorName();
+  if (!s.shared || !theirs || !me || theirs === me) return s.coordinator;
+  return `${coordinatorName()}-${me.split('@')[0].replace(/[^a-z0-9_-]/g, '').slice(0, 16) || 'you'}`;
 }
 
 /**

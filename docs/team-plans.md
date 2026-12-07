@@ -330,6 +330,20 @@ Open each URL in its own browser tab: share in one, join in the other, write in 
 folder (`~/atf-devpods`) stays, so started again everything is where it was; `reset`
 removes it. Your harness logins are linked into each home, so coordinators and agents run.
 
+A team at work: `node scripts/demo.mjs sim` (cheap) or `real` (tokens). Lea and Greg share
+a plan ("Late fees") for a small library app both have cloned, each with their own atf-web.
+In `sim` a pretend harness (`scripts/demo-agent.mjs`, the "demo" agent kind) is every
+coordinator and agent, started by ATF's launcher in real sessions: Lea's coordinator plans
+seven tasks, each person's coordinator starts the agents of their tasks; an agent asks a
+question (Lea answers, the coordinator passes it on and starts a new agent), another asks in
+its terminal to run a command (Greg allows it), reviews go to Lea and Greg (a change request
+makes a second round), Greg's coordinator raises a question for the team, and a task waits
+for nobody yet. `--speed 2` is twice as fast. In `real` the same team, repository and plan
+(goal and design document, no tasks) wait for Lea to start her coordinator (Claude Code,
+`--kind` for another). Each stays in `~/atf-demo/<sim|real>`; `reset sim|real` starts over.
+Another person's coordinator of a shared plan runs under a name of its own
+(`hannibal-greg`); atf-web's plan lines still name the plan's first coordinator.
+
 ## To do
 
 - A shared plan's sync on a real Azure server (`atf team check` first).

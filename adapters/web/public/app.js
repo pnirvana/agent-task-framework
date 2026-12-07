@@ -1605,6 +1605,8 @@ function featureGroups(p, mine, others = othersNow(p), queued = p.attention.queu
 /** Who asked a feature-level question: their person's name when recorded (you: you), else the actor. */
 const askerOf = (p, it) => {
   const q = p.st.fquestions?.[it.question];
+  // a person's own question: their name; a coordinator's or agent's: its name
+  if (q?.actor && q.actor !== (S.ov?.human ?? 'human')) return q.person ? `${q.actor} (${whoOf(p, q.person) === 'you' ? 'yours' : `${whoOf(p, q.person)}’s`})` : q.actor;
   return q?.person ? whoOf(p, q.person) : it.actor ?? '?';
 };
 /** An item that waits for someone else (or nobody yet): to read; a question nobody took up, to take up. */

@@ -4730,3 +4730,17 @@ test('the whole feature (atf-web\'s lens): what waits for other people or nobody
     restore();
   }
 });
+
+test('a shared plan: another person\'s coordinator gets a name of its own (hannibal-greg)', async () => {
+  const { coordinatorFor } = await import('../src/launch.mjs');
+  const s = { coordinator: 'hannibal', actors: { hannibal: { id: 'hannibal', person: 'lea@example.test' } }, shared: { person: 'lea@example.test' } };
+  const as = (email, fn) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-coord-'));
+    execFileSync('git', ['init', '-q'], { cwd: dir });
+    execFileSync('git', ['config', 'user.email', email], { cwd: dir });
+    return fn(path.join(dir, '.atf'));
+  };
+  assert.equal(as('lea@example.test', (root) => coordinatorFor(s, root)), 'hannibal', 'its own person: the plan\'s');
+  assert.match(as('greg@example.test', (root) => coordinatorFor(s, root)), /-greg$/, 'another person\'s: theirs');
+  assert.equal(as('greg@example.test', (root) => coordinatorFor({ ...s, shared: null }, root)), 'hannibal', 'a private plan: as before');
+});
