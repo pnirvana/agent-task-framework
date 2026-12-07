@@ -815,3 +815,10 @@ body.ws-other:not(.needs-slide) #lens { display: none; }
 /* who you are, in the top bar */
 .me { display: inline-flex; align-items: center; gap: 6px; margin: 0 4px 0 10px; font-size: 12px; color: var(--subtext0); white-space: nowrap; }
 .me .av { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--surface1); color: var(--text); font-size: 11px; font-weight: 650; }
+/* In flight, the whole feature of a shared plan: yours, then others' (smaller, no live view) */
+.flight-part { display: flex; align-items: baseline; gap: 8px; margin: 10px 10px 0; padding-bottom: 3px; border-bottom: 1px solid var(--surface0); font-size: 12px; }
+.flight-part .lbl { font-weight: 700; color: var(--subtext1); text-transform: uppercase; letter-spacing: .04em; font-size: 11px; }
+.flight-part.others .lbl { color: var(--overlay2); }
+.cards:has(> .tcard.small) { grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 6px; }
+.tcard.small { padding: 5px 9px 6px; background: color-mix(in srgb, var(--mantle) 60%, transparent); }
+.tcard.small .th .tt { font-weight: 550; color: var(--subtext1); }

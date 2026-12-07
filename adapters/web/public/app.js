@@ -1924,10 +1924,11 @@ function stepTrack(steps, at, done) {
     next ? h('span', { class: 'next', title: all }, `next: ${next.title}`) : '',
   ];
 }
-function taskCard(p, t) {
+function taskCard(p, t, { small = false } = {}) {
   const agent = agentOf(p, t.owner);
   const hv = p.health?.[t.id];
-  const who = t.owner ? whoOf(p, t.owner, t.owner_person) : '';
+  // (small: under its person's heading, the agent alone)
+  const who = t.owner ? (small ? t.owner : whoOf(p, t.owner, t.owner_person)) : '';
   const steps = t.steps || [];
   const at = steps.findIndex((s) => s.status === 'in_progress');
   const done = steps.filter((s) => s.status === 'done' || s.status === 'skipped').length;
@@ -1935,7 +1936,7 @@ function taskCard(p, t) {
   const state = agent ? `${agent.status} ${ago(agent.since)}` : hv === 'elsewhere' ? 'elsewhere' : t.owner === S.ov.human ? '' : 'no session';
   return h(
     'div',
-    { class: 'tcard', dataset: { open: `task#${p.key}#${t.id}` } },
+    { class: `tcard${small ? ' small' : ''}`, dataset: { open: `task#${p.key}#${t.id}` } },
     h(
       'div',
       { class: 'th' },
@@ -1949,7 +1950,8 @@ function taskCard(p, t) {
       { class: 'steps' },
       steps.length ? stepTrack(steps, at, done) : h('span', { class: 'dim', title: t.last_message ?? '' }, t.last_message ?? 'no steps'),
     ),
-    glanceOf(p, t),
+    // another person's: what it is at, no live view (the task's page has it)
+    small ? '' : glanceOf(p, t),
   );
 }
 /**
@@ -1957,7 +1959,7 @@ function taskCard(p, t) {
  * say little; their parents do): a parent's own cards first, then its parts that have work,
  * each a box of its own. Siblings run side by side; nothing here implies an order.
  */
-function workGroups(p, work) {
+function workGroups(p, work, small = false) {
   const st = p.st;
   const node = (task) => ({ task, cards: [], kids: new Map() });
   const root = node(null);
@@ -1970,7 +1972,7 @@ function workGroups(p, work) {
     n.cards.push(t);
   }
   const draw = (n) => {
-    const cards = n.cards.length ? h('div', { class: 'cards' }, n.cards.map((t) => taskCard(p, t))) : '';
+    const cards = n.cards.length ? h('div', { class: 'cards' }, n.cards.map((t) => taskCard(p, t, { small }))) : '';
     const subs = [...n.kids.values()].sort((a, b) => st.order.indexOf(a.task.id) - st.order.indexOf(b.task.id)).map(draw);
     if (!n.task) return [cards, ...subs];
     const kids = n.task.children.map((id) => st.tasks[id]).filter(Boolean);
@@ -1984,6 +1986,28 @@ function workGroups(p, work) {
     );
   };
   return draw(root);
+}
+/**
+ * A plan's work in progress. The whole feature of a shared plan: yours first, as cards with
+ * their live view; then others', by person, smaller (where each is; the task has the rest).
+ */
+function flightWork(p, work) {
+  if (S.lens !== 'feature' || !teamPlan(p)) return workGroups(p, work);
+  const mine = work.filter((t) => yoursToo(p, t));
+  const by = new Map();
+  for (const t of work.filter((x) => !yoursToo(p, x))) {
+    const who = personOfTask(p, t) ?? '';
+    by.set(who, [...(by.get(who) ?? []), t]);
+  }
+  if (!by.size) return workGroups(p, work);
+  return [
+    h('div', { class: 'flight-part' }, h('span', { class: 'lbl' }, 'Yours'), h('span', { class: 'dim' }, mine.length ? `${mine.length} in progress` : 'nothing in progress')),
+    mine.length ? workGroups(p, mine) : '',
+    ...[...by].flatMap(([who, ts]) => [
+      h('div', { class: 'flight-part others' }, h('span', { class: 'lbl' }, who ? `${whoOf(p, who)}’s` : 'Others’'), h('span', { class: 'dim' }, `${ts.length} in progress · on their devpod`)),
+      workGroups(p, ts, true),
+    ]),
+  ];
 }
 function renderFlight() {
   trackTurns(); // (as renderSummary)
@@ -2021,7 +2045,7 @@ function renderFlight() {
         ),
         partsOf(p) ?? '',
         st.checkpoint?.message ? h('div', { class: 'stand', title: `${st.checkpoint.message}\n— ${st.checkpoint.actor}, ${ago(st.checkpoint.ts)} ago` }, h('span', { class: 'lbl' }, 'Where it stands'), first(mdPlain(st.checkpoint.message), 240)) : '',
-        work.length ? workGroups(p, work) : h('div', { class: 'why' }, S.lens !== 'feature' && othersWork(p).length ? `Nothing of yours in progress: ${othersWork(p).length} of others’ (the whole feature, V)` : idleReason(st)),
+        work.length ? flightWork(p, work) : h('div', { class: 'why' }, S.lens !== 'feature' && othersWork(p).length ? `Nothing of yours in progress: ${othersWork(p).length} of others’ (the whole feature, V)` : idleReason(st)),
       ),
     );
   }
