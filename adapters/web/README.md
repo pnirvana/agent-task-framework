@@ -162,7 +162,8 @@ the terminal panel stay the same in each.
 
 - **Files:** a project's files as a tree (`/` find a file by name, `e` the tree, `j k h l`;
   hidden files and folders shown or not: the `.hidden` switch; a file or a folder deleted with
-  🗑 or `Delete`, after a question that says how many files and what git can bring back),
+  🗑 or `Delete`, after a question that says how many files and what git can bring back;
+  the full path of either copied with ⧉ or `y`),
   the file with a line cursor (`j k`, `gg G`; in rendered Markdown it moves over paragraphs,
   headings, items); what tasks changed it marked; `a` asks the plan's coordinator about the
   part of the file you point at: what you selected, else the lines or blocks marked (`J K`,

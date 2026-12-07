@@ -675,6 +675,7 @@ export default function mount(host, atf) {
         nameEl(r.name, r.hl),
         r.hits ? el('span', { class: 'hits', title: `${r.hits} file${r.hits === 1 ? '' : 's'} found in here` }, String(r.hits)) : '',
         changedUnder(r.path) ? el('span', { class: 'dot', title: 'tasks changed files in here' }) : '',
+        el('button', { class: 'sh', title: `copy the full path of ${r.path} (y)`, onclick: (ev) => (ev.stopPropagation(), copyPath(r.path)) }, '⧉'),
         el('button', { class: 'sh', title: `upload files into ${r.path}`, onclick: (ev) => (ev.stopPropagation(), pickUpload(r.path)) }, '⤒'),
         el('button', { class: 'sh', title: `a shell in ${r.path}`, onclick: (ev) => (ev.stopPropagation(), shellIn(r.path)) }, '>_'),
         el('button', { class: 'sh del', title: `delete the folder ${r.path} and what is in it (Delete; asks first)`, onclick: (ev) => (ev.stopPropagation(), deleteFile(r.path)) }, '🗑'),
@@ -688,6 +689,7 @@ export default function mount(host, atf) {
       nameEl(r.name, r.hl),
       doc ? el('span', { class: 'tag doc', title: `a document of ${doc.map((x) => x.title).join(', ')}` }, 'doc') : '',
       marks.slice(0, 3).map((m) => el('span', { class: 'tag task', title: `${m.task} of ${m.title} changed it` }, m.task)),
+      el('button', { class: 'sh', title: `copy the full path of ${r.path} (y)`, onclick: (ev) => (ev.stopPropagation(), copyPath(r.path)) }, '⧉'),
       el('button', { class: 'sh', title: `download ${r.path}`, onclick: (ev) => (ev.stopPropagation(), download(r.path)) }, '⤓'),
       el('button', { class: 'sh del', title: `delete ${r.path} (Delete)`, onclick: (ev) => (ev.stopPropagation(), deleteFile(r.path)) }, '🗑'),
     );
@@ -874,6 +876,9 @@ export default function mount(host, atf) {
       case 'Enter':
       case 'o':
         if (r) r.dir ? (r.filtered && r.hit ? revealDir(r.path) : fold(r)) : openFile(r.path);
+        break;
+      case 'y':
+        if (r?.path) copyPath(r.path);
         break;
       case 'Delete':
         if (r?.path) deleteFile(r.path);
@@ -1345,10 +1350,10 @@ export default function mount(host, atf) {
     });
   }
 
-  /** A file's full path (its project's folder, then the path in it), to the clipboard. */
+  /** The full path of a file or a folder (its project's folder, then the path in it; '': that folder itself), to the clipboard. */
   function copyPath(path) {
     const dir = (isFolder(S.root) ? folderOf(S.root) : projects().find((p) => p.root === S.root)?.dir || S.root.replace(/\/\.atf\/?$/, '')).replace(/\/$/, '');
-    const full = `${dir}/${path}`;
+    const full = path ? `${dir}/${path}` : dir || '/';
     navigator.clipboard?.writeText(full).then(
       () => atf.toast(`copied: ${full}`),
       () => atf.toast('could not copy (the browser did not allow it)', true),
@@ -1497,6 +1502,8 @@ export default function mount(host, atf) {
   atf.key('/', 'Files: find a file by name', () => (showSide(), filterEl.focus(), filterEl.select()));
   atf.key('e', 'Files: the explorer (the file tree)', () => (showSide(), tree.focus(), S.sel ? select(S.sel) : select(firstRow()?.path)));
   atf.command({ label: 'Files: copy the full path of the file shown', words: 'copy path file absolute', run: () => S.tab && copyPath(S.tab) });
+  atf.command({ label: 'Files: copy the full path of the row selected in the tree', words: 'copy path folder directory file absolute', run: () => S.sel && copyPath(S.sel) });
+  atf.command({ label: 'Files: copy the full path of the folder the tree shows', words: 'copy path project root folder directory absolute', run: () => S.root && copyPath('') });
   instance = { openAt };
   const last = localStorage.getItem('atf.files.root');
   if (pending) setRoot(pending.root, true), openAt(pending.root, pending.file, pending.opts), (pending = null);
