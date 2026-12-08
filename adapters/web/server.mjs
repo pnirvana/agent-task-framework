@@ -284,7 +284,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
    * description beyond a line) left to /api/task when a task is opened; the plan's last
    * notes. A big plan is a few KB per task less on every refresh.
    */
-  const LITE = ['id', 'title', 'status', 'rollup_status', 'owner', 'assignee', 'reviewer', 'agent', 'parent', 'depth', 'path', 'children', 'deps', 'waiting_on', 'blocked_on', 'blocked_for', 'ready', 'steps', 'percent', 'last_message', 'acceptance', 'priority', 'labels', 'changes_requested', 'created_at', 'started_at', 'updated_at', 'finished_at', 'owner_person', 'reviewer_person', 'blocked_person', 'workspace', 'holder', 'taken', 'team'];
+  const LITE = ['id', 'title', 'status', 'rollup_status', 'owner', 'assignee', 'reviewer', 'agent', 'parent', 'depth', 'path', 'children', 'deps', 'waiting_on', 'waiting_via', 'blocked_on', 'blocked_for', 'ready', 'steps', 'percent', 'last_message', 'acceptance', 'priority', 'labels', 'changes_requested', 'created_at', 'started_at', 'updated_at', 'finished_at', 'owner_person', 'reviewer_person', 'blocked_person', 'workspace', 'holder', 'taken', 'team'];
   const RUN_KINDS = new Set(['maven', 'tests', 'pipeline', 'build', 'deploy', 'wait']);
   const PLAN_DROP = new Set(['tasks', 'actors', 'reviews', 'questions', 'human_input', 'meta', 'session', 'notes', 'permissions']); // permissions: open ones come as attention
   function slimPlan(root, id) {

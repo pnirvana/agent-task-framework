@@ -575,8 +575,20 @@ export function derive(plan) {
     }
   }
   const eff = (t) => t.rollup_status ?? t.status;
+  const unfinished = (d) => !tasks[d] || eff(tasks[d]) !== 'done';
+  const within = (d, a) => {
+    for (let x = tasks[d]; x; x = x.parent ? tasks[x.parent] : null) if (x.id === a) return true;
+    return false;
+  };
   for (const t of Object.values(tasks)) {
-    t.waiting_on = (t.deps || []).filter((d) => !tasks[d] || eff(tasks[d]) !== 'done');
+    // its own dependencies, and its ancestors' (a part of T2 waits on what T2 waits on):
+    // `waiting_via`, the inherited ones, each with the ancestor whose dependency it is
+    const own = (t.deps || []).filter(unfinished);
+    const via = {};
+    for (let a = t.parent ? tasks[t.parent] : null; a; a = a.parent ? tasks[a.parent] : null)
+      for (const d of a.deps || []) if (!own.includes(d) && !(d in via) && unfinished(d) && !within(d, a.id)) via[d] = a.id;
+    t.waiting_on = [...own, ...Object.keys(via)];
+    t.waiting_via = via;
     t.ready = t.status === 'todo' && t.waiting_on.length === 0 && t.children.length === 0;
   }
   // a task blocked on a plan question (`block --on Q4`) can go on once it is answered (or dropped)

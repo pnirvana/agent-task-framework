@@ -649,7 +649,7 @@ function renderTaskLine(t, state, prefix = '') {
   if (t.changes_requested) bits.push(magenta(`↺ attempt ${t.attempts?.length ?? t.feedback.length + 1}`));
   else if ((t.attempts?.length ?? 1) > 1) bits.push(dim(`attempt ${t.attempts.length}`));
   else if (t.ready) bits.push(green('ready'));
-  if (t.status === 'todo' && t.waiting_on.length) bits.push(dim(`waits on ${t.waiting_on.join(',')}`));
+  if (t.status === 'todo' && t.waiting_on.length) bits.push(dim(`waits on ${t.waiting_on.map((d) => (t.waiting_via?.[d] ? `${d} (via ${t.waiting_via[d]})` : d)).join(',')}`));
   if (t.status === 'blocked' && t.blocked_on.length) bits.push(t.can_resume ? green(`can resume (${t.blocked_on.join(',')} ${t.blocked_on.some(isQuestionId) ? 'settled' : 'done'})`) : dim(`blocked on ${t.blocked_on.join(',')}`));
   return `${dim(prefix)}${bold(t.id)} ${badge(st)}  ${t.children.length ? bold(t.title) : t.title}  ${bits.join(' ')}`;
 }
@@ -708,6 +708,7 @@ function renderFocusStatus(state, ft) {
     `${bold(`${ft.id} ${ft.title}`)} ${dim(`your focus, in plan "${state.title}" [${state.id}]`)} ${badge(ft.rollup_status ?? ft.status)}`,
     ft.description && ft.description !== ft.title ? dim(`goal: ${ft.description.split('\n')[0].slice(0, 200)}`) : null,
     ft.checkpoint?.message ? dim(`checkpoint: ${ft.checkpoint.message.split('\n')[0].slice(0, 200)}`) : null,
+    ft.waiting_on?.length ? yellow(`waits on ${ft.waiting_on.join(', ')}: its parts start once ${ft.waiting_on.length === 1 ? 'it is' : 'they are'} done; shape it meanwhile`) : null,
     `${done} of ${leaves.length} done`,
     '',
     ...treeRows(state).filter((r) => ids.has(r.id)).map((r) => renderTaskLine(state.tasks[r.id], state, r.prefix)),
@@ -2692,7 +2693,7 @@ const commands = {
         // finished then and sent back later (review) is normal
         const doneSeq = [...t.history].reverse().find((h) => h.type === 'status' && h.to === 'done')?.seq ?? Infinity;
         const finishedBefore = (d) => (state.tasks[d]?.children.length ? true : state.tasks[d]?.history.some((h) => h.type === 'status' && TERMINAL.has(h.to) && h.seq < doneSeq));
-        const bad = t.waiting_on.filter((d) => !finishedBefore(d));
+        const bad = t.waiting_on.filter((d) => !t.waiting_via?.[d] && !finishedBefore(d));
         if (bad.length) problems.push(`${t.id}: done while deps unfinished (${bad.join(',')})`);
       }
     }

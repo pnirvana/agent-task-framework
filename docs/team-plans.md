@@ -166,6 +166,10 @@ focus**, as there is one per plan today (Greg working on two topics runs two).
   happens on the task). Everything else is an "elsewhere" summary, as before. A coordinator
   without a focus (the plan's) handles the rest of its person's work and their words on the
   plan.
+- **A task that waits** (T2 on T1) can be taken and coordinated: its holder shapes it
+  meanwhile. Its parts wait on what it waits on (T2.1 on T1, via T2), so no agent starts on
+  them before; taking it says so ("waits on T1"), and so do its coordinator's prompt and
+  status.
 - **Started** from a task in atf-web (Coordinate it) or `atf coordinate --focus T3`; only
   on a task its person holds, or a nobody's one, taken then. It is named after the task
   (hannibal-t3, hannibal-greg-t3) and resumes its own session.
@@ -414,7 +418,12 @@ its terminal to run a command (Greg allows it), reviews go to Lea and Greg (a ch
 makes a second round), Greg's coordinator raises a question for the team, and a task waits
 for nobody yet. `--speed 2` is twice as fast. In `real` the same team, repository and plan
 (goal and design document, no tasks) wait for Lea to start her coordinator (Claude Code,
-`--kind` for another). Each stays in `~/atf-demo/<sim|real>`; `reset sim|real` starts over.
+`--kind` for another). `planned` is `real` with the plan already shaped, every task nobody's:
+two topics someone would take and coordinate (Fee rules, the member's fee page), an
+ordinary task one agent does (the README), a large one with two topics of its own
+(Reminders: the due-date email, the fee-start notice). Take one, Coordinate it (a
+coordinator of its own, the task its focus), work on it as on a plan. Each stays in
+`~/atf-demo/<sim|real|planned>` (ports 7441, 7451, 7471); `reset <demo>` starts over.
 Another person's coordinator of a shared plan runs under a name of its own
 (`hannibal-greg`); atf-web's plan lines still name the plan's first coordinator.
 

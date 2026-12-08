@@ -150,7 +150,9 @@ function heldFact(p, t, tab) {
   const hold = (who) => ctx.act('hold', p, t.id, null, null, null, { for: who }).then((ok) => ok && ctx.refreshTab(tab));
   const people = Object.keys(p.team.names ?? {}).filter((e) => e !== me && e !== t.holder);
   const title = 'whose coordinator handles it: starts its agents, reviews, approves, ends it';
-  if (!t.holder) return h('span', { title }, "nobody's yet", done ? '' : [' · ', h('a', { onclick: () => hold('me') }, 'Take it')]);
+  // (taking one that waits: yours to prepare, not to start yet)
+  const waits = !done && t.waiting_on?.length ? h('span', { class: 'dim', title: 'taking it is fine: you can shape it now; its agents start once these are done' }, ` · waits on ${t.waiting_on.join(', ')}`) : '';
+  if (!t.holder) return h('span', { title }, "nobody's yet", done ? '' : [' · ', h('a', { onclick: () => hold('me') }, 'Take it')], waits);
   if (t.holder === me)
     return h('span', { class: 'held mine', title }, 'yours', done ? '' : [' · give to ', ...people.flatMap((e, i) => [i ? ', ' : '', h('a', { onclick: () => hold(e) }, ctx.whoOf(p, e))]), people.length ? ' or ' : '', h('a', { onclick: () => hold(null) }, 'nobody')]);
   return h('span', { class: 'held', title }, `${ctx.whoOf(p, t.holder)}'s`, done ? '' : [' · ', h('a', { title: `you hold it then; ${ctx.whoOf(p, t.holder)} is told`, onclick: () => hold('me') }, 'Take over')]);
@@ -203,7 +205,7 @@ function taskPage(tab, p) {
   if (b?.latest) out.push(sec(t.status === 'in_progress' ? 'Latest' : 'Result', prose(b.latest.message)));
   if (b?.checkpoint) out.push(sec('Checkpoint', prose(b.checkpoint.message)));
   if (t.steps?.length) out.push(sec('Steps', h('ul', {}, t.steps.map((s) => h('li', { class: `step s-${s.status}` }, h('span', { class: 'si' }, STATUS_ICON[s.status] ?? ''), ` ${s.title}`)))));
-  if (t.waiting_on?.length) out.push(sec('Waits on', h('div', { class: 'rows' }, t.waiting_on.map((id) => h('div', { class: 'r click', onclick: () => ctx.openTask(p, id) }, h('span', { class: `s-${st.tasks[id]?.status}` }, STATUS_ICON[st.tasks[id]?.status] ?? ''), h('span', { class: 'm' }, `${id} ${st.tasks[id]?.title ?? ''}`), '')))));
+  if (t.waiting_on?.length) out.push(sec('Waits on', h('div', { class: 'rows' }, t.waiting_on.map((id) => h('div', { class: 'r click', onclick: () => ctx.openTask(p, id) }, h('span', { class: `s-${st.tasks[id]?.status}` }, STATUS_ICON[st.tasks[id]?.status] ?? ''), h('span', { class: 'm' }, `${id} ${st.tasks[id]?.title ?? ''}`), t.waiting_via?.[id] ? h('span', { class: 'dim' }, `via ${t.waiting_via[id]}`) : '')))));
   // live runs
   const lv = ctx.liveListOf(p, t.id);
   if (lv?.runs.length)

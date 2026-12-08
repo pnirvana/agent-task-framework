@@ -4960,3 +4960,27 @@ test("a coordinator's focus: a task as its implementation plan (its parts, check
   run(['add', 'Greg stuff', '--for', 'greg@example.test']);
   assert.throws(() => launchCoordinator({ backend: { agents: () => new Map() }, root, planId: id, focus: 'T4', dryRun: true }), /T4 is greg's/);
 });
+
+test("a task's parts wait on its dependencies: ready once they are done", async () => {
+  const { dir, run, runFail } = sandbox({ outline: true });
+  const root = path.join(dir, '.atf');
+  const id = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  const { loadPlan } = await import('../src/store.mjs');
+  const { attentionFor } = await import('../src/core.mjs');
+  run(['add', 'Fee rules']); // T1
+  run(['add', 'Fee page', '--dep', 'T1']); // T2: waits on T1
+  run(['add', 'Layout', '--parent', 'T2']); // T2.1
+  run(['add', 'Totals', '--parent', 'T2', '--dep', 'T2.1']); // T2.2: on T2.1 (inside T2) and T1 (via T2)
+  run(['add', 'Rows', '--parent', 'T2.1']); // T2.1.1
+  let st = loadPlan(root, id);
+  assert.deepEqual([st.tasks['T2.1.1'].waiting_on, st.tasks['T2.1.1'].waiting_via], [['T1'], { T1: 'T2' }]);
+  assert.deepEqual([...st.tasks['T2.2'].waiting_on].sort(), ['T1', 'T2.1']);
+  assert.ok(!st.tasks['T2.1.1'].ready, 'not ready while T1 is open');
+  assert.ok(!attentionFor(st, 'lead', 'coordinator').some((a) => a.task === 'T2.1.1'), 'nothing to start');
+  assert.match(runFail(['start', 'T2.1.1'], { ATF_ACTOR: 'w', ATF_ROLE: 'subagent' }).error, /waits on T1/);
+  run(['start', 'T1']);
+  run(['done', 'T1', '-m', 'rules in']);
+  st = loadPlan(root, id);
+  assert.ok(st.tasks['T2.1.1'].ready);
+  assert.deepEqual(st.tasks['T2.2'].waiting_on, ['T2.1'], 'its own, inside T2, stays');
+});

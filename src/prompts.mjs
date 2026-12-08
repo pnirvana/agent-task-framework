@@ -132,7 +132,9 @@ function sharedPart(s, person) {
 function focusPart(s, t, person) {
   const plan = `--plan ${s.id}`;
   const who = person ? person.split('@')[0] : 'the human';
+  const waits = t.waiting_on?.length ? `${t.id} waits on ${t.waiting_on.join(', ')} (not done yet): its parts cannot start before, so shape and refine it meanwhile (break it down, settle its questions), and start its agents once \`atf wait\` reports them ready. ` : '';
   return (
+    waits +
     `Your focus is ${t.id} "${t.title}": that task is your implementation plan. Work on it as a coordinator works on a plan: shape and refine it (break it down into parts, \`atf add --parent ${t.id}\`, deeper as needed; a simple one needs none: one agent does it), start agents for its parts, review and finish them, and finish ${t.id} itself. ` +
     `You also know the whole plan (\`atf status --all ${plan}\`, \`atf plan show ${plan}\`) and change it whenever ${who} asks: new top-level tasks, with their parts, when something new comes up. Outside your focus you only read and do what ${who} asks; other tasks have their own coordinators. ` +
     `Your checkpoint is ${t.id}'s (\`atf plan checkpoint\` writes it there); your documents folder is ${t.id}'s own (\`atf plan docs ${plan}\`); a document the whole plan needs: \`atf plan docs --promote <file>\`. ` +
