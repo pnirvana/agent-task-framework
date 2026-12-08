@@ -19,6 +19,18 @@ import { hasLiveWaiter } from './store.mjs';
 export const STALE_MS = 90_000; // task in_progress but its agent idle for this long => flag
 export const WAITING_MS = 8000; // coordinator idle this long while its plan is active => waits for you
 
+export const NOT_BEGUN_MS = 30_000; // an agent idle this long that has not begun its task => look at its terminal
+
+/**
+ * The open task an agent was started for, when the agent has written nothing to the plan
+ * since `started` (ms epoch; unknown: ever); else null.
+ */
+export function notBegun(st, actorId, started = null) {
+  const seen = Date.parse(st.actors[actorId]?.last_seen ?? '');
+  if (seen && !(started && seen < started)) return null;
+  return st.order.map((id) => st.tasks[id]).find((t) => (t.owner === actorId || t.assignee === actorId) && !t.children.length && !TERMINAL.has(t.status) && !['in_progress', 'review'].includes(t.status)) ?? null;
+}
+
 /** No liveness source: nothing is known to run, every actor counts as local. */
 export const NO_LIVENESS = { known: false, local: () => true, agent: () => null };
 
@@ -79,8 +91,11 @@ export function attentionOf(lv, p) {
   const asking = new Set(pendingPermissions(st).map((x) => x.actor));
   for (const a of Object.values(st.actors)) {
     const la = liveAgent(lv, st, a.id);
-    if (la?.status !== 'blocked' || asking.has(a.id)) continue;
-    const t = st.order.map((id) => st.tasks[id]).find((x) => x.owner === a.id && x.status === 'in_progress' && !x.children.length);
+    if (!la || asking.has(a.id)) continue;
+    // idle without having begun its task: its harness asks something before it starts
+    const stuck = a.id !== coord.id && idle(la) && !la.exited && Date.now() - la.since > NOT_BEGUN_MS ? notBegun(st, a.id, la.started) : null;
+    if (la.status !== 'blocked' && !stuck) continue;
+    const t = stuck || st.order.map((id) => st.tasks[id]).find((x) => x.owner === a.id && x.status === 'in_progress' && !x.children.length);
     mine.push(at({ kind: 'prompt', actor: a.id, pane: la.handle, task: t?.id ?? null, ts: new Date(la.since).toISOString() }));
   }
   const handles = (!!coord.live && coord.live.status !== 'blocked') || coord.away;

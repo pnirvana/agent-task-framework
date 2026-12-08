@@ -33,6 +33,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TERMINAL, attentionFor, launchPlan } from './core.mjs';
+import { notBegun } from './attention.mjs';
 import { listPlanIds, loadPlan, transact, skillInstalled, resolveActor, hasLiveWaiter } from './store.mjs';
 import { resolveAgentDef, piArgsForAgent } from './agents.mjs';
 import { SKILL_DIR, buildPrompt, coordinatorPrompt } from './prompts.mjs';
@@ -99,7 +100,8 @@ export const AGENT_KINDS = {
   // GitHub Copilot CLI: ATF picks the session id ({newsession}) and records it. The
   // coordinator is woken by the ATF Copilot extension (atf-copilot install), which reads
   // ATF_WAKE from the environment (wakeEnv): an extension cannot set the agent's env.
-  copilot: { agentDef: ['--agent', '{agent}'], start: ['--experimental', '--session-id', '{newsession}'], resume: ['--experimental', '--resume', '{session}'], prompt: ['-i', '{prompt}'], wakeEnv: true, nativeSkill: true, model: ['--model', '{model}'], thinking: ['--reasoning-effort', '{thinking}'], levels: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] },
+  // mode / modes (the first is the default) and allowAll: modeArgs below.
+  copilot: { agentDef: ['--agent', '{agent}'], start: ['--experimental', '--session-id', '{newsession}'], resume: ['--experimental', '--resume', '{session}'], prompt: ['-i', '{prompt}'], wakeEnv: true, nativeSkill: true, mode: ['--mode', '{mode}'], modes: ['interactive', 'autopilot'], allowAll: ['--allow-all'], model: ['--model', '{model}'], thinking: ['--reasoning-effort', '{thinking}'], levels: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] },
   codex: { start: [], resume: ['resume', '{session}'], prompt: ['{prompt}'], model: ['-m', '{model}'], thinking: ['-c', 'model_reasoning_effort={thinking}'], levels: ['minimal', 'low', 'medium', 'high'] },
   // opencode: the ATF plugin (live view; the coordinator's wake, which reads ATF_WAKE from
   // the environment: wakeEnv) through its config env; sessions are opencode's own ids (not
@@ -162,6 +164,28 @@ export function harnessArgs(kindCfg, kind, { model, thinking }, say = (m) => pro
     if (kindCfg.thinking) out.push(...kindCfg.thinking.map((a) => a.replace('{thinking}', thinking)));
     else say(`${kind} takes no thinking level: "${thinking}" is not passed`);
   }
+  return out;
+}
+
+/**
+ * A harness's arguments for the mode it runs in and for allowing everything (Copilot), from
+ * your config's [sessions.<kind>] (herdr: [<kind>]) coordinator / agent: {mode, allow_all}.
+ * The mode is always passed: the harness's own default may be one that opens with a
+ * question (Copilot's autopilot asks for the permission policy, and reports idle meanwhile),
+ * which nobody answers for an agent. Autopilot therefore needs allow_all. `cfg` is the
+ * launcher's own, never the project's: a repository must not switch approvals off.
+ */
+export function modeArgs(kindCfg, kind, { mode, allow_all } = {}, say = (m) => process.stderr.write(`atf: note: ${m}\n`)) {
+  const out = [];
+  const all = allow_all === true && !!kindCfg.allowAll;
+  if (kindCfg.mode) {
+    const dflt = kindCfg.modes[0];
+    let m = mode || dflt;
+    if (!kindCfg.modes.includes(m)) say(`${kind}: unknown mode "${m}" (${kindCfg.modes.join(', ')}): ${dflt}`), (m = dflt);
+    if (m === 'autopilot' && !all) say(`${kind}: autopilot needs allow_all = true (it would stop at a question first): ${dflt}`), (m = dflt);
+    out.push(...kindCfg.mode.map((a) => a.replace('{mode}', m)));
+  }
+  if (all) out.push(...kindCfg.allowAll);
   return out;
 }
 
@@ -284,7 +308,8 @@ function runArgs(backend, s, kind, kindCfg, role, agent, cwd, over = {}, root = 
     }
     if (def?.model && !taskModel) set.model = null; // the definition's own model decides
   }
-  return { args: [...harnessArgs(kindCfg, kind, set), ...defArgs], model: set.model, thinking: set.thinking };
+  const own = backend.config()?.[kind]?.[role];
+  return { args: [...modeArgs(kindCfg, kind, own), ...harnessArgs(kindCfg, kind, set), ...defArgs], model: set.model, thinking: set.thinking };
 }
 
 /** Fill a kind's placeholders. */
@@ -648,6 +673,13 @@ function sweepLocked(backend, root, load) {
       }
       // finished, blocked or submitted: it ends; only agents ATF launched are closed
       if (!rec || lifecycle(backend) !== 'ephemeral') continue;
+      // idle without having begun: not finished, it waits for something in its terminal (a
+      // question its harness opens with); it stays, and is listed under Needs you (attention.mjs)
+      if (notBegun(s, actor.id, rec.launchedAt)) {
+        rec.idleSince = null;
+        pending = true;
+        continue;
+      }
       if (!rec.idleSince) {
         rec.idleSince = now;
         pending = true;

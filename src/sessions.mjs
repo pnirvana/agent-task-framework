@@ -167,7 +167,7 @@ export function sessionStatus(x) {
 }
 
 /** A session as the launcher's agent: {name, actor, handle, role, task, plan, kind, status, since}. */
-export const sessionAgent = (x) => ({ name: x.meta?.name || x.name, actor: x.meta?.actor || x.meta?.name || x.name, handle: x.id, workspace: null, role: x.meta?.role || null, task: x.meta?.task || null, plan: x.meta?.plan || null, kind: x.meta?.kind || null, model: x.meta?.model || null, thinking: x.meta?.thinking || null, exited: !!x.exited, code: x.code ?? null, ...sessionStatus(x) });
+export const sessionAgent = (x) => ({ name: x.meta?.name || x.name, actor: x.meta?.actor || x.meta?.name || x.name, handle: x.id, workspace: null, role: x.meta?.role || null, task: x.meta?.task || null, plan: x.meta?.plan || null, kind: x.meta?.kind || null, model: x.meta?.model || null, thinking: x.meta?.thinking || null, exited: !!x.exited, code: x.code ?? null, started: x.started ?? null, ...sessionStatus(x) });
 
 /**
  * The daemon's sessions as a liveness source of src/attention.mjs, from a session list

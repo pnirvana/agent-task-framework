@@ -2814,6 +2814,29 @@ test('harness settings: the plan’s harness and its model / thinking, else the 
     o = opened.at(-1);
     assert.equal(o.kind, 'copilot');
     assert.ok(o.args.join(' ').includes('--model gpt-5-mini --reasoning-effort low'), 'the plan’s model, the config’s thinking (copilot’s)');
+    // Copilot's mode is always passed (its own default may be autopilot, which opens with a question)
+    assert.ok(o.args.join(' ').includes('--mode interactive') && !o.args.includes('--allow-all'), o.args.join(' '));
+    cfg = { copilot: { agent: { mode: 'autopilot', allow_all: true } } };
+    launchAgent({ backend, root, planId, taskId: 'T1', name: 'be' });
+    assert.ok(opened.at(-1).args.join(' ').includes('--mode autopilot --allow-all'), opened.at(-1).args.join(' '));
+    launchCoordinator({ backend, root, planId });
+    assert.ok(opened.at(-1).args.join(' ').includes('--mode interactive') && !opened.at(-1).args.includes('--allow-all'), 'the agents’ setting is not the coordinator’s');
+    const { modeArgs } = await import('../src/launch.mjs');
+    const said = [];
+    assert.deepEqual(modeArgs(AGENT_KINDS.copilot, 'copilot', { mode: 'autopilot' }, (m) => said.push(m)), ['--mode', 'interactive'], 'autopilot without allow_all would ask');
+    assert.match(said[0], /needs allow_all/);
+    assert.deepEqual(modeArgs(AGENT_KINDS.pi, 'pi', { mode: 'autopilot', allow_all: true }), []);
+    // a project's file does not switch approvals off
+    cfg = {};
+    fs.writeFileSync(path.join(root, 'config.toml'), '[harness.copilot]\nagent = { mode = "autopilot", allow_all = true }\n');
+    launchAgent({ backend, root, planId, taskId: 'T1', name: 'be' });
+    assert.ok(opened.at(-1).args.join(' ').includes('--mode interactive') && !opened.at(-1).args.includes('--allow-all'), opened.at(-1).args.join(' '));
+    fs.rmSync(path.join(root, 'config.toml'));
+    const { checkChange } = await import('../src/settings.mjs');
+    assert.equal(checkChange('user', { path: ['sessions', 'copilot', 'agent', 'allow_all'], value: true }), true);
+    assert.throws(() => checkChange('user', { path: ['sessions', 'copilot', 'agent', 'mode'], value: 'plan' }), /one of interactive, autopilot/);
+    assert.throws(() => checkChange('project', { path: ['harness', 'copilot', 'agent', 'allow_all'], value: true }), /not a setting/);
+    cfg = { agent_kind: 'pi', pi: { coordinator: { model: 'anthropic/claude-opus-5.5' } }, copilot: { agent: { thinking: 'low' } } };
     // no plan harness: the launcher's default kind and its config; never another harness's ids
     run(['plan', 'update', '--harness', '-']);
     launchAgent({ backend, root, planId, taskId: 'T1', name: 'be2' });
@@ -3138,6 +3161,25 @@ process.stdin.on('data', (d) => process.stdout.write('got ' + JSON.stringify(Str
     assert.ok(actions.includes('closed w-t1 (finished its assignment)'), actions.join('; '));
     assert.ok(await until(() => !B.agents(root).has('w-t1')));
     assert.ok(B.agents(root).has('lead'), 'the coordinator stays');
+
+    // an agent idle without having begun (a question its harness opens with): not closed, needs you
+    const { attentionOf } = await import('../src/attention.mjs');
+    run(['add', 'stuck', '--assign', 'st']);
+    const tid = Object.values(loadPlan(root, planId).tasks).find((t) => t.title === 'stuck').id;
+    const { id: sid } = call({ op: 'create', name: 'st', argv: ['/bin/sh', '-c', 'printf "\\033]7501;state=idle:app=copilot\\007"; sleep 60'], cwd: dir, env: process.env, meta: { root, plan: planId, name: 'st', actor: 'st', role: 'subagent', task: tid } });
+    updateRegistry(B, (reg) => (reg[regKey(root, 'st')] = { name: 'st', kind: 'fake', root, plan: planId, task: tid, pane: sid, socket: sock, launchedAt: Date.now(), idleSince: Date.now() - 60_000 }));
+    assert.ok(await until(() => B.agents(root).get('st')?.status === 'idle'));
+    assert.ok(!superviseOnce(B, seen).actions.some((a) => /closed st/.test(a)));
+    assert.ok(B.agents(root).has('st'), 'still there, to be answered');
+    const needs = (ago) => {
+      const st = loadPlan(root, planId);
+      const lv = { known: true, local: () => true, agent: (_, who) => (who === 'st' ? { ...B.agents(root).get('st'), since: Date.now() - ago } : null) };
+      return attentionOf(lv, { root, id: planId, st, key: 'k' }).mine.filter((x) => x.kind === 'prompt').map((x) => [x.actor, x.task, x.pane]);
+    };
+    assert.deepEqual(needs(1000), [], 'it may be starting');
+    assert.deepEqual(needs(60_000), [['st', tid, sid]]);
+    run(['start', tid], { ATF_ACTOR: 'st', ATF_ROLE: 'subagent' });
+    assert.deepEqual(needs(60_000), [], 'it began');
   } finally {
     try {
       call({ op: 'shutdown' });

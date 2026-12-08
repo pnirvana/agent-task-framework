@@ -920,7 +920,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       ...r,
       data,
       settings: [...SETTINGS.filter((s) => s.scope === scope).map((s) => ({ ...s, choices: s.choices === 'themes' ? themes : s.choices })), ...mine],
-      harness: { at: harnessAt(scope), kinds: Object.entries(AGENT_KINDS).map(([kind, k]) => ({ kind, model: !!k.model, levels: k.thinking ? k.levels || [] : [] })) },
+      harness: { at: harnessAt(scope), kinds: Object.entries(AGENT_KINDS).map(([kind, k]) => ({ kind, model: !!k.model, levels: k.thinking ? k.levels || [] : [], modes: (scope !== 'project' && k.modes) || [], allowAll: scope !== 'project' && !!k.allowAll })) },
     };
   }
   /** The settings workspaces declared, of a scope (user | project). */
