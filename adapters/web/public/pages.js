@@ -103,7 +103,7 @@ function composer(t) {
     if (c.sending) return; // once: a second press waits for the first
     c.sending = true;
     ctx.refreshTab(t);
-    ctx.act(c.action, c.p, c.task, c.context ? `${c.context}\n\n${text}` : text, c.status).then((ok) => ((c.sending = false), ok && ((t.rt.compose = null), (t.rt.draft = '')), ctx.refreshTab(t)));
+    ctx.act(c.action, c.p, c.task, c.context ? `${c.context}\n\n${text}` : text, c.status, c.id).then((ok) => ((c.sending = false), ok && ((t.rt.compose = null), (t.rt.draft = '')), ctx.refreshTab(t)));
   };
   const ta = h('textarea', {
     placeholder: c.placeholder ?? '',
@@ -156,6 +156,19 @@ function heldFact(p, t, tab) {
   return h('span', { class: 'held', title }, `${ctx.whoOf(p, t.holder)}'s`, done ? '' : [' · ', h('a', { title: `you hold it then; ${ctx.whoOf(p, t.holder)} is told`, onclick: () => hold('me') }, 'Take over')]);
 }
 
+/**
+ * Its own coordinator (docs/team-plans.md, A coordinator's focus): the task as its
+ * implementation plan, as a plan's coordinator works on a plan. Running: its terminal;
+ * else, yours (or nobody's: taken then) and open: Coordinate it.
+ */
+function focusFact(p, t) {
+  const a = ctx.focusAgentOf(p, t.id);
+  if (a) return h('span', { title: 'its own coordinator: the task is its implementation plan' }, 'coordinator ', h('a', { onclick: () => ctx.showTerminal(a.handle, true, p) }, h('span', { class: `dot ${a.status}` }), ' ', a.actor ?? a.name));
+  if (['done', 'cancelled', 'failed'].includes(t.status)) return '';
+  if (p.st.shared && t.holder && t.holder !== p.team?.me) return '';
+  return h('a', { title: `a coordinator of its own for ${t.id}: it works on the task as on a plan (shapes it, breaks it down, starts its agents), knowing the whole plan${p.st.shared && !t.holder ? '; you take the task' : ''}`, onclick: () => ctx.coordinate(p, t.id) }, '▶ Coordinate it');
+}
+
 function taskPage(tab, p) {
   const st = p.st;
   const t = ctx.taskFull(p, tab.task); // with its history, notes, artifacts
@@ -170,6 +183,7 @@ function taskPage(tab, p) {
     t.owner ? h('span', {}, 'owner ', agent ? h('a', { onclick: () => ctx.showTerminal(agent.handle, true, p) }, h('span', { class: `dot ${agent.status}` }), ' ', t.owner) : ctx.whoOf(p, t.owner, t.owner_person)) : t.children.length ? '' : h('span', {}, t.ready ? 'ready, not started' : 'not started'),
     t.reviewer ? h('span', {}, `reviewer ${ctx.whoOf(p, t.reviewer, t.reviewer_person)}`) : '',
     heldFact(p, t, tab),
+    focusFact(p, t),
     t.workspace ? h('span', { class: 'mono', title: `its directory: ${t.workspace.name}, on branch ${t.workspace.branch}` }, `⎇ ${t.workspace.branch}`) : '',
     modelFact(t, agent),
     t.status === 'in_progress' && t.percent != null ? h('span', {}, `${t.percent}%`) : '',
@@ -243,7 +257,7 @@ function taskPage(tab, p) {
 function planPage(tab, p) {
   const st = p.st;
   const c = p.coordinator || {};
-  const coordAgent = (p.agents || []).find((a) => a.role === 'coordinator' && !a.exited);
+  const coordAgent = (p.agents || []).find((a) => a.role === 'coordinator' && !a.focus && !a.exited);
   const facts = h(
     'div',
     { class: 'facts' },
@@ -261,7 +275,7 @@ function planPage(tab, p) {
   out.push(composer(tab));
   if (st.status === 'paused') out.push(h('div', { class: 'card' }, h('h3', {}, '⏸ Paused'), h('p', {}, st.status_message && st.status_message !== 'paused by the human' ? st.status_message : 'Set aside: nothing of it shows under Needs you, no notifications, its coordinator starts nothing.'), h('p', { class: 'meta' }, 'Resume it (above) to go on.')));
   for (const it of p.attention?.mine ?? []) {
-    if (it.kind === 'plan-question') out.push(h('div', { class: 'card ask' }, h('h3', {}, 'Question for you'), prose(it.message), h('p', { class: 'meta' }, `${ctx.whoOf(p, it.actor)} · ${ago(it.ts)} ago`), h('div', { class: 'toolbar' }, btn({ label: 'Answer', primary: true, run: () => compose(tab, 'plan-note', p, null, 'Your answer, for the coordinator', { button: 'Send answer' }) }))));
+    if (it.kind === 'coordinator-question') out.push(h('div', { class: 'card ask' }, h('h3', {}, 'Question for you'), prose(it.message), h('p', { class: 'meta' }, `${ctx.whoOf(p, it.actor)} · ${ago(it.ts)} ago`), h('div', { class: 'toolbar' }, btn({ label: 'Answer', primary: true, run: () => compose(tab, it.question ? 'answer-question' : 'plan-note', p, null, 'Your answer, for the coordinator', { button: 'Send answer', id: it.question }) }), it.question ? btn({ label: 'Drop', run: () => compose(tab, 'drop-question', p, null, 'Drop it: why does it no longer need an answer? (for the coordinator)', { button: 'Drop', id: it.question }) }) : '')));
     if (it.kind === 'plan-reply') out.push(h('div', { class: 'card review' }, h('h3', {}, 'The coordinator answered'), prose(it.message), h('p', { class: 'meta' }, `${ctx.whoOf(p, it.actor)} · ${ago(it.ts)} ago`), h('div', { class: 'toolbar' }, btn({ label: 'Seen', primary: true, run: () => ctx.act('plan-seen', p).then((ok) => ok && ctx.refreshTab(tab)) }), btn({ label: 'Reply', run: () => compose(tab, 'plan-note', p, null, 'Your message, for the coordinator', { button: 'Send' }) }))));
     if (it.kind === 'finished') out.push(h('div', { class: 'card review' }, h('h3', {}, 'All tasks finished'), h('p', {}, 'Every task is done, failed or cancelled. Close the plan when you are satisfied.')));
     if (it.kind === 'no-coordinator') out.push(h('div', { class: 'card fail' }, h('h3', {}, 'No coordinator runs'), h('p', {}, 'Nobody decides or starts anything for this plan. Start its coordinator: it resumes its last session, or starts fresh from the plan checkpoint.')));

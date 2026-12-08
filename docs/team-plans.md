@@ -8,9 +8,15 @@ note is about sharing one plan for a feature among the 3–5 people of a team, f
 first stakeholder request to the last line of code. Programs across several teams and
 systems are out of scope.
 
+**Terms.** *The plan* is the whole shared thing (a feature in the examples here, or
+bigger): its goal, documents and questions, and its tasks. *A task* stays a task at any
+level, with its *parts* (subtasks); a coordinator may work on one as on a plan (its
+*focus*), but it is not called a plan. *Plan level*: what belongs to the whole plan, not
+to a task (plan questions Q1, Q2; the plan's documents; team tasks, a person's to do).
+
 ## What makes ATF work, and must stay
 
-- **The coordinator knows everything about the feature**, including the ongoing work, and
+- **The coordinator knows everything about the plan**, including the ongoing work, and
   is the one partner its person talks to. In a team, every person's coordinator knows the
   whole plan. Nothing is hidden from it.
 - **Humans drive.** The coordinator suggests, the human decides. People talk to each other
@@ -55,13 +61,13 @@ What is new compared with today:
 
 1. **Several people on one plan.** Each has their own coordinator, which knows the whole
    plan. Tasks and questions can be for a named person, not only for "the human".
-2. **Feature-level tasks and questions.** Besides the task-level ones (part of someone's
+2. **Plan-level tasks and questions.** Besides the task-level ones (part of someone's
    work, as today), a plan has tasks and questions that belong to the team: unassigned
    ("someone needs to clarify the fee rules") until somebody takes them up, or for a named
    person. Everything is visible to everyone at both levels.
 3. **Links between items.** "Raised by T7", "answers the question in T7", "replaces T3".
    Promotion needs no command of its own: a coordinator turns a task-level question or
-   task into a feature-level item and links it to where it came from, when its person
+   task into a plan-level item and links it to where it came from, when its person
    asks for it or agrees to its suggestion. Links let anyone follow a thread later (the
    fee rule was clarified because of Tom's cancellation task). They are useful in solo
    plans too.
@@ -82,7 +88,7 @@ team plan with one person.
   in the plan's log: who asked, who answered, who noted, whose agent ran what. A trace says who
   did something, not who owns it. A task Lea continues after Tom shows both: what
   `tom/earn` did and what `lea/…` did after it.
-- **Ownership only where it is needed.** A feature-level item can be for a named person or
+- **Ownership only where it is needed.** A plan-level item can be for a named person or
   taken up by someone; many have no owner. A task has no owner: anyone can continue it,
   picking it up from the plan as a restarted coordinator does (checkpoint, notes, what is
   left). An agent's questions and permission requests go to the person whose agent it is.
@@ -105,24 +111,64 @@ planned the feature, both took every answer as theirs (Greg's "yes" answered Lea
 coordinator's question too) and both reviewed the same task. So each task is **held by one
 person**, and only that person's coordinator handles it.
 
-- **Who holds it:** whoever's coordinator (or who) creates it, or the person it is created
-  for (`atf add --for lea`); a part of a task, its parent's holder; a feature-level task,
-  nobody until someone takes it up (then the person who did).
+- **Who holds it:** a top-level task, nobody until someone takes it (the plan's work is
+  open to the team, not its planner's), unless it is created for someone (`atf add --for
+  lea`). A part of a task, its parent's holder: only the holder's coordinator adds parts
+  to a held task; anyone adds parts to a nobody's task (planning it, grooming it into
+  pieces), and they are nobody's too. Taking a task does not take its parts: each is
+  taken on its own. (A private plan: everything is its person's.)
 - **Handling is the holder's coordinator's alone:** starting its agents, reviewing,
   approving, requesting changes, blocking, cancelling, adding parts. ATF refuses another
-  coordinator and says whose it is and what to do instead (a note, a feature-level
-  question, telling its person). Adding to a task (notes, questions, findings) stays open
-  to everyone.
-- **Changing hands is a person's act:** `atf give T1 lea` (a coordinator gives only what
-  its person holds), `atf take T1` or Take over in atf-web (people only). Taken from
-  someone, they are told (in their Needs you, until seen). Two people taking it at once is
-  a conflict, as any other.
+  coordinator and says whose it is and what to do instead (a note, a plan
+  question, telling its person); a nobody's task, someone takes it first. Adding to a task
+  (notes, questions, findings) stays open to everyone.
+- **Taking:** people take tasks (Take in atf-web, `atf take T1`). A coordinator takes a
+  nobody's task only when its person tells it to, with their words (`atf take T1 --relay
+  "…"`, refused without), and creates one for someone (`--for`) only when told whose it
+  is. It never asks its person which part they want: who takes what is decided between
+  people, on the plan's tasks. Taking over what
+  someone else holds is a person's act alone; they are told (in their Needs you, until
+  seen). `atf give T1 lea` (a coordinator gives only what its person holds). Two people
+  taking it at once is a conflict, as any other.
 - **People, not coordinators:** coordinators never address each other. A coordinator's
   question is for its own person and answered by them alone; a person's words are for
   their own coordinator. The coordinator's prompt says only whose it is (no list of the
   others): ATF scopes what it sees.
+- **A coordinator's question to its person has a lifecycle**, as any plan
+  question: `atf plan ask` makes it a Q item for that person alone (Q4). They answer it (or
+  their next note on the plan does), or drop it with a reason, which goes back to the
+  coordinator as their answer. Its coordinator drops it when it no longer applies, or asks
+  again `--instead Q4` (replacing it). Tried without: a question asked at the start ("which
+  part do you take on?") stayed in Lea's Needs you after the plan had moved on, with a
+  second one beside it, and the only way out was to answer.
 - This is responsibility, not a lock (see Considered and dropped): nothing stops anyone
   writing; what is handled, and by whom, is clear.
+
+### A coordinator's focus
+
+A team's plan is a project plan: its top-level tasks are topics, each a person's to shape
+once they take it. Shaping a topic is what one person does with ATF today for a plan, one
+level down: refine it, break it into parts, start agents for them. So a coordinator can be
+started **on a task**, at any level, as its implementation plan: **one coordinator per
+focus**, as there is one per plan today (Greg working on two topics runs two).
+
+- **Its focus is its plan:** it shapes the task (parts, deeper as needed; a simple one
+  needs none: one agent does it), starts agents for its parts, reviews and finishes them.
+  `atf status` shows its task (`--all`: the whole plan). Its checkpoint is the task's (`atf
+  plan checkpoint` writes it there, a new session starts from it); its documents folder is
+  the task's own (`docs/T3/`; a document the whole plan needs: `atf plan docs --promote
+  <file>`); its questions to its person are about the task (`atf plan ask`, linked to it).
+- **It knows the whole plan** (`atf status --all`, `atf plan show`) and changes it
+  whenever its person asks: a new top-level topic with its parts, found on the way, is
+  added then and there (nobody's, unless the person says whose). The plan is shaped at
+  any time, by anyone's coordinator, not only by grooming.
+- **Woken for its focus:** its task's subtree and its person's words on it (talking to it
+  happens on the task). Everything else is an "elsewhere" summary, as before. A coordinator
+  without a focus (the plan's) handles the rest of its person's work and their words on the
+  plan.
+- **Started** from a task in atf-web (Coordinate it) or `atf coordinate --focus T3`; only
+  on a task its person holds, or a nobody's one, taken then. It is named after the task
+  (hannibal-t3, hannibal-greg-t3) and resumes its own session.
 
 ### Coordinators kept current
 
@@ -136,15 +182,15 @@ and judges what matters, as it reads code partially today.
 
 What matters to Tom's work but is linked to nothing (Marc chose a different API in a design
 note) is handled by people: Marc tells Tom. Or Marc's coordinator, knowing the whole plan,
-notices the impact on Tom's task and suggests a feature-level item linked to it; Marc
+notices the impact on Tom's task and suggests a plan-level item linked to it; Marc
 decides.
 
 ### A directory per task
 
-The feature is the plan; what used to be a sub-plan is a task with subtasks, the same kind
-of work as a plan today (any number of repositories). A person's coordinator works at
-feature level and starts lower when it implements a task. Each task someone implements
-gets what a plan gets today: a directory of its own in the feature's project folder, with
+What used to be a sub-plan is a task with parts, the same kind of work as a plan today
+(any number of repositories). A person's coordinator works at plan level, or has a task as
+its focus (see A coordinator's focus). Each task someone implements
+gets what a plan gets today: a directory of its own in the plan's project folder, with
 a worktree per repository it touches, one branch name for the task in all of them
 (`~/atf/projects/fee-rules/T3-cancellation/payment-service`, branch `atf/fee-rules/T3`).
 Its agents start there, so tasks done in parallel (by one person or several) never share
@@ -152,7 +198,7 @@ files. The task records its branch and repositories (by remote URL, not local pa
 whoever continues it on another devpod rebuilds the directory from the pushed branches; the
 directories stay local. A command makes and records it (`atf workspace T3 --repo …`):
 branch names and the record do not depend on a coordinator following the skill. The
-feature's `.atf/plans/<id>/` (log, documents, scratch) stays the feature's.
+plan's `.atf/plans/<id>/` (log, documents, scratch) stays the plan's.
 
 **Where things are is each devpod's own.** The log never relies on a local path: plan
 settings are events (the same for everyone), a task records its branch and repositories
@@ -182,7 +228,7 @@ documents, being told is not enough:
   payment-service, web-app · Pascal"); a restarted coordinator has it from the plan alone.
   Another task touching the same repository at the same time is shown too (the earliest
   warning of a merge to come).
-- **The skill covers judgment only:** which level it works at (shaping the feature or
+- **The skill covers judgment only:** which level it works at (shaping the plan or
   implementing a task), when work deserves a directory of its own rather than being a
   subtask, and that two tasks changing one repository in parallel is worth telling its
   person.
@@ -193,7 +239,7 @@ documents, being told is not enough:
   (permission requests included). Other people's agents never show up there.
 - **The plan:** everyone's tasks, agents shown with their person (`tom/earn`). Nothing is
   filtered by ownership.
-- **Feature-level items:** the open ones, with or without an owner, visible to everyone
+- **Plan-level items:** the open ones, with or without an owner, visible to everyone
   (whether in an area of their own is a detail for later).
 - **What changed since you last looked:** the summary the coordinator gets too.
 
@@ -317,10 +363,10 @@ list and diff in atf-web.
 ### Example: a question promoted
 
 Tom's agent, implementing cancellations, asks: does a partial cancellation refund the
-fees? Tom's coordinator suggests making it a feature-level question; Tom agrees. Greg sees
+fees? Tom's coordinator suggests making it a plan question; Tom agrees. Greg sees
 it, clarifies it with the stakeholders, and answers it days later. Tom's coordinator
 learns of the answer (it knows the whole plan) and the task continues. The answer is
-feature-level knowledge: Lea's coordinator, working on refunds, can use it without anyone
+plan-level knowledge: Lea's coordinator, working on refunds, can use it without anyone
 telling her. The question stays linked to Tom's task.
 
 ## Considered and dropped
@@ -335,7 +381,7 @@ telling her. The question stays linked to Tom's task.
   makes teams efficient.
 - **One central coordinator hosted in a cluster**, which everyone talks to: needs access
   tokens to many company systems; the coordinator stays on devpods for now.
-- **Subplans or "attempts" as a separate concept**: a subplan is a task; feature-level
+- **Subplans or "attempts" as a separate concept**: a subplan is a task; plan-level
   items and links cover the rest.
 - **Watching other people's agents**: each person is responsible for their own coordinator
   and agents. If Tom is off sick, his coordinator is off too.

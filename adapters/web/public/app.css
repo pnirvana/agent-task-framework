@@ -790,7 +790,7 @@ textarea.vi-normal::selection, input.vi-normal::selection { background: var(--fg
 /* a document's own images (Files: the project's png, jpg, gif, webp) */
 .md img { max-width: 100%; height: auto; border-radius: 6px; border: 1px solid var(--line); }
 
-/* the lens (Needs you): Mine | Whole feature */
+/* the lens (Needs you): Mine | Whole plan */
 .lens { display: inline-flex; border: 1px solid var(--surface1); border-radius: 6px; overflow: hidden; text-transform: none; letter-spacing: 0; }
 .lens button { background: none; border: 0; padding: 2px 8px; font: inherit; font-size: 11px; font-weight: 500; color: var(--fg-dim); cursor: pointer; }
 .lens button + button { border-left: 1px solid var(--surface1); }
@@ -815,7 +815,7 @@ body.ws-other:not(.needs-slide) #lens { display: none; }
 /* who you are, in the top bar */
 .me { display: inline-flex; align-items: center; gap: 6px; margin: 0 4px 0 10px; font-size: 12px; color: var(--subtext0); white-space: nowrap; }
 .me .av { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--surface1); color: var(--text); font-size: 11px; font-weight: 650; }
-/* In flight, the whole feature of a shared plan: yours, then others' (smaller, no live view) */
+/* In flight, the whole plan of a shared plan: yours, then others' (smaller, no live view) */
 .flight-part { display: flex; align-items: baseline; gap: 8px; margin: 10px 10px 0; padding-bottom: 3px; border-bottom: 1px solid var(--surface0); font-size: 12px; }
 .flight-part .lbl { font-weight: 700; color: var(--subtext1); text-transform: uppercase; letter-spacing: .04em; font-size: 11px; }
 .flight-part.others .lbl { color: var(--overlay2); }

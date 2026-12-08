@@ -32,7 +32,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { TERMINAL, attentionFor, launchPlan } from './core.mjs';
+import { TERMINAL, HUMAN, attentionFor, launchPlan, focusesOf } from './core.mjs';
 import { listPlanIds, loadPlan, transact, skillInstalled, resolveActor, hasLiveWaiter } from './store.mjs';
 import { resolveAgentDef, piArgsForAgent } from './agents.mjs';
 import { SKILL_DIR, buildPrompt, coordinatorPrompt } from './prompts.mjs';
@@ -293,7 +293,8 @@ function runArgs(backend, s, kind, kindCfg, role, agent, cwd, over = {}, root = 
 const fill = (list, vals) => list.map((a) => a.replace(/\{(skill|session|newsession|wake|live)\}/g, (_, k) => vals[k] ?? ''));
 
 /** The base environment of an agent ATF starts. */
-const agentEnv = (backend, root, extra) => ({ ATF_DIR: root, ATF_HARNESS: backend.name, ATF_BACKEND: backend.name, PATH: `${ATF_BIN}:${process.env.PATH}`, ...extra });
+// (ATF_FOCUS: a coordinator's own; its agents, started from its shell, do not inherit it)
+const agentEnv = (backend, root, extra) => ({ ATF_DIR: root, ATF_HARNESS: backend.name, ATF_BACKEND: backend.name, ATF_FOCUS: '', PATH: `${ATF_BIN}:${process.env.PATH}`, ...extra });
 
 // ---------- launching ----------
 /** An opened agent's first prompt: the backend starts it with it (sessions), or it is typed in (herdr). */
@@ -423,9 +424,23 @@ function runningCoordinator(backend, root, s, name) {
  * backend's (herdr: workspace, inPlaceOf, reusePane). Returns {name, hname, pane, mode,
  * created, leftover}; mode 'running' if one runs already (nothing started).
  */
-export function launchCoordinator({ backend, root, planId, fresh = false, kind, agent, model, thinking, handoffMs = 180_000, say = () => {}, dryRun = false, place = {}, prompt = null }) {
-  const s = loadPlan(root, planId);
-  const name = coordinatorFor(s, root);
+export function launchCoordinator({ backend, root, planId, fresh = false, kind, agent, model, thinking, handoffMs = 180_000, say = () => {}, dryRun = false, place = {}, prompt = null, focus = null }) {
+  let s = loadPlan(root, planId);
+  // a focus (docs/team-plans.md, A coordinator's focus): a coordinator of its own for that
+  // task, as for a plan today; a shared plan's: the person's to hold (nobody's: taken now)
+  const ft = focus ? s.tasks[focus] ?? null : null;
+  if (focus && !ft) throw new Error(`no task ${focus} in this plan`);
+  if (ft && TERMINAL.has(ft.status)) throw new Error(`${ft.id} is already ${ft.status}`);
+  const me = currentPerson(root)?.email ?? null;
+  if (ft && s.shared && ft.holder && ft.holder !== me) throw new Error(`${ft.id} is ${ft.holder.split('@')[0]}'s: only their coordinator works on it (take it over first)`);
+  const name = ft ? focusCoordinator(s, root, ft.id) : coordinatorFor(s, root);
+  if (ft && s.shared && !ft.holder && !dryRun) {
+    if (!me) throw new Error('ATF does not know who you are (git user.email): a shared plan\'s task is taken by a person');
+    transact(root, planId, { id: HUMAN, role: 'human' }, () => [{ type: 'task.held', task: ft.id, data: { holder: me } }]);
+    s = loadPlan(root, planId);
+  }
+  const ses = ft ? s.sessions?.[name] ?? null : s.session;
+  const checkpointSeq = (x) => (ft ? x.tasks[ft.id]?.checkpoint?.seq : x.checkpoint?.seq) ?? 0;
   const prev = readRegistry(backend)[regKey(root, name)];
   kind = kind || planKind(s) || (prev?.plan === planId && prev?.kind) || defaultKind(backend, root);
   // the agent definition it ran with last time, unless another is asked for (none: '')
@@ -436,44 +451,44 @@ export function launchCoordinator({ backend, root, planId, fresh = false, kind, 
   const where = backend.coordinatorPlace ? backend.coordinatorPlace({ root, planId, s, name, prev, running, place }) : { running };
   running = where.running;
   // (a session of another harness is not resumed: fresh, from the checkpoint)
-  const mode = !fresh && s.session?.ref && kindCfg.resume && (!s.session.kind || s.session.kind === kind) ? 'resume' : 'fresh';
+  const mode = !fresh && ses?.ref && kindCfg.resume && (!ses.kind || ses.kind === kind) ? 'resume' : 'fresh';
   // model / thinking: this start's own (the cockpit's), else the plan's, the config's
   const run = runArgs(backend, s, kind, kindCfg, 'coordinator', agent, path.dirname(root), { model, thinking }, root);
-  if (dryRun) return { name, pane: running?.handle ?? null, mode: running && !fresh ? 'running' : mode, session: mode === 'resume' ? s.session.ref : null, leftover: where.leftover ?? null };
+  if (dryRun) return { name, pane: running?.handle ?? null, mode: running && !fresh ? 'running' : mode, session: mode === 'resume' ? ses.ref : null, leftover: where.leftover ?? null };
   if (running) {
     if (!fresh) return { name, pane: running.handle, mode: 'running' };
     where.workspace = running.workspace || where.workspace;
     // hand over: interrupt it (it may sit in `atf wait`), ask for the plan checkpoint, replace it
-    const before = s.checkpoint?.seq ?? 0;
+    const before = checkpointSeq(s);
     if (running.status === 'working') backend.interrupt(running.handle), sleepMs(1500);
-    backend.prompt(running.handle, `[ATF] A new coordinator session takes over plan "${s.title}" (--plan ${s.id}). Write the handoff now: \`atf plan checkpoint --plan ${s.id} "<where the plan stands, what you are waiting for, what comes next, decisions not yet in the documents>"\`, then end your turn.`);
+    backend.prompt(running.handle, `[ATF] A new coordinator session takes over ${ft ? `${ft.id} "${ft.title}" of plan` : 'plan'} "${s.title}" (--plan ${s.id}). Write the handoff now: \`atf plan checkpoint --plan ${s.id} "<where ${ft ? 'the task' : 'the plan'} stands, what you are waiting for, what comes next, decisions not yet in the documents>"\`, then end your turn.`);
     say(`asked ${name} for a plan checkpoint…`);
     let got = false;
     for (const t0 = Date.now(); Date.now() - t0 < handoffMs; sleepMs(1000))
-      if ((loadPlan(root, planId).checkpoint?.seq ?? 0) > before) {
+      if (checkpointSeq(loadPlan(root, planId)) > before) {
         got = true;
         break;
       }
-    if (!got) say(`warning: ${name} wrote no checkpoint within ${Math.round(handoffMs / 1000)} s; the new session starts from the last one${s.checkpoint ? '' : ' (there is none)'}`);
+    if (!got) say(`warning: ${name} wrote no checkpoint within ${Math.round(handoffMs / 1000)} s; the new session starts from the last one${checkpointSeq(s) ? '' : ' (there is none)'}`);
     sleepMs(2000); // let it end its turn
     backend.close(running.handle);
   }
-  const env = agentEnv(backend, root, { ATF_PLAN: planId, ATF_ACTOR: name, ATF_ROLE: 'coordinator', ATF_AGENT_KIND: kind, ...kindEnv(kindCfg) }); // its agents: in its harness when the plan names none
+  const env = agentEnv(backend, root, { ATF_PLAN: planId, ATF_ACTOR: name, ATF_ROLE: 'coordinator', ATF_AGENT_KIND: kind, ...(ft ? { ATF_FOCUS: ft.id } : {}), ...kindEnv(kindCfg) }); // its agents: in its harness when the plan names none
   // a harness whose wake extension cannot set the agent's env (Copilot): the arm file is set here
   if (kindCfg.wakeEnv) env.ATF_WAKE = path.join(backend.stateDir(), `wake-${planId}.json`);
   // agent names are unique per backend instance: another project may have a "coordinator"
   const hname = backend.nameTaken(name) ? `${name}-${s.id.slice(-4)}` : name;
   const newSession = crypto.randomUUID();
   const kindArgs = [...withoutSkill(mode === 'resume' ? kindCfg.resume : kindCfg.start || []), ...(kindCfg.coordinator || [])];
-  const args = [...fill(kindArgs, { skill: SKILL_DIR, session: mode === 'resume' ? s.session.ref : '', newsession: newSession, wake: WAKE_EXT }), ...run.args];
-  const opened = backend.open({ role: 'coordinator', name: hname, actor: name, label: `plan: ${s.title}`, kind, kindCfg, model: run.model, thinking: run.thinking, args, env, cwd: path.dirname(root), root, place: where });
+  const args = [...fill(kindArgs, { skill: SKILL_DIR, session: mode === 'resume' ? ses.ref : '', newsession: newSession, wake: WAKE_EXT }), ...run.args];
+  const opened = backend.open({ role: 'coordinator', name: hname, actor: name, label: ft ? `${ft.id}: ${ft.title}` : `plan: ${s.title}`, kind, kindCfg, model: run.model, thinking: run.thinking, args, env, cwd: path.dirname(root), root, place: where, ...(ft ? { focus: ft.id } : {}) });
   updateRegistry(backend, (reg) => {
-    reg[regKey(root, name)] = { name: hname, actor: name, role: 'coordinator', kind, agent: agent || null, root, plan: planId, pane: opened.handle, workspace: opened.workspace ?? null, socket: backend.socket(), launchedAt: Date.now() };
+    reg[regKey(root, name)] = { name: hname, actor: name, role: 'coordinator', kind, agent: agent || null, root, plan: planId, ...(ft ? { focus: ft.id } : {}), pane: opened.handle, workspace: opened.workspace ?? null, socket: backend.socket(), launchedAt: Date.now() };
   });
-  firstPrompt(backend, opened.handle, prompt ?? coordinatorPrompt(s, mode, name, currentPerson(root)?.email ?? null));
-  // the plan's session: what resuming the plan starts next time
+  firstPrompt(backend, opened.handle, prompt ?? coordinatorPrompt(s, mode, name, me, ft?.id ?? null));
+  // its session: what resuming it starts next time (the plan's, or its focus's)
   const ref = backend.sessionRef(opened.handle, root) || (kindArgs.includes('{newsession}') ? newSession : null);
-  if (ref && ref !== s.session?.ref) transact(root, planId, launcherActor(backend), () => [{ type: 'plan.session', data: { ref, kind, actor: name } }]);
+  if (ref && ref !== ses?.ref) transact(root, planId, launcherActor(backend), () => [{ type: 'plan.session', data: { ref, kind, actor: name, ...(ft ? { focus: ft.id } : {}) } }]);
   return { name, hname, pane: opened.handle, mode, created: opened.created ?? null, leftover: where.inPlaceOf === where.leftover ? null : where.leftover ?? null };
 }
 
@@ -483,6 +498,15 @@ export function launchCoordinator({ backend, root, planId, fresh = false, kind, 
  * person has their own coordinator).
  */
 export function coordinatorFor(s, root) {
+  return baseCoordinator(s, root);
+}
+
+/** The name of this person's coordinator of task `taskId` (its focus): hannibal-t3, hannibal-greg-t3.1. */
+export function focusCoordinator(s, root, taskId) {
+  return `${baseCoordinator(s, root)}-${String(taskId).toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+}
+
+function baseCoordinator(s, root) {
   const theirs = s.coordinator ? s.actors?.[s.coordinator]?.person : null;
   const me = currentPerson(root)?.email;
   if (!s.coordinator) return coordinatorName();
@@ -643,12 +667,12 @@ function sweepLocked(backend, root, load) {
     // a shared plan: this devpod's person's coordinator (docs/team-plans.md), not the plan's first
     const me = s.shared ? currentPerson(root)?.email ?? null : null;
     const first = s.coordinator || Object.values(s.actors).find((a) => a.role === 'coordinator')?.id || null;
-    const coordId = me && first && s.actors[first]?.person && s.actors[first].person !== me ? Object.values(s.actors).find((a) => a.role === 'coordinator' && a.person === me)?.id ?? null : first;
+    const coordId = me && first && s.actors[first]?.person && s.actors[first].person !== me ? Object.values(s.actors).find((a) => a.role === 'coordinator' && !a.focus && a.person === me)?.id ?? null : first;
     const stalled = [];
 
     // ---- subagents ATF launched: close the ones that are done
     for (const actor of Object.values(s.actors)) {
-      if (!backend.local(actor) || actor.id === coordId || closed.has(actor.id)) continue;
+      if (!backend.local(actor) || actor.id === coordId || actor.focus || closed.has(actor.id)) continue;
       let rec = reg[regKey(root, actor.id)];
       if (foreign(backend, rec)) rec = undefined;
       if (rec?.role === 'coordinator') continue;
@@ -690,12 +714,16 @@ function sweepLocked(backend, root, load) {
       actions.push(`closed ${actor.id} (finished its assignment)`);
     }
 
-    if (!planOpen || !coordId) continue;
-    // ---- the coordinator
-    const coord = s.actors[coordId];
+    if (!planOpen) continue;
+    // ---- the coordinators: the plan's (this person's) and those with a focus (a task each,
+    // docs/team-plans.md); one with a focus that is not running is simply not started
+    const focused = Object.values(s.actors).filter((a) => a.role === 'coordinator' && a.focus && a.id !== coordId && (!s.shared || a.person === me) && s.tasks[a.focus] && !TERMINAL.has(s.tasks[a.focus].status)).map((a) => a.id);
+    for (const cid of [...(coordId ? [coordId] : []), ...focused]) {
+    const coord = s.actors[cid];
     if (coord && !backend.local(coord)) continue; // runs elsewhere (another herdr session)
     const agent = coord && backend.find(s, coord, agents);
-    const nkey = `${root}#${s.id}#${coordId}`;
+    const nkey = `${root}#${s.id}#${cid}`;
+    if (!agent && cid !== coordId) continue;
     if (!agent) {
       // nobody decides for this plan: the human is notified (frontends: "no-coordinator")
       // and offered to start one. Logged once here.
@@ -707,7 +735,7 @@ function sweepLocked(backend, root, load) {
       continue;
     }
     delete nudges[`${nkey}#absent`];
-    const att = attentionFor(s, coordId, 'coordinator', me);
+    const att = attentionFor(s, cid, 'coordinator', me);
     const attKey = [...att.map((a) => `${a.task}:${a.reason}${a.permission ? ':' + a.permission : ''}`), ...stalled.map((t) => `${t.id}:stalled`)].join(',');
     if (!attKey) {
       delete nudges[nkey];
@@ -715,7 +743,7 @@ function sweepLocked(backend, root, load) {
     }
     // an idle coordinator with a background waiter (the pi extension's `atf wait --new`) is
     // woken by it when something needs it: no nudge on top
-    if (hasLiveWaiter(root, s.id, coordId)) {
+    if (hasLiveWaiter(root, s.id, cid)) {
       delete nudges[nkey];
       continue;
     }
@@ -728,7 +756,8 @@ function sweepLocked(backend, root, load) {
     }
     if (nudges[nkey] !== attKey && backend.prompt(agent.handle, nudgeText(s, coord, att, stalled))) {
       nudges[nkey] = attKey;
-      actions.push(`nudged ${coordId}: ${attKey}`);
+      actions.push(`nudged ${cid}: ${attKey}`);
+    }
     }
   }
   updateRegistry(backend, (fresh) => {

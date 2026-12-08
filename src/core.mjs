@@ -22,28 +22,30 @@ const relayOf = (d) => (d?.relayed?.from ? { relayed: { from: d.relayed.from, qu
 const personOf = (ev) => (ev.actor?.person ? { person: ev.actor.person } : {});
 
 /**
- * Who holds a new task: the person it is for (--for, a person's own task), its parent's
- * holder, nobody for a feature-level task nobody took, else whoever's coordinator or agent
- * (or who) created it.
+ * Who holds a new task (docs/team-plans.md, One person holds a task): the person it is for
+ * (--for, a person's own task), else its parent's holder (a part of a nobody's task is
+ * nobody's too). A shared plan's top-level task is nobody's until someone takes it; a
+ * private plan's are its person's.
  */
 function holderAtCreation(plan, d, ev) {
   const email = (x) => (typeof x === 'string' && x.includes('@') ? x.toLowerCase() : null);
   if (email(d.holder)) return email(d.holder);
   if (email(d.assignee)) return email(d.assignee);
-  if (d.feature) return null;
+  if (d.assignee === HUMAN && ev.actor?.person) return ev.actor.person; // the writer's own task
   const parent = d.parent ? plan.tasks[d.parent] : null;
-  if (parent?.holder) return parent.holder;
+  if (parent) return parent.holder ?? null;
+  if (plan.shared || d.team) return null;
   return ev.actor?.person ?? null;
 }
 
 /**
  * Not this person's to handle (a shared plan): why, or null. `person`: the email of whoever
- * acts (their coordinator's person). Nobody's (a feature-level task): a person takes it first.
+ * acts (their coordinator's person). Nobody's: someone takes it first.
  */
 export function notHeldBy(plan, t, person) {
   if (!plan?.shared || !person || !t) return null;
   if (t.holder && t.holder !== person) return { holder: t.holder, why: 'theirs' };
-  if (!t.holder && t.feature) return { holder: null, why: 'nobody' };
+  if (!t.holder) return { holder: null, why: 'nobody' };
   return null;
 }
 /** Did the human make this note / decision (directly, or relayed by the coordinator)? */
@@ -56,13 +58,13 @@ export const NOTE_KINDS = ['info', 'question', 'decision', 'warning', 'checkpoin
 export const RESUME_POLICIES = ['auto', 'resume', 'fresh'];
 export const ARTIFACT_KINDS = ['file', 'commit', 'branch', 'pr', 'url', 'other', 'log', 'maven', 'tests', 'pipeline'];
 /**
- * Links between items (docs/team-plans.md): tasks and feature-level questions point at
+ * Links between items (docs/team-plans.md): tasks and plan questions point at
  * other tasks or questions. `raised-by`: it came up in that item (a question promoted from
  * a task); `answers`: it answers that question; `replaces`: it replaces that item;
  * `relates`: anything else worth following. Shown in both directions.
  */
 export const LINK_RELS = ['raised-by', 'answers', 'replaces', 'relates'];
-/** A feature-level question's id: Q1, Q2, … (tasks are T…). */
+/** A plan question's id: Q1, Q2, … (tasks are T…). */
 export const isQuestionId = (x) => /^Q\d+$/.test(String(x ?? ''));
 
 // Allowed task status transitions (enforced by writers, NOT by fold).
@@ -80,7 +82,7 @@ export function canTransition(from, to) {
   return from === to ? false : (TRANSITIONS[from] || []).includes(to);
 }
 
-const TASK_FIELDS = ['title', 'description', 'acceptance', 'deps', 'parent', 'labels', 'priority', 'meta', 'resume', 'agent', 'model', 'thinking', 'origin', 'reviewer', 'review', 'feature', 'links'];
+const TASK_FIELDS = ['title', 'description', 'acceptance', 'deps', 'parent', 'labels', 'priority', 'meta', 'resume', 'agent', 'model', 'thinking', 'origin', 'reviewer', 'review', 'team', 'links'];
 const PLAN_FIELDS = ['title', 'goal', 'description', 'labels', 'meta', 'resume', 'coordinator', 'docs', 'parent_review', 'outline_ids', 'harness', 'task_dirs'];
 /** Who a question-block is for: the coordinator (default) or the human (an escalation). */
 export const BLOCK_FOR = ['coordinator', 'human'];
@@ -114,10 +116,10 @@ function newTask(id, ev) {
     origin: null, // task this one is a follow-up of (scope found while reviewing it)
     reviewer: null, // who must review it: null/'coordinator' (default) or e.g. 'human'
     review: false, // must go through review before done (implied by a reviewer)
-    feature: false, // the team's, not part of anyone's work: for a person, or nobody's until taken up
+    team: false, // the team's, not part of anyone's work: for a person, or nobody's until taken up
     // whose it is to handle (a shared plan: only that person's coordinator starts, reviews,
     // approves or ends it; docs/team-plans.md, One person holds a task): an email, or null
-    // (nobody's: a feature-level task nobody took; before persons: anyone's)
+    // (nobody's: a plan-level task nobody took; before persons: anyone's)
     holder: null,
     taken: null, // taken over from its holder by another person: {from, by, ts, seq}, until they saw it
     links: [], // [{rel, to}]: LINK_RELS to other tasks or questions
@@ -187,7 +189,7 @@ function emptyPlan() {
     permissions: {}, // a harness asking whether an agent may run something: id -> request (permission.*)
     files: {}, // what was written outside the code (plan.file, src/writes.mjs): path -> {path, rel, versions}
     conflicts: {}, // what two people changed at once while out of sync (src/sync.mjs): C1 -> {id, item, events, persons, status}
-    fquestions: {}, // feature-level questions (question.*): Q1 -> {id, message, for, links, status, answer}
+    fquestions: {}, // plan questions (question.*): Q1 -> {id, message, for, links, status, answer}
     forder: [], // their ids, in the order asked
     warnings: [],
   };
@@ -202,7 +204,7 @@ function foldInto(plan, events) {
       // one derive() listed without events (an assignee) writes now: seen from here on
       if (plan.actors[ev.actor.id]?.inferred) delete plan.actors[ev.actor.id];
       const a = (plan.actors[ev.actor.id] ??= { id: ev.actor.id, first_seen: ev.ts });
-      Object.assign(a, pick(ev.actor, ['role', 'harness', 'ctx', 'person']), { last_seen: ev.ts });
+      Object.assign(a, pick(ev.actor, ['role', 'harness', 'ctx', 'person', 'focus']), { last_seen: ev.ts });
       if (ev.actor.role !== undefined) delete a.role_inferred; // its own now, not derive()'s
     }
     const d = ev.data || {};
@@ -219,13 +221,13 @@ function foldInto(plan, events) {
       continue;
     }
 
-    // feature-level questions (docs/team-plans.md): the team's, with an id; for a person or
+    // plan questions (docs/team-plans.md): the team's, with an id; for a person or
     // nobody's until someone takes them up; each answered on its own
     if (ev.type.startsWith('question.')) {
       const q = d.id && plan.fquestions[d.id];
       const entry = { seq: ev.seq, ts: ev.ts, actor: ev.actor?.id ?? null, ...personOf(ev), ...relayOf(d) };
       if (ev.type === 'question.asked' && isQuestionId(d.id) && !q) {
-        plan.fquestions[d.id] = { id: d.id, seq: ev.seq, ts: ev.ts, actor: entry.actor, ...personOf(ev), message: d.message ?? '', for: d.for ?? null, links: Array.isArray(d.links) ? d.links : [], status: 'open', answer: null, history: [] };
+        plan.fquestions[d.id] = { id: d.id, seq: ev.seq, ts: ev.ts, actor: entry.actor, ...personOf(ev), message: d.message ?? '', for: d.for ?? null, ...(d.own ? { own: true } : {}), links: Array.isArray(d.links) ? d.links : [], status: 'open', answer: null, history: [] };
         plan.forder.push(d.id);
       } else if (!q) plan.warnings.push(`seq ${ev.seq}: ${ev.type} for unknown question ${d.id}`);
       else if (ev.type === 'question.updated') {
@@ -236,7 +238,7 @@ function foldInto(plan, events) {
         q.answer = { ...entry, message: d.message ?? '' };
       } else if (ev.type === 'question.dropped') {
         q.status = 'dropped';
-        q.answer = { ...entry, message: d.message ?? '' };
+        q.answer = { ...entry, message: d.message ?? '', ...(d.replaced_by ? { replaced_by: d.replaced_by } : {}) };
       } else if (ev.type === 'question.reopened') {
         q.status = 'open';
         q.history.push({ ...entry, type: 'reopened', message: d.message ?? null, previous: q.answer });
@@ -261,6 +263,13 @@ function foldInto(plan, events) {
           const n = { seq: ev.seq, ts: ev.ts, actor: ev.actor?.id ?? null, ...personOf(ev), kind: d.kind || 'info', message: d.message ?? '', for: d.for ?? null, ...relayOf(d) };
           plan.notes.push(n);
           if (n.kind === 'checkpoint') plan.checkpoint = n;
+          // a person writing to their coordinator on the plan answers its open questions to
+          // them (a note is how a terminal or a chat answers; atf-web answers one by its id)
+          if (byHuman(n) && !['seen', 'checkpoint'].includes(n.kind))
+            for (const id of plan.forder) {
+              const q = plan.fquestions[id];
+              if (q.own && q.status === 'open' && (!n.person || !q.person || q.person === n.person)) Object.assign(q, { status: 'answered', answer: { seq: n.seq, ts: n.ts, actor: n.actor, ...personOf(ev), ...relayOf(d), message: n.message, note: true } });
+            }
           break;
         }
         case 'plan.doc_saved':
@@ -294,7 +303,20 @@ function foldInto(plan, events) {
           break;
         }
         case 'plan.session':
-          if (d.ref) plan.session = { kind: d.kind ?? null, ref: d.ref, actor: d.actor ?? ev.actor?.id ?? null, ts: ev.ts };
+          // each coordinator's own (one with a focus resumes its own session); the plan's:
+          // its coordinator's without a focus
+          if (d.ref) {
+            const ses = { kind: d.kind ?? null, ref: d.ref, actor: d.actor ?? ev.actor?.id ?? null, ts: ev.ts, ...(d.focus ? { focus: d.focus } : {}) };
+            (plan.sessions ??= {})[ses.actor ?? ''] = ses;
+            if (!d.focus) plan.session = ses;
+            // a coordinator started on a task: known by its focus (and person) from its start
+            else if (ses.actor) {
+              const a = (plan.actors[ses.actor] ??= { id: ses.actor, first_seen: ev.ts, last_seen: null });
+              a.role ??= 'coordinator';
+              a.focus ??= d.focus;
+              if (ev.actor?.person) a.person ??= ev.actor.person;
+            }
+          }
           break;
         case 'plan.review':
           // one submitted review (a batch of approvals / change requests / notes)
@@ -356,9 +378,9 @@ function foldInto(plan, events) {
       case 'task.assigned':
         t.assignee = d.assignee ?? null;
         t.assignee_person = t.assignee === HUMAN ? (ev.actor?.person ?? null) : null;
-        // a person's own task (a feature-level one taken up, given): theirs to hold too
+        // a person's own task (a plan-level one taken up, given): theirs to hold too
         if (typeof t.assignee === 'string' && t.assignee.includes('@')) t.holder = t.assignee.toLowerCase();
-        else if (t.feature && !t.assignee) t.holder = null;
+        else if (t.team && !t.assignee) t.holder = null;
         t.history.push({ ...entry, type: 'assigned', assignee: t.assignee });
         break;
       case 'task.status': {
@@ -557,7 +579,7 @@ export function derive(plan) {
     t.waiting_on = (t.deps || []).filter((d) => !tasks[d] || eff(tasks[d]) !== 'done');
     t.ready = t.status === 'todo' && t.waiting_on.length === 0 && t.children.length === 0;
   }
-  // a task blocked on a feature-level question (`block --on Q4`) can go on once it is answered (or dropped)
+  // a task blocked on a plan question (`block --on Q4`) can go on once it is answered (or dropped)
   const resolved = (d) => (tasks[d] ? eff(tasks[d]) === 'done' : plan.fquestions[d] ? plan.fquestions[d].status !== 'open' : false);
   for (const t of Object.values(tasks)) {
     t.can_resume = t.status === 'blocked' && t.blocked_on.length > 0 && t.blocked_on.every(resolved);
@@ -581,7 +603,12 @@ export function derive(plan) {
   const answers = (n) => byHuman(n) && n.kind !== 'seen';
   // (a shared plan: a coordinator's question is for its own person, answered by them alone)
   const samePerson = (q, n) => !q.person || !n.person || q.person === n.person;
-  plan.questions = plan.notes.filter((n, i) => n.kind === 'question' && n.for === 'human' && !plan.notes.slice(i + 1).some((x) => answers(x) && samePerson(n, x)));
+  // (a coordinator's question to its person is a Q item of its own, `own`: answered, dropped
+  // or replaced like any; older ones were plan notes of kind question)
+  plan.questions = [
+    ...plan.notes.filter((n, i) => n.kind === 'question' && n.for === 'human' && !plan.notes.slice(i + 1).some((x) => answers(x) && samePerson(n, x))),
+    ...plan.forder.map((id) => plan.fquestions[id]).filter((q) => q.own && q.status === 'open').map((q) => ({ question: q.id, seq: q.seq, ts: q.ts, actor: q.actor, ...(q.person ? { person: q.person } : {}), message: q.message })),
+  ].sort((a, b) => a.seq - b.seq);
   // the coordinator's latest reply to the human (an answer, a result), until they say anything or dismiss it
   // (a shared plan: each person's coordinator's latest, for that person)
   plan.replies = [];
@@ -591,6 +618,9 @@ export function derive(plan) {
   }
   plan.reply = plan.replies.at(-1) ?? null;
   plan.open_questions = plan.forder.filter((id) => plan.fquestions[id].status === 'open');
+  // the plan's own open questions (not a coordinator's to its person): the plan is not
+  // finished while one is open, its tasks all done or not
+  plan.open_team_questions = plan.open_questions.filter((id) => !plan.fquestions[id].own);
   plan.counts = counts;
   plan.total = plan.order.length;
   plan.progress = leaves ? doneLeaves / leaves : 0;
@@ -625,10 +655,15 @@ export function derive(plan) {
  * and only that person's words (docs/team-plans.md, One person holds a task).
  * Returns [{task, reason}] in plan order.
  */
-export function attentionFor(plan, actorId, role, person = null) {
+export function attentionFor(plan, actorId, role, person = null, focus = undefined) {
   const out = [];
   const scoped = !!(plan.shared && person && role === 'coordinator');
-  const held = (t) => !scoped || t.holder === person || (!t.holder && !t.feature);
+  // a coordinator with a focus (a task, its implementation plan) handles that task's
+  // subtree; one without, what is not another of its person's coordinators' focus
+  if (focus === undefined) focus = plan.actors?.[actorId]?.focus ?? null;
+  const elsewhere = role === 'coordinator' && !focus ? focusesOf(plan, person, actorId) : [];
+  const inScope = (t) => (focus ? inFocus(plan, t.id, focus) : !elsewhere.some((f) => inFocus(plan, t.id, f)));
+  const held = (t) => (!scoped || t.holder === person) && (role !== 'coordinator' || inScope(t));
   // the person's input this coordinator has not handled: their notes after its own last word
   const lastOwn = (list) => Math.max(0, ...list.filter((x) => x.actor === actorId).map((x) => x.seq));
   const theirs = (notes, after) => notes.filter((n) => n.actor === HUMAN && n.person === person && n.seq > after && n.kind !== 'checkpoint' && n.kind !== 'seen');
@@ -650,8 +685,8 @@ export function attentionFor(plan, actorId, role, person = null) {
       else if (t.answered) out.push({ task: id, reason: 'answered' });
     }
     if (role === 'coordinator') {
-      // ready, nobody to do it (a feature-level task nobody took up is the team's: a person takes it up)
-      if (t.ready && !t.owner && !t.feature) out.push({ task: id, reason: 'dispatch' });
+      // ready, nobody to do it (a plan-level task nobody took up is the team's: a person takes it up)
+      if (t.ready && !t.owner && !t.team) out.push({ task: id, reason: 'dispatch' });
       // tasks that ask a specific reviewer (e.g. the human) are not the coordinator's to approve
       if (t.status === 'review' && (!t.reviewer || t.reviewer === 'coordinator' || t.reviewer === actorId)) out.push({ task: id, reason: 'review' });
       else if (t.status === 'blocked' && !t.blocked_on.length && !t.answered && t.blocked_for !== 'human') out.push({ task: id, reason: 'blocked' });
@@ -670,9 +705,18 @@ export function attentionFor(plan, actorId, role, person = null) {
   if (role === 'coordinator') {
     // the human's input (answers, change requests, remarks) on any task: the coordinator decides
     for (const id of plan.order) if (held(plan.tasks[id]) && inputOf(plan.tasks[id]).length) out.push({ task: id, reason: 'human' });
-    if ((scoped ? theirs(plan.notes, lastOwn(plan.notes)) : plan.human_input ?? []).length) out.push({ task: null, reason: 'human' });
+    // (the person's words on the plan: for their coordinator without a focus; one with a
+    // focus is talked to on its task)
+    if (!focus && (scoped ? theirs(plan.notes, lastOwn(plan.notes)) : plan.human_input ?? []).length) out.push({ task: null, reason: 'human' });
     // an agent's harness asks whether it may run something: the coordinator allows, denies or passes it to the human
     for (const p of pendingPermissions(plan)) if (p.for === 'coordinator' && (!p.task || held(plan.tasks[p.task] ?? {}))) out.push({ task: p.task, reason: 'permission', permission: p.id });
+    // its questions to its person, answered or dropped since it last wrote anything (answered
+    // by a note: that note is the person's input above)
+    const seen = plan.actors?.[actorId]?.last_seen ?? '';
+    for (const id of plan.forder ?? []) {
+      const q = plan.fquestions[id];
+      if (q.own && q.actor === actorId && q.answer && !q.answer.note && q.answer.ts > seen) out.push({ task: null, reason: q.status, question: q.id });
+    }
   }
   return out;
 }
@@ -682,6 +726,26 @@ export const PERMISSION_MAX_MS = 6 * 3600_000;
 /** The permission requests still open (src/permissions.mjs), oldest first. */
 export function pendingPermissions(plan, now = Date.now()) {
   return Object.values(plan.permissions ?? {}).filter((p) => p.status === 'pending' && now - Date.parse(p.ts) < PERMISSION_MAX_MS);
+}
+
+/**
+ * Inside task `focus`'s subtree: the task itself or one of its parts, at any depth
+ * (docs/team-plans.md, A coordinator's focus).
+ */
+export function inFocus(plan, id, focus) {
+  for (let t = plan.tasks[id]; t; t = t.parent ? plan.tasks[t.parent] : null) if (t.id === focus) return true;
+  return false;
+}
+
+/**
+ * The open focus tasks of a person's coordinators (in a private plan: all of them), but
+ * `except`'s: what a coordinator without a focus leaves to them.
+ */
+export function focusesOf(plan, person = null, except = null) {
+  return Object.values(plan.actors ?? {})
+    .filter((a) => a.role === 'coordinator' && a.focus && a.id !== except && (!plan.shared || !person || a.person === person))
+    .map((a) => a.focus)
+    .filter((f) => plan.tasks[f] && !TERMINAL.has(plan.tasks[f].status));
 }
 
 /**
@@ -707,11 +771,11 @@ export function driverInbox(plan) {
     else if (t.status === 'failed') items.push({ kind: 'failed', for: 'coordinator', task: id, ts: since(t, 'failed'), actor: t.owner, message: t.last_message });
   }
   for (const p of pendingPermissions(plan)) items.push({ kind: 'permission', for: p.for, ...(p.for === 'human' && p.person ? { person: p.person } : {}), task: p.task, ts: p.ts, actor: p.actor, message: p.text, permission: p.id, intention: p.intention, session: p.session ?? null });
-  for (const q of plan.questions ?? []) items.push({ kind: 'plan-question', for: 'human', ...(q.person ? { person: q.person } : {}), task: null, ts: q.ts, actor: q.actor, message: q.message });
-  // feature-level questions for someone (nobody's: the team's, listed with the plan, not here)
+  for (const q of plan.questions ?? []) items.push({ kind: 'coordinator-question', for: 'human', ...(q.person ? { person: q.person } : {}), task: null, ...(q.question ? { question: q.question } : {}), ts: q.ts, actor: q.actor, message: q.message });
+  // plan questions for someone (nobody's: the team's, listed with the plan, not here)
   for (const id of plan.open_questions ?? []) {
     const q = plan.fquestions[id];
-    if (q.for) items.push({ kind: 'feature-question', for: q.for, task: null, question: id, ts: q.history.findLast((h) => h.type === 'for')?.ts ?? q.ts, actor: q.actor, message: q.message });
+    if (q.for && !q.own) items.push({ kind: 'plan-question', for: q.for, task: null, question: id, ts: q.history.findLast((h) => h.type === 'for')?.ts ?? q.ts, actor: q.actor, message: q.message });
   }
   // a conflict: for each person involved, until one of them settles it
   for (const c of Object.values(plan.conflicts ?? {}))
@@ -722,7 +786,7 @@ export function driverInbox(plan) {
           : `${c.item} was changed by ${c.persons.map((p) => String(p).split('@')[0]).join(' and ')} at the same time (out of sync): check it is as it should be` });
   for (const r of plan.replies ?? []) items.push({ kind: 'plan-reply', for: 'human', ...(r.person ? { person: r.person } : {}), task: null, ts: r.ts, actor: r.actor, message: r.message });
   const leaves = plan.order.filter((id) => !plan.tasks[id].children.length);
-  if (plan.status === 'active' && leaves.length && leaves.every((id) => TERMINAL.has(plan.tasks[id].status)) && !plan.order.some((id) => plan.tasks[id].status === 'review'))
+  if (plan.status === 'active' && leaves.length && leaves.every((id) => TERMINAL.has(plan.tasks[id].status)) && !plan.order.some((id) => plan.tasks[id].status === 'review') && !plan.open_team_questions?.length)
     items.push({ kind: 'finished', for: 'human', task: null, ts: plan.updated_at, actor: null, message: 'all tasks finished; close the plan' });
   return items.sort((a, b) => (a.ts || '').localeCompare(b.ts || ''));
 }
@@ -740,7 +804,7 @@ export function humanTasks(plan, me = null) {
 
 /**
  * Every person's open tasks (owned by `human` or by an email), in plan order: as humanTasks,
- * each with its `owner` and, when known, its `person` (whose they are). The whole feature's
+ * each with its `owner` and, when known, its `person` (whose they are). The whole plan's
  * view (atf-web's lens) lists other people's too.
  */
 export function personTasks(plan) {
@@ -903,10 +967,10 @@ export function findCycles(plan) {
  */
 export function brief(plan, taskId = null) {
   if (!taskId)
-    return { kind: 'plan', plan: plan.id, title: plan.title, goal: plan.goal ?? null, docs: plan.documents ?? plan.docs ?? [], questions: (plan.questions ?? []).map((q) => ({ ts: q.ts, actor: q.actor, message: q.message })), finished: driverInbox(plan).some((i) => i.kind === 'finished'), checkpoint: plan.checkpoint?.message ?? null };
-  // a feature-level question (Q2): the question, who asked it, its links
+    return { kind: 'plan', plan: plan.id, title: plan.title, goal: plan.goal ?? null, docs: plan.documents ?? plan.docs ?? [], questions: (plan.questions ?? []).map((q) => ({ ...(q.question ? { id: q.question } : {}), ts: q.ts, actor: q.actor, message: q.message })), finished: driverInbox(plan).some((i) => i.kind === 'finished'), checkpoint: plan.checkpoint?.message ?? null };
+  // a plan question (Q2): the question, who asked it, its links
   const fq = plan.fquestions?.[taskId];
-  if (fq) return { kind: 'feature-question', for: fq.for, plan: plan.id, id: fq.id, status: fq.status, question: { for: fq.for, message: fq.message, asked_by: fq.actor, ts: fq.ts }, answer: fq.answer, links: fq.links, linked_from: fq.linked_from ?? [] };
+  if (fq) return { kind: 'plan-question', for: fq.for, plan: plan.id, id: fq.id, status: fq.status, question: { for: fq.for, message: fq.message, asked_by: fq.actor, ts: fq.ts }, answer: fq.answer, links: fq.links, linked_from: fq.linked_from ?? [] };
   const t = plan.tasks[taskId];
   if (!t) return null;
   const item = driverInbox(plan).find((i) => i.task === taskId) ?? null;

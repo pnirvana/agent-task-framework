@@ -236,7 +236,7 @@ function coordinateCmd() {
   if (!planId) fail('no plan selected (--plan or $ATF_PLAN)');
   try {
     const say = (m) => process.stdout.write(m + '\n');
-    const r = launchCoordinator({ root, planId, fresh: !!flags.fresh, kind: flags.kind, dryRun: !!flags['dry-run'], say, handoffMs: flags.timeout ? Number(flags.timeout) * 1000 : undefined, reusePane: !!flags['reuse-pane'] });
+    const r = launchCoordinator({ root, planId, fresh: !!flags.fresh, kind: flags.kind, dryRun: !!flags['dry-run'], say, handoffMs: flags.timeout ? Number(flags.timeout) * 1000 : undefined, reusePane: !!flags['reuse-pane'], focus: typeof flags.focus === 'string' ? flags.focus : null });
     if (r.mode === 'running') {
       if (!flags['dry-run']) focusPaneSync(r.pane);
       return say(`coordinator ${r.name} is already running in pane ${r.pane} (--fresh replaces it with a new session)`);

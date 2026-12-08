@@ -20,7 +20,7 @@ function sandbox({ outline = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-test-'));
   // ATF_SESSIOND_SOCKET: never the user's own session daemon (a running one would make
   // `atf spawn` start real agents); the tests that need one start their own
-  const env = { ...process.env, ATF_DIR: '', ATF_PLAN: '', ATF_AGENT_KIND: '', ATF_ACTOR: 'lead', ATF_ROLE: 'coordinator', NO_COLOR: '1', ATF_REGISTRY: path.join(dir, 'registry.json'), HERDR_PLUGIN_CONFIG_DIR: path.join(dir, 'herdr-config'), XDG_CONFIG_HOME: path.join(dir, 'xdg-config'), ATF_SESSIOND_SOCKET: path.join(dir, 'no-sessiond.sock'), ATF_SESSIONS_STATE_DIR: path.join(dir, 'sessions-state') };
+  const env = { ...process.env, ATF_DIR: '', ATF_PLAN: '', ATF_AGENT_KIND: '', ATF_FOCUS: '', ATF_ACTOR: 'lead', ATF_ROLE: 'coordinator', NO_COLOR: '1', ATF_REGISTRY: path.join(dir, 'registry.json'), HERDR_PLUGIN_CONFIG_DIR: path.join(dir, 'herdr-config'), XDG_CONFIG_HOME: path.join(dir, 'xdg-config'), ATF_SESSIOND_SOCKET: path.join(dir, 'no-sessiond.sock'), ATF_SESSIONS_STATE_DIR: path.join(dir, 'sessions-state') };
   delete env.ATF_VI_MODE; // the user's own board settings stay out of the tests
   delete env.ATF_DIFF_TOOL; // and their diff viewer (~/.config/atf/config.json, via XDG_CONFIG_HOME above)
   // nor the user's herdr (atf-web mirrors herdr's panes): tests that need one fake it
@@ -1416,7 +1416,7 @@ test('v2: plan questions, checkpoint, documents and the coordinator session', ()
   assert.equal(p.checkpoint.message, 'T1 dispatched; waiting for the API; next: the UI');
   assert.deepEqual(p.questions.map((q) => q.message), ['Ship behind a feature flag?']);
   assert.deepEqual([p.session.ref, p.session.actor], ['/s/coord.jsonl', 'lead']);
-  assert.deepEqual(run(['inbox']).map((i) => [i.kind, i.for]), [['plan-question', 'human']]);
+  assert.deepEqual(run(['inbox']).map((i) => [i.kind, i.for]), [['coordinator-question', 'human']]);
   runFail(['wait', '--timeout', '600']); // set the cursor
   run(['plan', 'note', 'yes, behind a flag'], human);
   p = run(['plan', 'show']);
@@ -1458,7 +1458,7 @@ test('plan reply: the coordinator\'s answer is under "needs you" until read; wai
   const planId = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
   assert.equal(humanAction(root, planId, 'plan-seen').ok, true);
   const kinds = run(['inbox']).map((i) => i.kind);
-  assert.deepEqual(kinds, ['plan-question'], 'the reply is gone, the question stays');
+  assert.deepEqual(kinds, ['coordinator-question'], 'the reply is gone, the question stays');
   assert.deepEqual(run(['plan', 'show']).human_input, []);
   runFail(['wait', '--timeout', '600']);
   // anything the human writes clears it too
@@ -1486,7 +1486,7 @@ test('a paused plan is set aside: nothing needs anyone; resuming wakes the coord
   assert.equal(humanAction(root, planId, 'resume-plan').ok, true);
   const w = run(['wait', '--timeout', '1500']);
   assert.ok(w.events.some((e) => e.type === 'plan.status' && e.data.status === 'active'), 'resumed: woken');
-  assert.deepEqual(run(['inbox']).map((i) => i.kind), ['plan-question']);
+  assert.deepEqual(run(['inbox']).map((i) => i.kind), ['coordinator-question']);
 });
 
 test('herdr board (v2): an escalated question is for the human; the answer goes to the coordinator', () => {
@@ -1646,7 +1646,7 @@ test('§13: relayed human decisions, --recommend, brief, inbox --for', () => {
   assert.equal(run(['brief', 'plan']).questions.length, 1);
   run(['plan', 'note', '--relay', 'local demo for now']);
   assert.equal(run(['brief', 'plan']).questions.length, 0);
-  assert.deepEqual(run(['inbox', '--for', 'human']).filter((i) => i.kind === 'plan-question'), []);
+  assert.deepEqual(run(['inbox', '--for', 'human']).filter((i) => i.kind === 'coordinator-question'), []);
 
   // a task that asks nothing (opened from a frontend's task list): where it stands
   run(['add', 'Search']); // T4
@@ -3906,11 +3906,11 @@ test('permission requests from opencode: its request described; where an agent o
   assert.deepEqual(self.where(), { root, plan: mine, actor: 'hannibal', role: 'coordinator' });
 });
 
-test('feature level (docs/team-plans.md): questions with ids, answered on their own; the team\'s tasks; links both ways', () => {
+test('plan level (docs/team-plans.md): questions with ids, answered on their own; the team\'s tasks; links both ways', () => {
   const { run, runFail } = sandbox();
   run(['add', 'Cancel an order', '--assign', 'tom']);
   run(['add', 'Refunds']);
-  // a task's question promoted: asked at the feature level, linked to where it came from
+  // a task's question promoted: asked at the plan level, linked to where it came from
   const q1 = run(['question', 'ask', 'Does a partial cancellation refund the fees?', '--link', 'raised-by:T1']).question;
   assert.equal(q1.id, 'Q1');
   assert.equal(q1.for, null, "nobody's until someone takes it up");
@@ -3918,10 +3918,10 @@ test('feature level (docs/team-plans.md): questions with ids, answered on their 
   run(['question', 'ask', 'Which provider API for refunds?']);
   // nobody's: not in anyone's inbox; for a person: in theirs
   let inbox = run(['inbox']);
-  assert.ok(!inbox.some((i) => i.kind === 'feature-question'));
+  assert.ok(!inbox.some((i) => i.kind === 'plan-question'));
   run(['question', 'for', 'q1', 'greg']);
   inbox = run(['inbox']);
-  assert.deepEqual(inbox.filter((i) => i.kind === 'feature-question').map((i) => [i.question, i.for]), [['Q1', 'greg']]);
+  assert.deepEqual(inbox.filter((i) => i.kind === 'plan-question').map((i) => [i.question, i.for]), [['Q1', 'greg']]);
 
   // a task waits on the question, and can go on once it is answered
   run(['start', 'T1'], { ATF_ACTOR: 'tom', ATF_ROLE: 'subagent' });
@@ -3946,12 +3946,12 @@ test('feature level (docs/team-plans.md): questions with ids, answered on their 
   assert.ok(w.events.some((e) => e.type === 'question.answered'));
 
   // the team's tasks: never dispatched or picked while nobody's
-  run(['add', 'Clarify the fee rules with finance', '--feature', '--link', 'raised-by:Q2']);
-  assert.equal(run(['show', 'T3']).feature, true);
+  run(['add', 'Clarify the fee rules with finance', '--team', '--link', 'raised-by:Q2']);
+  assert.equal(run(['show', 'T3']).team, true);
   assert.ok(!run(['wait', '--timeout', '500']).attention.some((a) => a.task === 'T3'), 'not dispatched');
   run(['next'], { ATF_ACTOR: 'w9', ATF_ROLE: 'subagent' });
   assert.equal(run(['show', 'T3']).status, 'todo', 'not picked by atf next');
-  assert.deepEqual(run(['list', '--feature']).map((t) => t.id), ['T3']);
+  assert.deepEqual(run(['list', '--team']).map((t) => t.id), ['T3']);
   assert.deepEqual(run(['question', 'show', 'Q2']).linked_from, [{ rel: 'raised-by', from: 'T3' }]);
   // links: checked, replaced, cleared
   assert.ok(runFail(['add', 'x', '--link', 'causes:T1']).error.includes('rel one of'));
@@ -3969,7 +3969,7 @@ test('feature level (docs/team-plans.md): questions with ids, answered on their 
   assert.equal(run(['question', 'show', 'Q2']).status, 'open');
 });
 
-test('feature-level questions on the board: yours under Needs you, answered there; someone else\'s not', async () => {
+test('plan questions on the board: yours under Needs you, answered there; someone else\'s not', async () => {
   const { dir, run } = sandbox();
   const { humanAction } = await import('../src/actions.mjs');
   const { attentionOf } = await import('../src/attention.mjs');
@@ -3981,7 +3981,7 @@ test('feature-level questions on the board: yours under Needs you, answered ther
   run(['question', 'ask', 'Nobody asked yet']);
   // no coordinator runs (it would take the coordinator's items): still only the human's question
   const lv = { known: true, local: () => true, agent: () => null };
-  const mine = attentionOf(lv, { root, id: planId, st: run(['plan', 'show']), key: 'k' }).mine.filter((i) => i.kind === 'feature-question');
+  const mine = attentionOf(lv, { root, id: planId, st: run(['plan', 'show']), key: 'k' }).mine.filter((i) => i.kind === 'plan-question');
   assert.deepEqual(mine.map((i) => i.question), ['Q1']);
   assert.equal(humanAction(root, planId, 'answer-question', { id: 'Q1' }).ok, false, 'an answer needs text');
   assert.equal(humanAction(root, planId, 'answer-question', { id: 'Q1', message: 'kept' }).ok, true);
@@ -3991,10 +3991,10 @@ test('feature-level questions on the board: yours under Needs you, answered ther
   assert.equal(run(['brief', 'Q2']).question.message, 'Which provider API?');
 });
 
-test('fold: feature-level questions, links both ways, a question nobody asked', () => {
+test('fold: plan questions, links both ways, a question nobody asked', () => {
   const s = fold([
     ev(1, 'plan.created', undefined, { title: 'P' }),
-    ev(2, 'task.created', 'T1', { title: 'a', feature: true, links: [{ rel: 'relates', to: 'Q1' }] }),
+    ev(2, 'task.created', 'T1', { title: 'a', team: true, links: [{ rel: 'relates', to: 'Q1' }] }),
     ev(3, 'question.asked', undefined, { id: 'Q1', message: 'why?', for: 'greg' }),
     ev(4, 'question.answered', undefined, { id: 'Q7', message: 'x' }),
   ]);
@@ -4002,7 +4002,7 @@ test('fold: feature-level questions, links both ways, a question nobody asked', 
   assert.deepEqual(s.open_questions, ['Q1']);
   assert.deepEqual(s.fquestions.Q1.linked_from, [{ rel: 'relates', from: 'T1' }]);
   assert.ok(s.warnings.some((w) => w.includes('unknown question Q7')));
-  assert.equal(s.tasks.T1.feature, true);
+  assert.equal(s.tasks.T1.team, true);
 });
 
 test('people (docs/team-plans.md): every event carries its person; git first, else [person]; short names; agents shown with their person once a second one is in', () => {
@@ -4671,14 +4671,14 @@ test('atf-web: share a plan, who is whose, the team\'s shared plans, a document\
   }
 });
 
-test('the whole feature (atf-web\'s lens): what waits for other people or nobody; questions given, taken, dropped', async () => {
+test('the whole plan (atf-web\'s lens): what waits for other people or nobody; questions given, taken, dropped', async () => {
   const { dir, run, env } = sandbox(); // the person: lead@example.test
   run(['add', 'Fees']); // T1
   run(['add', 'Ask finance', '--assign', 'greg@example.test']); // T2: Greg's task
   run(['add', 'Ask the bursar', '--assign', 'human']); // T3: yours
   run(['question', 'ask', 'Do retired staff count as staff?', '--link', 'raised-by:T1']); // Q1: nobody's
   run(['question', 'ask', 'Which payroll export?', '--for', 'greg@example.test']); // Q2: Greg's
-  run(['add', 'Ask legal about the retiree rate', '--feature']); // T4: a person's to do, nobody's yet
+  run(['add', 'Ask legal about the retiree rate', '--team']); // T4: a person's to do, nobody's yet
   const root = path.join(dir, '.atf');
   const id = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
   const { attentionOf, NO_LIVENESS } = await import('../src/attention.mjs');
@@ -4694,8 +4694,8 @@ test('the whole feature (atf-web\'s lens): what waits for other people or nobody
     const att = () => attentionOf(NO_LIVENESS, { root, id, st: loadPlan(root, id), key: `${root}#${id}` });
     let a = att();
     assert.deepEqual(a.todos.map((x) => x.task), ['T3'], 'Mine: unchanged');
-    assert.ok(!a.mine.some((x) => x.kind === 'feature-question'));
-    assert.deepEqual(a.others.map((x) => [x.kind, x.task ?? x.question, x.whose]).sort(), [['feature-question', 'Q1', null], ['feature-question', 'Q2', 'greg@example.test'], ['feature-task', 'T4', null], ['your-task', 'T2', 'greg@example.test']]);
+    assert.ok(!a.mine.some((x) => x.kind === 'plan-question'));
+    assert.deepEqual(a.others.map((x) => [x.kind, x.task ?? x.question, x.whose]).sort(), [['plan-question', 'Q1', null], ['plan-question', 'Q2', 'greg@example.test'], ['team-task', 'T4', null], ['your-task', 'T2', 'greg@example.test']]);
     // a nobody's task: taken (your tasks), given to Greg (his), nobody's again; an agent's task is not handed out here
     assert.equal(humanAction(root, id, 'task-for', { task: 'T4', for: 'lead@example.test' }).message, 'T4 is for lead now');
     assert.ok(att().todos.some((x) => x.task === 'T4'), 'yours: in your tasks');
@@ -4703,7 +4703,7 @@ test('the whole feature (atf-web\'s lens): what waits for other people or nobody
     assert.deepEqual(att().others.filter((x) => x.task === 'T4').map((x) => [x.kind, x.whose]), [['your-task', 'greg@example.test']]);
     assert.equal(humanAction(root, id, 'task-for', { task: 'T4', for: null }).message, 'T4 is nobody\'s now');
     assert.equal(humanAction(root, id, 'task-for', { task: 'T1', for: 'lead@example.test' }).ok, false, 'an agent\'s task: the coordinator hands it out');
-    assert.equal(humanAction(root, id, 'task-for', { task: 'T2', for: null }).ok, false, 'not a feature-level task: someone\'s');
+    assert.equal(humanAction(root, id, 'task-for', { task: 'T2', for: null }).ok, false, 'not a team task: someone\'s');
     // nobody's: taken (it moves to Needs you), given back, dropped
     assert.equal(humanAction(root, id, 'question-for', { id: 'Q1', for: 'lead@example.test' }).message, 'Q1 is for lead now');
     a = att();
@@ -4722,9 +4722,9 @@ test('the whole feature (atf-web\'s lens): what waits for other people or nobody
   process.env.ATF_REGISTRY = path.join(dir, 'registry.json');
   const w = await startWebServer({ port: 0, token: 'tok', supervise: false, pollMs: 150 });
   try {
-    const login = await fetch(`http://127.0.0.1:${w.port}/?token=tok&lens=feature`, { redirect: 'manual' });
+    const login = await fetch(`http://127.0.0.1:${w.port}/?token=tok&lens=plan`, { redirect: 'manual' });
     assert.equal(login.status, 302);
-    assert.equal(login.headers.get('location'), '/?lens=feature');
+    assert.equal(login.headers.get('location'), '/?lens=plan');
   } finally {
     await w.close();
     restore();
@@ -4772,15 +4772,28 @@ test('a shared plan: one person holds a task; only their coordinator handles it;
   const greg = { GIT_CONFIG_GLOBAL: gcfg, ATF_ACTOR: 'hannibal-greg', ATF_ROLE: 'coordinator' };
   const gregHuman = { GIT_CONFIG_GLOBAL: gcfg, ATF_ACTOR: 'human', ATF_ROLE: '' };
   const leaHuman = { ATF_ACTOR: 'human', ATF_ROLE: '' };
-  run(['add', 'Fees']); // T1: Lea's (her coordinator added it)
+  run(['add', 'Fees']); // T1: nobody's (a top-level task, though Lea's coordinator added it)
   run(['add', 'Emails', '--for', 'greg@example.test']); // T2: Greg's
-  run(['add', 'Tell the office', '--feature']); // T3: nobody's
+  run(['add', 'Tell the office', '--team']); // T3: nobody's
   let st = loadPlan(root, id);
-  assert.deepEqual(['T1', 'T2', 'T3'].map((x) => st.tasks[x].holder), ['lead@example.test', 'greg@example.test', null]);
+  assert.deepEqual(['T1', 'T2', 'T3'].map((x) => st.tasks[x].holder), [null, 'greg@example.test', null]);
+
+  // a nobody's task: someone takes it first; anyone adds parts to it (grooming), nobody's too
+  assert.match(runFail(['start', 'T1']).error, /nobody's yet: someone takes it first/);
+  const part = run(['add', 'Fee table', '--parent', 'T1'], greg).task.id;
+  assert.equal(loadPlan(root, id).tasks[part].holder, null);
+  // a coordinator takes a nobody's task for its person; its parts are taken on their own
+  assert.match(runFail(['take', 'T1']).error, /only when they told you to/, 'never without being told');
+  run(['take', 'T1', '--relay', 'take the fees for me']);
+  st = loadPlan(root, id);
+  assert.equal(st.tasks.T1.history.findLast((x) => x.type === 'held').relayed?.quote, 'take the fees for me');
+  assert.deepEqual([st.tasks.T1.holder, st.tasks[part].holder], ['lead@example.test', null]);
+  run(['take', part, '--relay', 'I do the fee table'], greg);
+  assert.equal(loadPlan(root, id).tasks[part].holder, 'greg@example.test');
 
   // only the holder's coordinator handles it; adding to it stays open
   assert.match(runFail(['start', 'T1'], greg).error, /T1 is .*'s: only their coordinator handles it/);
-  assert.match(runFail(['start', 'T3'], greg).error, /nobody's yet: a person takes it first/);
+  assert.match(runFail(['start', 'T3'], greg).error, /nobody's yet: someone takes it first/);
   assert.match(runFail(['add', 'Part', '--parent', 'T1'], greg).error, /only their coordinator adds parts to it/);
   assert.match(runFail(['cancel', 'T2']).error, /T2 is .*'s/, "Lea's coordinator: not Greg's task");
   run(['start', 'T2'], greg);
@@ -4798,15 +4811,32 @@ test('a shared plan: one person holds a task; only their coordinator handles it;
   assert.ok(!attentionFor(st, 'lead', 'coordinator', 'lead@example.test').some((a) => a.task === null && a.reason === 'human'), "Greg's note does not wake Lea's coordinator");
   assert.ok(attentionFor(st, 'hannibal-greg', 'coordinator', 'greg@example.test').some((a) => a.task === null && a.reason === 'human'));
 
-  // a coordinator's question: its person answers it, nobody else
-  run(['plan', 'note', 'Staff loans too?', '--kind', 'question', '--for', 'human']);
+  // a coordinator's question: for its person (a Q item of their own), answered by them alone
+  const q1 = run(['plan', 'ask', 'Staff loans too?']).question;
+  assert.deepEqual([q1.for, q1.own], ['lead@example.test', true]);
+  st = loadPlan(root, id);
+  const { driverInbox } = await import('../src/core.mjs');
+  assert.deepEqual(driverInbox(st).filter((i) => i.kind === 'coordinator-question').map((i) => [i.question, i.person]), [[q1.id, 'lead@example.test']]);
+  assert.ok(!driverInbox(st).some((i) => i.kind === 'plan-question'), 'not a question for the team');
   run(['plan', 'note', 'yes'], gregHuman);
   assert.equal(loadPlan(root, id).questions.length, 1, "Greg's yes does not answer Lea's coordinator's question");
   run(['plan', 'note', 'yes, staff too'], leaHuman);
-  assert.equal(loadPlan(root, id).questions.length, 0);
+  st = loadPlan(root, id);
+  assert.deepEqual([st.questions.length, st.fquestions[q1.id].status, st.fquestions[q1.id].answer.message], [0, 'answered', 'yes, staff too']);
+  // asked again: the old one is replaced; dropped by its person with why: an answer for the coordinator
+  const q2 = run(['plan', 'ask', 'Which bursar?']).question.id;
+  const q3 = run(['plan', 'ask', 'Which bursar, Ann or Bo?', '--instead', q2]).question.id;
+  st = loadPlan(root, id);
+  assert.deepEqual([st.fquestions[q2].status, st.fquestions[q2].answer.replaced_by], ['dropped', q3]);
+  assert.deepEqual(st.questions.map((q) => q.question), [q3]);
+  assert.ok(humanAction(root, id, 'drop-question', { id: q3, message: 'Greg decides that' }).ok);
+  st = loadPlan(root, id);
+  assert.equal(st.questions.length, 0);
+  assert.ok(attentionFor(st, 'lead', 'coordinator', 'lead@example.test').some((a) => a.question === q3 && a.reason === 'dropped'), 'its coordinator is told why');
+  assert.ok(!attentionFor(st, 'hannibal-greg', 'coordinator', 'greg@example.test').some((a) => a.question));
 
-  // taking is a person's act; the former holder is told; giving is the holder's
-  assert.match(runFail(['take', 'T1'], greg).error, /your person's to decide/);
+  // taking over is a person's act; the former holder is told; giving is the holder's
+  assert.match(runFail(['take', 'T1', '--relay', 'take T1'], greg).error, /taking it over is greg's own decision/);
   run(['take', 'T1'], gregHuman);
   st = loadPlan(root, id);
   assert.deepEqual([st.tasks.T1.holder, st.tasks.T1.taken?.from], ['greg@example.test', 'lead@example.test']);
@@ -4818,18 +4848,20 @@ test('a shared plan: one person holds a task; only their coordinator handles it;
   run(['give', 'T1', 'lead@example.test'], greg);
   st = loadPlan(root, id);
   assert.deepEqual([st.tasks.T1.holder, st.tasks.T1.taken], ['lead@example.test', null], 'given back: nobody to tell');
-  // a feature-level task taken up by a person: theirs to hold
+  // a team task taken up by a person: theirs to hold
   assert.ok(humanAction(root, id, 'task-for', { task: 'T3', for: 'lead@example.test' }).ok);
   assert.equal(loadPlan(root, id).tasks.T3.holder, 'lead@example.test');
   // the coordinator's prompt: whose it is, with no list of people
   const { coordinatorPrompt } = await import('../src/prompts.mjs');
   const pr = coordinatorPrompt(st, 'new', 'hannibal-greg', 'greg@example.test');
   assert.match(pr, /You work for greg \(greg@example\.test\)/);
+  assert.match(pr, /nobody's until someone takes it/);
+  assert.ok(!/ask greg what they want to take on/.test(pr), 'no allocation question');
   assert.ok(!pr.includes('lead@example.test'), 'no list of the others');
   assert.ok(!coordinatorPrompt({ ...st, shared: null }, 'new', 'lead', 'lead@example.test').includes('This plan is shared'));
 });
 
-test('the whole feature leaves out another person\'s conversation with their coordinator (its plan questions, replies)', async () => {
+test('the whole plan leaves out another person\'s conversation with their coordinator (its plan questions, replies)', async () => {
   const { dir, run } = sandbox();
   const root = path.join(dir, '.atf');
   const id = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
@@ -4841,7 +4873,90 @@ test('the whole feature leaves out another person\'s conversation with their coo
   run(['plan', 'note', 'Greg, which part do you take on?', '--kind', 'question', '--for', 'human'], { GIT_CONFIG_GLOBAL: gcfg, ATF_ACTOR: 'hannibal-greg' });
   run(['add', 'Emails', '--for', 'greg@example.test', '--assign', 'greg@example.test']);
   const a = attentionOf(NO_LIVENESS, { root, id, st: loadPlan(root, id), key: `${root}#${id}` });
-  assert.ok(!a.mine.some((x) => x.kind === 'plan-question'), 'not yours');
-  assert.ok(!a.others.some((x) => x.kind === 'plan-question'), "not the team's either");
+  assert.ok(!a.mine.some((x) => x.kind === 'coordinator-question'), 'not yours');
+  assert.ok(!a.others.some((x) => x.kind === 'coordinator-question'), "not the team's either");
   assert.ok(a.others.some((x) => x.task === 'T1'), 'his work stays in view');
+});
+
+test('a plan with open questions for the team is not finished, its tasks all done or not', async () => {
+  const { dir, run } = sandbox();
+  const root = path.join(dir, '.atf');
+  const id = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  const { loadPlan } = await import('../src/store.mjs');
+  const { driverInbox } = await import('../src/core.mjs');
+  run(['add', 'Requirements']);
+  run(['start', 'T1']);
+  run(['done', 'T1', '-m', 'gathered']);
+  const q = run(['question', 'ask', 'Staff loans too?']).question.id;
+  run(['plan', 'ask', 'Close the plan?']); // its coordinator's to its person: does not hold it open
+  assert.ok(!driverInbox(loadPlan(root, id)).some((i) => i.kind === 'finished'), 'an open question: not finished');
+  run(['question', 'answer', q, 'no']);
+  assert.ok(driverInbox(loadPlan(root, id)).some((i) => i.kind === 'finished'));
+});
+
+test("a coordinator's focus: a task as its implementation plan (its parts, checkpoint, documents, questions), knowing the whole plan", async () => {
+  const { dir, run, runFail } = sandbox({ outline: true }); // Lea (lead@example.test), her coordinator `lead`
+  const root = path.join(dir, '.atf');
+  const id = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  const { transact, loadPlan } = await import('../src/store.mjs');
+  const { attentionFor } = await import('../src/core.mjs');
+  const { focusCoordinator } = await import('../src/launch.mjs');
+  const { coordinatorPrompt } = await import('../src/prompts.mjs');
+  transact(root, id, { id: 'lead', role: 'coordinator', person: 'lead@example.test' }, () => [{ type: 'plan.shared', data: { kind: 'test' } }]);
+  run(['add', 'Fees']); // T1: nobody's
+  run(['add', 'Emails', '--for', 'lead@example.test']); // T2: Lea's, her plan coordinator's
+  run(['take', 'T1', '--relay', 'I take the fees']);
+  const name = focusCoordinator(loadPlan(root, id), root, 'T1');
+  assert.equal(name, 'lead-t1');
+  const fc = { ATF_ACTOR: name, ATF_FOCUS: 'T1' };
+
+  // it shapes its task: parts (its holder's), then deeper; the plan too, when asked
+  run(['add', 'Fee table', '--parent', 'T1'], fc);
+  run(['add', 'Rates', '--parent', 'T1.1'], fc);
+  run(['add', 'Staff loans', '--desc', 'a new topic, found on the way'], fc); // T3: top level, nobody's
+  let st = loadPlan(root, id);
+  assert.deepEqual(['T1.1', 'T1.1.1', 'T3'].map((x) => st.tasks[x].holder), ['lead@example.test', 'lead@example.test', null]);
+  assert.equal(st.actors[name].focus, 'T1');
+
+  // its status: its task; --all: the whole plan
+  const s1 = execFileSync('node', [path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'bin', 'atf.mjs'), 'status'], { cwd: dir, env: { ...process.env, ATF_DIR: '', ATF_PLAN: '', NO_COLOR: '1', ATF_ROLE: 'coordinator', ...fc } }).toString();
+  assert.match(s1, /T1 Fees.*your focus/);
+  assert.ok(s1.includes('T1.1.1') && !s1.includes('Emails'), 'its subtree only');
+  assert.match(s1, /the plan: 3 top-level tasks/);
+
+  // its checkpoint is its task's; its documents folder too (promoted: the plan's)
+  run(['plan', 'checkpoint', 'rates waiting for the bursar'], fc);
+  st = loadPlan(root, id);
+  assert.deepEqual([st.tasks.T1.checkpoint?.message, st.checkpoint], ['rates waiting for the bursar', null]);
+  const docs = run(['plan', 'docs', '--path'], fc).dir;
+  assert.ok(docs.endsWith(path.join('docs', 'T1')));
+  fs.writeFileSync(path.join(docs, 'rates.md'), '# Rates\n');
+  run(['plan', 'docs', '--promote', 'rates.md'], fc);
+  assert.ok(fs.existsSync(path.join(path.dirname(docs), 'rates.md')) && !fs.existsSync(path.join(docs, 'rates.md')));
+
+  // its questions to its person: about its task
+  const q = run(['plan', 'ask', 'Which bursar?'], fc).question;
+  assert.deepEqual(q.links, [{ rel: 'raised-by', to: 'T1' }]);
+
+  // woken for its focus only; the plan's coordinator for the rest of its person's work
+  st = loadPlan(root, id);
+  const of = (actor, focus) => attentionFor(st, actor, 'coordinator', 'lead@example.test', focus).map((a) => a.task);
+  assert.ok(of(name, 'T1').includes('T1.1.1') && !of(name, 'T1').includes('T2'));
+  assert.ok(of('lead').includes('T2') && !of('lead').some((x) => x?.startsWith('T1')), "the plan's coordinator leaves T1 to its own");
+  // the person's words on the plan: for the plan's coordinator; on the task: for the task's
+  run(['plan', 'note', 'also think of staff'], { ATF_ACTOR: 'human', ATF_ROLE: '' });
+  run(['note', 'T1.1', 'rates from the bursar'], { ATF_ACTOR: 'human', ATF_ROLE: '' });
+  st = loadPlan(root, id);
+  const why = (actor, focus) => attentionFor(st, actor, 'coordinator', 'lead@example.test', focus).filter((a) => a.reason === 'human').map((a) => a.task);
+  assert.deepEqual(why(name, 'T1'), ['T1.1']);
+  assert.deepEqual(why('lead'), [null]);
+
+  // the prompt: its focus, the plan known
+  const pr = coordinatorPrompt(st, 'new', name, 'lead@example.test', 'T1');
+  assert.match(pr, /Your focus is T1 "Fees"/);
+  assert.match(pr, /ATF_FOCUS=T1/);
+  // started on another person's task: refused
+  const { launchCoordinator } = await import('../src/launch.mjs');
+  run(['add', 'Greg stuff', '--for', 'greg@example.test']);
+  assert.throws(() => launchCoordinator({ backend: { agents: () => new Map() }, root, planId: id, focus: 'T4', dryRun: true }), /T4 is greg's/);
 });

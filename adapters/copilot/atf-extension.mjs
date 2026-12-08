@@ -23,7 +23,7 @@ const LOG = process.env.ATF_COPILOT_LOG; // debugging: a file to log what the ex
 const log = (...a) => LOG && fs.appendFileSync(LOG, `${new Date().toISOString()} ${a.join(' ')}\n`);
 
 // as in adapters/pi/atf.ts
-const KIND_LABEL = { question: 'question', 'feature-question': 'question', 'your-review': 'review', review: 'review', 'plan-question': 'question', 'plan-reply': 'answered', finished: 'finished', failed: 'failed' };
+const KIND_LABEL = { question: 'question', 'plan-question': 'question', 'your-review': 'review', review: 'review', 'coordinator-question': 'question', 'plan-reply': 'answered', finished: 'finished', failed: 'failed' };
 /** The first sentence of an agent's message (they are asked to lead with one). */
 const firstSentence = (s, max = 110) => {
   const flat = String(s ?? '').replace(/\s+/g, ' ').trim();
@@ -82,10 +82,10 @@ export default async function run({ joinSession }) {
       const all = driverInbox(s).filter((i) => itemForMe(i, me));
       // the plan's own requests (its questions, "finished") are one entry, `plan`: one reply
       // in the chat answers all open plan questions
-      // (a feature-level question, Q2, is an entry of its own, as a task's: /peek Q2)
+      // (a plan question, Q2, is an entry of its own, as a task's: /peek Q2)
       const own = (i) => i.task || i.question;
       const planIts = all.filter((i) => !own(i));
-      const qs = planIts.filter((i) => i.kind === 'plan-question');
+      const qs = planIts.filter((i) => i.kind === 'coordinator-question');
       const items = all
         .filter((i, k) => own(i) || k === all.indexOf(planIts[0]))
         .map((i) => {

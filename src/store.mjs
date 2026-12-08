@@ -355,6 +355,8 @@ export function resolveActor(overrides = {}) {
     harness,
   };
   if (Object.keys(ctx).length) actor.ctx = ctx;
+  // a coordinator's focus: the task it coordinates as its implementation plan (its own)
+  if (own && env.ATF_FOCUS) actor.focus = env.ATF_FOCUS;
   return actor;
 }
 

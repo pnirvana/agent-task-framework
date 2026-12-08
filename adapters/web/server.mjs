@@ -284,7 +284,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
    * description beyond a line) left to /api/task when a task is opened; the plan's last
    * notes. A big plan is a few KB per task less on every refresh.
    */
-  const LITE = ['id', 'title', 'status', 'rollup_status', 'owner', 'assignee', 'reviewer', 'agent', 'parent', 'depth', 'path', 'children', 'deps', 'waiting_on', 'blocked_on', 'blocked_for', 'ready', 'steps', 'percent', 'last_message', 'acceptance', 'priority', 'labels', 'changes_requested', 'created_at', 'started_at', 'updated_at', 'finished_at', 'owner_person', 'reviewer_person', 'blocked_person', 'workspace', 'holder', 'taken', 'feature'];
+  const LITE = ['id', 'title', 'status', 'rollup_status', 'owner', 'assignee', 'reviewer', 'agent', 'parent', 'depth', 'path', 'children', 'deps', 'waiting_on', 'blocked_on', 'blocked_for', 'ready', 'steps', 'percent', 'last_message', 'acceptance', 'priority', 'labels', 'changes_requested', 'created_at', 'started_at', 'updated_at', 'finished_at', 'owner_person', 'reviewer_person', 'blocked_person', 'workspace', 'holder', 'taken', 'team'];
   const RUN_KINDS = new Set(['maven', 'tests', 'pipeline', 'build', 'deploy', 'wait']);
   const PLAN_DROP = new Set(['tasks', 'actors', 'reviews', 'questions', 'human_input', 'meta', 'session', 'notes', 'permissions']); // permissions: open ones come as attention
   function slimPlan(root, id) {
@@ -694,10 +694,11 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     });
 
   /** Start / resume / replace a coordinator: in a child process (a handoff can take minutes). */
-  const coordinate = (root, id, { fresh, kind, model, thinking }) =>
+  const coordinate = (root, id, { fresh, kind, model, thinking, focus }) =>
     new Promise((resolve) => {
       const opt = (flag, v) => (v ? [flag, String(v)] : []);
-      const args = [SESSIONS_CLI, 'coordinate', '--plan', id, ...(fresh ? ['--fresh'] : []), ...opt('--kind', kind), ...opt('--model', model), ...opt('--thinking', thinking)];
+      // (focus: a coordinator of that task, its implementation plan)
+      const args = [SESSIONS_CLI, 'coordinate', '--plan', id, ...(fresh ? ['--fresh'] : []), ...opt('--kind', kind), ...opt('--model', model), ...opt('--thinking', thinking), ...(typeof focus === 'string' && /^[\w.-]{1,40}$/.test(focus) ? ['--focus', focus] : [])];
       const env = childEnv({ ATF_DIR: root, ATF_SESSIOND_SOCKET: socket });
       for (const k of ['ATF_PLAN', 'ATF_ACTOR', 'ATF_ROLE', 'ATF_BACKEND']) delete env[k];
       execFile(process.execPath, args, { cwd: path.dirname(root), env, timeout: 300_000 }, (err, stdout, stderr) => {

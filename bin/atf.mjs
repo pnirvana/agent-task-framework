@@ -25,6 +25,8 @@ import {
   LINK_RELS,
   isQuestionId,
   notHeldBy,
+  inFocus,
+  focusesOf,
 } from '../src/core.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -131,7 +133,11 @@ Setup / plans
                                         launcher's config [sessions.<kind>] (herdr: [<kind>])
   atf plan checkpoint "<where the plan stands, what you wait for, what is next>"
                                         (coordinator) handoff to the next coordinator session
-  atf plan ask "<question>"             (coordinator) a question for the human about the whole plan
+  atf plan ask "<question>" [--instead Q3]
+                                        (coordinator) a question for your person (Q4: theirs
+                                        alone); answered, or by their next plan note; no
+                                        longer needed: atf question drop; asking again:
+                                        --instead the old one (dropped, replaced)
   atf plan reply "<answer or result>"   (coordinator) your answer to the human, in a sentence or
                                         two: for their information, shown with the plan until
                                         they read it (a turn the human started that ends with
@@ -152,7 +158,7 @@ Tasks (coordinator)
                                    --agent, --review, labels): pass what it needs
                   [--review]       must go to review before done (--review=false clears it)
                   [--reviewer human]  who must review it (default: the coordinator; implies --review)
-                  [--feature]      the team's, not part of anyone's work (docs/team-plans.md):
+                  [--team]         the team's, not part of anyone's work (docs/team-plans.md):
                                    for a person (--assign), or nobody's until someone takes it
                                    up; never dispatched or picked by \`atf next\` while nobody's
                   [--for PERSON]   a shared plan: the person who holds it (only their
@@ -166,8 +172,10 @@ Tasks (coordinator)
   atf give <task> <person|nobody>       a shared plan: who holds the task (only their
                                         coordinator starts, reviews, approves or ends it).
                                         A coordinator gives only what its person holds
-  atf take <task>                       you hold it now (a person's act, not a coordinator's:
-                                        taken from someone, they are told)
+  atf take <task> [--relay "<their words>"]
+                                        you hold it now (taken from someone: they are told).
+                                        A coordinator: only when its person told it to
+                                        (--relay, required), and only a nobody's task
 
 Tasks (worker)
   atf next [--package] [-m msg]         start next ready task: assigned to you, then inside your
@@ -205,16 +213,18 @@ Tasks (worker)
                                         coordinator: start a new agent for the task in its own
                                         session (herdr pane, or ATF's sessions); it is assigned
                                         the task and given its prompt
-  atf coordinate [plan] [--fresh] [--kind K]
+  atf coordinate [plan] [--focus T3] [--fresh] [--kind K]
                                         start the plan's coordinator (resumes its session;
-                                        --fresh: a new one, after a checkpoint handoff)
+                                        --fresh: a new one, after a checkpoint handoff).
+                                        --focus: a coordinator of its own for that task, its
+                                        implementation plan (one per task, as per plan)
   atf dispatch <task> [--name N] [--early]  coordinator: assign it and print the prompt for a
                                         subagent of your own harness (it adds --as N to atf commands)
   atf block <task> -m <reason> [--on T8,T9]
                                         needs a decision: a question for the coordinator (write
                                         a checkpoint first, then end). --on: blocked on other
                                         tasks; the coordinator restarts it when they are done
-  atf block <task> -m <reason> --on Q4  waits on a feature-level question; can go on once
+  atf block <task> -m <reason> --on Q4  waits on a plan question; can go on once
                                         it is answered (or dropped)
   atf block <task> --for human -m "<question>" [--recommend "<your view>"]
                                         (coordinator) escalate a question (or a failed task) to
@@ -240,8 +250,8 @@ Tasks (worker)
                                         As the human: a change request for the coordinator
   atf cancel | reopen | release <task> [-m msg]
 
-Feature-level questions (the team's, docs/team-plans.md; each answered on its own)
-  atf question ask "<question>" [--for WHO] [--link raised-by:T7]...
+Plan questions (the team's, docs/team-plans.md; each answered on its own)
+  atf question ask "<question>" [--for WHO] [--link raised-by:T7]... [--instead Q3]
                                         a question for the team: for a person, or nobody's
                                         until someone takes it up (Q1, Q2, …). Promoting a
                                         task's question: ask it here, linked raised-by the task
@@ -267,7 +277,7 @@ Permissions (an agent's harness asks whether it may run something; [approvals] r
 
 Viewing
   atf status [--watch]                  board summary (--watch: live-updating)
-  atf list [--status S] [--ready] [--mine] [--assignee WHO] [--feature]   (--mine includes your packages)
+  atf list [--status S] [--ready] [--mine] [--assignee WHO] [--team]   (--mine includes your packages)
   atf show <task>
   atf log [-n N] [--follow]
   atf plans [--all] [--closed]          active plans in this project / all known projects
@@ -315,7 +325,7 @@ Global flags
 `;
 
 // ---------- args ----------
-const BOOL = new Set(['add', 'json', 'force', 'follow', 'ready', 'mine', 'help', 'all', 'watch', 'package', 'closed', 'fresh', 'early', 'review', 'new', 'live', 'active', 'no-refresh', 'open', 'patch', 'session', 'feature', 'path', 'clear']);
+const BOOL = new Set(['add', 'json', 'force', 'follow', 'ready', 'mine', 'help', 'all', 'watch', 'package', 'closed', 'fresh', 'early', 'review', 'new', 'live', 'active', 'no-refresh', 'open', 'patch', 'session', 'team', 'path', 'clear']);
 const MULTI = new Set(['accept', 'dep', 'label', 'doc', 'link', 'repo']);
 const SHORT = { m: 'message', n: 'limit', h: 'help', j: 'json' };
 
@@ -520,8 +530,15 @@ function nextTaskId(state, parent = null) {
 
 /** An id as written by a person ("6.2", "t6") → the task's id, if there is one. */
 const canonId = (state, x) => (x && !state.tasks[x] ? [String(x).toUpperCase(), 'T' + x].find((y) => state.tasks[y]) ?? x : x);
-/** A task or a feature-level question (q4 → Q4). */
+/** A task or a plan question (q4 → Q4). */
 const canonItem = (state, x) => (x && /^q\d+$/i.test(String(x)) ? String(x).toUpperCase() : canonId(state, x));
+/** --instead Q3 (asking again): drops Q3, replaced by the new question `id`. */
+function insteadOf(state, id) {
+  if (FLAGS.instead === undefined) return [];
+  const q = state.fquestions[canonItem(state, String(FLAGS.instead))] ?? die(`--instead: unknown question ${FLAGS.instead}`);
+  if (q.status !== 'open') die(`--instead: ${q.id} is already ${q.status}`);
+  return [{ type: 'question.dropped', data: { id: q.id, message: `asked again as ${id}`, replaced_by: id } }];
+}
 /**
  * --link rel:ID ... (LINK_RELS; ID a task or a question): [{rel, to}]. `--link -` clears
  * them. `self`: the item being written (it links to nothing of its own).
@@ -562,8 +579,8 @@ function taskFieldsFromFlags(f, state, selfId) {
   }
   if (f.reviewer !== undefined) d.reviewer = f.reviewer === '-' || f.reviewer === '' ? null : f.reviewer;
   if (f.review !== undefined) d.review = !!f.review;
-  // the team's (docs/team-plans.md), not part of anyone's work: --feature=false takes it back
-  if (f.feature !== undefined) d.feature = !!f.feature;
+  // the team's (docs/team-plans.md), not part of anyone's work: --team=false takes it back
+  if (f.team !== undefined) d.team = !!f.team;
   const links = linksFromFlags(state, selfId);
   if (links) d.links = links;
   if (f.from !== undefined) {
@@ -625,7 +642,7 @@ function renderTaskLine(t, state, prefix = '') {
     const done = t.children.filter((c) => (state.tasks[c].rollup_status ?? state.tasks[c].status) === 'done').length;
     bits.push(dim(`[${done}/${leaves}${t.rollup_percent != null ? ` · ${t.rollup_percent}%` : ''}]`));
   }
-  if (t.feature) bits.push(yellow(t.owner ? 'feature' : "feature · nobody's yet"));
+  if (t.team) bits.push(yellow(t.owner ? 'team' : "team · nobody's yet"));
   const who = ownerLabel(t);
   if (who) bits.push(t.children.length && t.assignee ? `${who}${dim(' (package)')}` : who);
   if (t.status === 'in_progress' && t.percent != null) bits.push(yellow(`${t.percent}%`));
@@ -639,8 +656,10 @@ function renderTaskLine(t, state, prefix = '') {
 function breadcrumb(t, state) {
   return t.path.map((id) => `${id} ${state.tasks[id].title}`).join(' › ');
 }
-function renderStatus(state) {
+function renderStatus(state, focus = null) {
   view(state);
+  const ft = focus && state.tasks[focus];
+  if (ft) return renderFocusStatus(state, ft);
   const pct = Math.round(state.progress * 100);
   const width = 24;
   const fill = Math.round((pct / 100) * width);
@@ -653,7 +672,7 @@ function renderStatus(state) {
     '',
     ...treeRows(state).map((r) => renderTaskLine(state.tasks[r.id], state, r.prefix)),
   ].filter((l) => l !== null);
-  lines.push(...featureLines(state));
+  lines.push(...planLines(state));
   const attention = state.order
     .map((id) => state.tasks[id])
     // a task blocked --on other tasks just waits for them: not a matter for anyone
@@ -678,13 +697,41 @@ function renderStatus(state) {
   return lines.join('\n');
 }
 /**
- * The feature level (docs/team-plans.md): its open questions (its tasks are in the tree,
- * marked `feature`; atf list --feature lists them).
+ * A coordinator's focus (docs/team-plans.md): its task as its implementation plan, the
+ * task's subtree and what needs attention in it, then the rest of the plan in a line (--all: it all).
  */
-function featureLines(state) {
+function renderFocusStatus(state, ft) {
+  const ids = new Set(state.order.filter((id) => inFocus(state, id, ft.id)));
+  const leaves = [...ids].filter((id) => !state.tasks[id].children.length);
+  const done = leaves.filter((id) => state.tasks[id].status === 'done').length;
+  const lines = [
+    `${bold(`${ft.id} ${ft.title}`)} ${dim(`your focus, in plan "${state.title}" [${state.id}]`)} ${badge(ft.rollup_status ?? ft.status)}`,
+    ft.description && ft.description !== ft.title ? dim(`goal: ${ft.description.split('\n')[0].slice(0, 200)}`) : null,
+    ft.checkpoint?.message ? dim(`checkpoint: ${ft.checkpoint.message.split('\n')[0].slice(0, 200)}`) : null,
+    `${done} of ${leaves.length} done`,
+    '',
+    ...treeRows(state).filter((r) => ids.has(r.id)).map((r) => renderTaskLine(state.tasks[r.id], state, r.prefix)),
+  ].filter((l) => l !== null);
+  const attention = [...ids].map((id) => state.tasks[id]).filter((t) => (t.status === 'blocked' && !t.blocked_on.length && !t.answered) || t.status === 'review' || t.human_input?.length);
+  const asked = (state.questions ?? []).filter((q) => q.question && state.fquestions[q.question]?.links?.some((l) => l.to === ft.id));
+  if (attention.length || asked.length) {
+    lines.push('', bold('needs attention:'));
+    for (const q of asked) lines.push(`  ${bold(q.question)} ${red('question')}${magenta(' for your person')} ${q.message}`);
+    for (const t of attention) lines.push(`  ${t.id} ${badge(t.status)} ${t.human_input?.length ? magenta(`human input: ${t.human_input.map((n) => n.message).join(' | ')}`) : t.last_message || ''}`);
+  }
+  const top = state.order.filter((id) => !state.tasks[id].parent);
+  const open = (state.open_team_questions ?? []).length;
+  lines.push('', dim(`the plan: ${top.length} top-level task${top.length === 1 ? '' : 's'}${open ? `, ${open} open question${open === 1 ? '' : 's'}` : ''} (atf status --all)`));
+  return lines.join('\n');
+}
+/**
+ * The plan level (docs/team-plans.md): its open questions (its tasks are in the tree,
+ * marked `team`; atf list --team lists them).
+ */
+function planLines(state) {
   const qs = (state.open_questions ?? []).map((id) => state.fquestions[id]);
   if (!qs.length) return [];
-  return ['', bold('open questions (feature level):'), ...qs.map((q) => '  ' + renderQuestionLine(q))];
+  return ['', bold('open questions (plan level):'), ...qs.map((q) => '  ' + renderQuestionLine(q))];
 }
 function renderActorLine(a, state) {
   const owned = a.owned.map((id) => state.tasks[id]);
@@ -725,7 +772,7 @@ const harnessText = (h) =>
     ? ''
     : [h.kind, ...['coordinator', 'agent'].map((r) => (h[r] && Object.keys(h[r]).length ? `${r}: ${[h[r].model, h[r].thinking && `thinking ${h[r].thinking}`].filter(Boolean).join(', ')}` : null))].filter(Boolean).join(' · ');
 
-/** A feature-level question in one line: Q2 open for greg · the question · its links. */
+/** A plan question in one line: Q2 open for greg · the question · its links. */
 function renderQuestionLine(q) {
   const st = { open: yellow('open'), answered: green('answered'), dropped: dim('dropped') }[q.status];
   const links = (q.links ?? []).map((l) => `${l.rel} ${l.to}`).join(', ');
@@ -794,7 +841,7 @@ function renderPlan(state) {
   if (pnotes.length) L.push('', bold('plan notes:'), ...pnotes.slice(-10).map((n) => `  ${n.kind !== 'info' ? yellow(`[${n.kind}] `) : ''}${cyan(shown(n.actor, n.person))}: ${n.message}`));
   if (state.harness?.kind) L.push('', `${bold('harness:')} ${harnessText(state.harness)}`);
   if (state.session) L.push('', `${bold('coordinator session:')} ${cyan(shown(state.session.actor))} ${state.session.kind ?? ''} ${dim(state.session.ref)}`);
-  L.push(...featureLines(state));
+  L.push(...planLines(state));
   const settled = (state.forder ?? []).map((id) => state.fquestions[id]).filter((q) => q.status !== 'open');
   if (settled.length) L.push('', bold('settled questions:'), ...settled.map((q) => '  ' + renderQuestionLine(q)));
   L.push('', bold('structure:'), ...treeRows(state).map((r) => '  ' + renderTaskLine(state.tasks[r.id], state, r.prefix)));
@@ -850,7 +897,7 @@ function renderTask(t, state) {
   if (t.model || t.thinking) L.push(`model:    ${magenta([t.model, t.thinking && `thinking ${t.thinking}`].filter(Boolean).join(', '))} ${dim('(from the model menu: atf models)')}`);
   if (t.reviewer) L.push(`reviewer: ${magenta(t.reviewer)} ${dim('(must approve it, not the coordinator)')}`);
   else if (t.review) L.push(`review:   ${magenta('required')} ${dim(`(finish with atf review ${t.id} -m "what to check", not done)`)}`);
-  if (t.feature) L.push(`feature:  ${yellow(t.owner ? 'the team\'s' : 'the team\'s, nobody\'s yet')} ${dim('(feature level: not part of anyone\'s work)')}`);
+  if (t.team) L.push(`team:     ${yellow(t.owner ? 'the team\'s' : 'the team\'s, nobody\'s yet')} ${dim('(a person\'s to do, not part of anyone\'s work)')}`);
   if (t.origin) L.push(`follow-up of: ${t.origin} ${dim(state.tasks[t.origin]?.title ?? '')}`);
   if (!t.assignee && t.owner) L.push(`owner:    ${cyan(shown(t.owner))} ${dim(`(via package ${[...t.path].reverse().find((id) => state.tasks[id].assignee)})`)}`);
   if (t.followups?.length) L.push(`follow-ups:   ${t.followups.map((id) => `${id}(${state.tasks[id].status})`).join(', ')}`);
@@ -976,7 +1023,7 @@ function renderBrief(b) {
     return L.join('\n');
   }
   const t = b.task;
-  const label = { question: 'question', review: 'review', 'your-review': 'review for you', failed: 'failed', 'plan-question': 'plan question', 'plan-reply': 'the coordinator answered', finished: 'finished', task: t.status }[b.kind] ?? b.kind;
+  const label = { question: 'question', review: 'review', 'your-review': 'review for you', failed: 'failed', 'coordinator-question': 'your coordinator asks', 'plan-reply': 'the coordinator answered', finished: 'finished', task: t.status }[b.kind] ?? b.kind;
   L.push(`${t.path.length ? dim(t.path.join(' › ') + ' › ') : ''}${bold(t.id)} ${bold(t.title)}  ${magenta(label)}${b.for ? dim(' for ' + b.for) : ''}`);
   if (b.question) {
     const q = b.question;
@@ -1321,9 +1368,23 @@ const commands = {
     if (sub === 'docs') {
       // the plan's documents folder (docs/team-plans.md): whatever is written there is a plan document
       if (pos[0]) FLAGS.plan = pos[0];
-      const { root, planId } = ctx();
-      const dir = docsDir(root, planId);
+      const { root, planId, actor } = ctx();
+      const top = docsDir(root, planId);
+      // a coordinator with a focus: its task's own folder (docs/T3/); --all: the plan's.
+      // --promote <file>: one of the task's documents moved up to the plan's
+      const focus = !FLAGS.all && actor.focus ? actor.focus : FLAGS.task ? String(FLAGS.task) : null;
+      const dir = focus ? path.join(top, focus) : top;
       fs.mkdirSync(dir, { recursive: true });
+      if (FLAGS.promote) {
+        if (!focus) die('--promote: a document of a task (your focus, or --task T3) moves up to the plan');
+        const from = path.resolve(dir, String(FLAGS.promote));
+        if (!from.startsWith(dir + path.sep) || !fs.existsSync(from)) die(`--promote: no ${FLAGS.promote} in ${dir}`);
+        const to = path.join(top, path.relative(dir, from));
+        if (fs.existsSync(to)) die(`--promote: the plan already has ${path.relative(top, to)}`);
+        fs.mkdirSync(path.dirname(to), { recursive: true });
+        fs.renameSync(from, to);
+        return out({ ok: true, from, to }, `${path.relative(top, from)} → ${path.relative(top, to)} ${dim('(a document of the plan now)')}`);
+      }
       if (FLAGS.path) return out({ dir }, dir);
       const st = loadPlan(root, planId);
       const proj = path.dirname(root);
@@ -1395,7 +1456,26 @@ const commands = {
       const toReview = state.order.filter((id) => state.tasks[id].children.length && state.tasks[id].status === 'review' && before.tasks[id].status !== 'review');
       return out({ ok: true, review: toReview, ...(data.harness ? { harness: state.harness } : {}) }, `plan updated${data.harness ? ` · harness: ${harnessText(state.harness) || 'none (the launcher’s default)'}` : ''}${toReview.length ? `; in review now (their subtasks are done): ${toReview.join(', ')}` : ''}`);
     }
-    if (sub === 'note' || sub === 'ask' || sub === 'reply' || sub === 'checkpoint') {
+    if (sub === 'ask') {
+      // a coordinator's question to its person (docs/team-plans.md): a Q item of its own, for
+      // them alone; answered (or by their next note on the plan), dropped with a reason, or
+      // replaced (--instead Q3: that one is dropped)
+      const { root, planId, actor } = ctx();
+      const message = pos.join(' ') || FLAGS.message;
+      if (!message) die('usage: atf plan ask "<question>" [--instead Q3]');
+      if (!['coordinator', 'human'].includes(actor.role) && !FLAGS.force) die('atf plan ask is the coordinator\'s (as an agent: atf block <task> --for human -m "…")');
+      let id;
+      const { state } = transact(root, planId, actor, (st) => {
+        id = `Q${st.forder.length + 1}`;
+        const me = st.shared ? currentPerson(root)?.email ?? null : null;
+        // (a coordinator with a focus: about its task, linked to it)
+        const links = actor.focus && st.tasks[actor.focus] ? [{ rel: 'raised-by', to: actor.focus }] : [];
+        return [...insteadOf(st, id), { type: 'question.asked', data: { id, message, for: me ?? HUMAN, own: true, links } }];
+      });
+      const q = state.fquestions[id];
+      return out({ ok: true, question: q }, `${bold(id)} asked ${q.for === HUMAN ? 'the human' : shown(q.for)} ${dim(`(shown under "needs you"; their answer wakes you. No longer needed: atf question drop ${id} -m "<why>"; asking again: atf plan ask "…" --instead ${id})`)}`);
+    }
+    if (sub === 'note' || sub === 'reply' || sub === 'checkpoint') {
       // plan-level notes: `ask` = a question for the human about the whole plan;
       // `checkpoint` = where the plan stands (the coordinator's handoff to its next session)
       const { root, planId, actor } = ctx();
@@ -1403,12 +1483,20 @@ const commands = {
       const relay = sub === 'note' ? relayed(actor) : FLAGS.relay !== undefined ? die('--relay applies to plan note') : null;
       const message = pos.join(' ') || FLAGS.message || relay?.quote;
       if (!message) die(`usage: atf plan ${sub} "<text>"${sub === 'note' ? ' [--kind info|question|decision|warning|checkpoint] [--for human] [--relay "<the human\'s words>"]' : ''}`);
-      const kind = sub === 'ask' ? 'question' : sub === 'reply' ? 'reply' : sub === 'checkpoint' ? 'checkpoint' : FLAGS.kind || (relay ? 'decision' : 'info');
+      const kind = sub === 'reply' ? 'reply' : sub === 'checkpoint' ? 'checkpoint' : FLAGS.kind || (relay ? 'decision' : 'info');
       if (!NOTE_KINDS.includes(kind)) die(`--kind must be one of ${NOTE_KINDS.join(', ')}`);
-      const forWho = sub === 'ask' || sub === 'reply' ? 'human' : FLAGS.for;
+      const forWho = sub === 'reply' ? 'human' : FLAGS.for;
       if (forWho && !BLOCK_FOR.includes(forWho)) die(`--for must be one of ${BLOCK_FOR.join(', ')}`);
+      // a coordinator with a focus: its checkpoint is its task's (its implementation plan)
+      if (sub === 'checkpoint' && actor.focus) {
+        const st = loadPlan(root, planId);
+        if (st.tasks[actor.focus]) {
+          transact(root, planId, actor, () => [{ type: 'task.note', task: actor.focus, data: { kind: 'checkpoint', message } }]);
+          return out({ ok: true, task: actor.focus }, dim(`checkpoint on ${actor.focus} (your focus)`));
+        }
+      }
       transact(root, planId, actor, () => [{ type: 'plan.note', data: { kind, message, ...(forWho ? { for: forWho } : {}), ...(relay ? { relayed: relay } : {}) } }]);
-      return out({ ok: true }, sub === 'ask' ? `asked the human ${dim('(shown under "needs you"; their answer wakes the coordinator)')}` : sub === 'reply' ? `told the human ${dim('(for their information, shown with the plan until they read it)')}` : dim('ok'));
+      return out({ ok: true }, sub === 'reply' ? `told the human ${dim('(for their information, shown with the plan until they read it)')}` : dim('ok'));
     }
     if (sub === 'session') {
       // the coordinator's session, so the plan can be resumed with it (launchers record it)
@@ -1559,7 +1647,7 @@ const commands = {
   },
 
   question(pos) {
-    // feature-level questions (docs/team-plans.md): the team's, with an id (Q1); for a person
+    // plan questions (docs/team-plans.md): the team's, with an id (Q1); for a person
     // or nobody's until someone takes them up; each answered on its own
     const sub = pos.shift() || 'list';
     const { root, planId, actor } = ctx();
@@ -1579,13 +1667,13 @@ const commands = {
     if (sub === 'ask') {
       const message = pos.join(' ') || FLAGS.message;
       if (!message) die('usage: atf question ask "<question>" [--for WHO] [--link raised-by:T7]...');
-      if (!['coordinator', 'human'].includes(actor.role) && !FLAGS.force) die('feature-level questions are asked by a coordinator or a person (as an agent: ask your coordinator, atf block <task> -m "…")');
+      if (!['coordinator', 'human'].includes(actor.role) && !FLAGS.force) die('plan questions are asked by a coordinator or a person (as an agent: ask your coordinator, atf block <task> -m "…")');
       let id;
       const { state } = transact(root, planId, actor, (st) => {
         id = `Q${st.forder.length + 1}`;
         const links = linksFromFlags(st) ?? [];
         const who = forArg(FLAGS.for);
-        return [{ type: 'question.asked', data: { id, message, ...(who ? { for: who } : {}), links } }];
+        return [...insteadOf(st, id), { type: 'question.asked', data: { id, message, ...(who ? { for: who } : {}), links } }];
       });
       return out({ ok: true, question: state.fquestions[id] }, renderQuestionLine(state.fquestions[id]));
     }
@@ -1707,19 +1795,24 @@ const commands = {
   take(pos) {
     const { root, planId, actor } = ctx();
     if (!pos[0]) die('usage: atf take <task>');
-    // a person's act: a coordinator asks its person (atf-web: Take over, or atf take in a shell)
-    if (actor.role !== 'human') die(`taking a task is your person's to decide: ask them (atf-web: Take over, or \`atf take ${pos[0]}\` in their shell)`);
+    // a person takes a task, or their coordinator when they told it to (--relay: their words;
+    // nobody's only: taking one over from someone is the person's own act)
+    if (!['human', 'coordinator'].includes(actor.role)) die('a task is taken by a person or their coordinator: ask your coordinator');
+    const relay = relayed(actor);
+    if (actor.role === 'coordinator' && !relay) die(`taking a task is your person's decision: only when they told you to, with their words (\`atf take ${pos[0]} --relay "<their words>"\`); else leave it open (they take it in atf-web)`);
     const me = currentPerson(root)?.email;
     if (!me) die('ATF does not know who you are: set git user.email, or [person] in your ATF config');
     const { state } = transact(root, planId, actor, (st) => {
       const t = requireTask(st, pos[0]);
       if (!st.shared) die('only a shared plan has holders: everything here is yours');
-      if (t.holder === me) die(`${t.id} is already yours`);
-      return [{ type: 'task.held', task: t.id, data: { holder: me } }];
+      if (t.holder === me) die(`${t.id} is already ${actor.role === 'human' ? 'yours' : `${shown(me)}'s`}`);
+      if (TERMINAL.has(t.status)) die(`${t.id} is already ${t.status}`);
+      if (t.holder && actor.role !== 'human') die(`${t.id} is ${shown(t.holder)}'s: taking it over is ${shown(me)}'s own decision (atf-web: Take over, or \`atf take ${t.id}\` in their shell); or ask ${shown(t.holder)} to give it (atf give)`);
+      return [{ type: 'task.held', task: t.id, data: { holder: me, ...(relay ? { relayed: relay } : {}) } }];
     });
     view(state);
     const t = state.tasks[pos[0]];
-    out({ ok: true, task: t }, `${t.id} is yours now${t.taken ? ` (${shown(t.taken.from)} is told)` : ''}`);
+    out({ ok: true, task: t }, `${t.id} is ${actor.role === 'human' ? 'yours' : `${shown(me)}'s`} now${t.taken ? ` (${shown(t.taken.from)} is told)` : ''}`);
   },
 
   next() {
@@ -1730,7 +1823,7 @@ const commands = {
       // 1. tasks assigned to me, 2. unassigned tasks inside my work packages, 3. unowned tasks
       const mine = ready.filter((t) => t.assignee === actor.id);
       const pkg = ready.filter((t) => !t.assignee && t.owner === actor.id);
-      const free = ready.filter((t) => !t.owner && !t.feature); // the team's: taken up by a person, not picked
+      const free = ready.filter((t) => !t.owner && !t.team); // the team's: taken up by a person, not picked
       const pool = (mine.length ? mine : pkg.length ? pkg : FLAGS.package ? [] : free).sort((a, b) => (b.priority || 0) - (a.priority || 0));
       picked = pool[0];
       if (!picked) return [];
@@ -2217,7 +2310,7 @@ const commands = {
         for (const it of [...driverInbox(st), ...humanTasks(st, me)]) if (wanted(it)) items.push({ project: projectName(root), root, plan: id, plan_title: st.title, title: it.task ? st.tasks[it.task].title : null, ...it });
       }
     items.sort((a, b) => (a.kind === 'your-task') - (b.kind === 'your-task') || (a.ts || '').localeCompare(b.ts || ''));
-    const color = { permission: yellow, review: magenta, 'your-review': magenta, question: red, 'plan-question': red, 'feature-question': red, 'plan-reply': cyan, failed: red, finished: green, 'your-task': cyan };
+    const color = { permission: yellow, review: magenta, 'your-review': magenta, question: red, 'coordinator-question': red, 'plan-question': red, 'plan-reply': cyan, failed: red, finished: green, 'your-task': cyan };
     const line = (i) => `${(color[i.kind] || String)(i.kind.padEnd(16))} ${(i.for === 'coordinator' ? dim : magenta)(('for ' + (i.for === HUMAN && i.person && i.person !== currentPerson(i.root)?.email ? personName(i.person, meHere()) : String(i.for).includes('@') ? personName(i.for, meHere()) : i.for)).padEnd(16))} ${dim(i.project + ' / ' + i.plan_title)}  ${i.task ? bold(i.task) + ' ' + i.title : i.question ? bold(i.question) : ''}${i.kind === 'your-task' ? (i.waiting.length ? dim(` — ${i.waiting.join(', ')} wait${i.waiting.length === 1 ? 's' : ''} on it`) : '') : i.message ? dim(' — ' + i.message) : ''} ${dim(ago(i.ts))}`;
     out(items, items.map(line).join('\n') || 'inbox empty');
   },
@@ -2229,7 +2322,7 @@ const commands = {
     const state = loadPlan(root, planId);
     if (pos[0] && isQuestionId(canonItem(state, pos[0]))) {
       const q = state.fquestions[canonItem(state, pos[0])] ?? die(`unknown question: ${pos[0]}`);
-      return out({ kind: 'feature-question', question: q }, renderQuestion(q, state));
+      return out({ kind: 'plan-question', question: q }, renderQuestion(q, state));
     }
     const which = pos[0] && pos[0] !== 'plan' ? requireTask(state, pos[0]).id : null;
     const b = brief(state, which);
@@ -2320,9 +2413,11 @@ const commands = {
   },
 
   status() {
-    const { root, planId } = ctx();
+    const { root, planId, actor } = ctx();
     const state = loadPlan(root, planId);
-    if (!FLAGS.watch) return out(state, renderStatus(state));
+    // a coordinator with a focus: its task (--all: the whole plan)
+    const focus = !FLAGS.all && actor.focus && state.tasks[actor.focus] ? actor.focus : null;
+    if (!FLAGS.watch) return out(state, renderStatus(state, focus));
     const draw = () => process.stdout.write('\x1b[H\x1b[2J' + renderStatus(loadPlan(root, planId)) + '\n' + dim(`\nwatching ${planId} · ctrl+c to exit`) + '\n');
     draw();
     fs.watchFile(eventsPath(root, planId), { interval: 300 }, draw);
@@ -2340,8 +2435,8 @@ const commands = {
     if (FLAGS.ready) ts = ts.filter((t) => t.ready);
     if (FLAGS.mine) ts = ts.filter((t) => t.owner === actor.id);
     if (FLAGS.assignee) ts = ts.filter((t) => t.assignee === resolvePerson(FLAGS.assignee));
-    if (FLAGS.feature) ts = ts.filter((t) => t.feature);
-    const filtered = FLAGS.status || FLAGS.ready || FLAGS.mine || FLAGS.assignee || FLAGS.feature;
+    if (FLAGS.team) ts = ts.filter((t) => t.team);
+    const filtered = FLAGS.status || FLAGS.ready || FLAGS.mine || FLAGS.assignee || FLAGS.team;
     const prefixes = Object.fromEntries(treeRows(state).map((r) => [r.id, r.prefix]));
     // filtered lists lose the tree shape, so show each task's path instead
     const line = (t) => (filtered ? renderTaskLine(t, state) + (t.path.length ? dim(`  in ${t.path.join(' › ')}`) : '') : renderTaskLine(t, state, prefixes[t.id]));
@@ -2399,15 +2494,23 @@ const commands = {
       } catch {}
     };
     const seen = onlyNew || wake ? readSeen(root, planId, actor.id) : null;
-    const ALL_DONE = 'all tasks are finished: ask the human whether to close the plan (closing is their decision)';
-    if (onlyNew) registerWaiter(root, planId, actor.id);
     const now0 = loadPlan(root, planId);
+    // a coordinator with a focus (docs/team-plans.md): its task is its plan
+    const focus = actor.role === 'coordinator' && actor.focus && now0.tasks[actor.focus] ? actor.focus : null;
+    const ALL_DONE = focus
+      ? `all of ${focus}'s work is finished: check ${focus} against its goal, finish it (its review, or \`atf done ${focus}\`) and tell your person`
+      : 'all tasks are finished: ask the human whether to close the plan (closing is their decision)';
+    if (onlyNew) registerWaiter(root, planId, actor.id);
     // a shared plan: this coordinator is its person's (docs/team-plans.md, One person holds a
     // task); woken for what that person holds and says, told the rest as a summary
     const me = actor.role === 'coordinator' && now0.shared ? currentPerson(root)?.email ?? null : null;
     const heldHere = (st, id) => {
       const t = id && st.tasks[id];
-      return !me || !t || t.holder === me || (!t.holder && !t.feature);
+      if (!t) return true;
+      if (me && t.holder !== me) return false;
+      // its focus's subtree; without one, what is not another of its person's coordinators' focus
+      if (actor.role !== 'coordinator') return true;
+      return focus ? inFocus(st, id, focus) : !focusesOf(st, me, actor.id).some((f) => inFocus(st, id, f));
     };
     const ownWords = (e) => !me || e.actor?.person === me;
     // what others did meanwhile (not waking it): a line each, about people, not coordinators
@@ -2445,7 +2548,7 @@ const commands = {
       if (actor.role !== 'coordinator' || explicit) return null;
       let spoke = 0, answered = 0;
       for (const e of readEvents(root, planId)) {
-        const human = (e.actor?.id === HUMAN || e.data?.relayed?.from === HUMAN) && ownWords(e);
+        const human = (e.actor?.id === HUMAN || e.data?.relayed?.from === HUMAN) && ownWords(e) && (!focus || (e.task && inFocus(now0, e.task, focus)));
         if (human && ['task.note', 'plan.note', 'task.status', 'plan.status'].includes(e.type) && e.data?.kind !== 'seen') spoke = e.seq;
         else if (e.actor?.id === actor.id && ((e.type === 'plan.note' && ['reply', 'question'].includes(e.data?.kind)) || (e.type === 'task.status' && e.data?.status === 'blocked' && e.data?.for === 'human'))) answered = e.seq;
       }
@@ -2468,6 +2571,8 @@ const commands = {
         ...attention.map((a) =>
           a.reason === 'permission'
             ? (({ actor: who, text, intention, session } = st.permissions[a.permission]) => `${bold(a.permission)} ${yellow('permission')}  ${who}${a.task ? ` on ${a.task}` : ''} asks to run: ${text}${intention ? dim(` (${intention})`) : ''} ${dim(`— atf permission allow ${a.permission}${session ? ` [--session: ${session}]` : ''} | deny ${a.permission} -m "<why>" | human ${a.permission} (not yours to decide)`)}`)()
+            : a.question
+            ? `${bold(a.question)} ${magenta(a.reason)}  ${st.fquestions[a.question]?.message?.slice(0, 120) ?? ''} ${dim(`— ${a.reason}: ${st.fquestions[a.question]?.answer?.message ?? ''}`)}`
             : a.reason === 'human' && !a.task
             ? `${bold('plan')} ${magenta('human')}  ${st.notes.filter((n) => n.actor === HUMAN && (!me || n.person === me)).slice(-3).map((n) => n.message).join(' | ')} ${dim(`(${me ? shown(me) : 'the human'} wrote on the plan)`)}`
             : `${bold(a.task)} ${['ready', 'unblocked', 'dispatch'].includes(a.reason) ? green(a.reason) : magenta(a.reason)}${a.reason === 'changes' ? dim(' (see atf show: feedback)') : ''}  ${st.tasks[a.task]?.title ?? ''}${a.reason === 'unblocked' ? dim(` (was blocked on ${st.tasks[a.task].blocked_on.join(',')}: start a new agent for it)`) : ''}${a.reason === 'human' ? dim(` (the human wrote: ${st.tasks[a.task].human_input.map((n) => n.message).join(' | ').slice(0, 200)}; decide and act, then reply or note on the task)`) : ''}`,
@@ -2498,7 +2603,7 @@ const commands = {
         return finish(st, [], [], 'subagents do not wait: finish your task with `atf done`, `atf review` or `atf block` (write a checkpoint note first if work is left), then end. The coordinator starts a new agent when there is more to do.');
       // paused by the human: nothing to do until it is resumed (that event wakes it)
       if (st.status === 'paused') return;
-      const attention = attentionFor(st, actor.id, actor.role, me);
+      const attention = attentionFor(st, actor.id, actor.role, me, focus);
       // An event about a task counts as handled once this actor wrote anything about that
       // task afterwards (e.g. it was woken by a message and acted): do not repeat it.
       const ownLastOnTask = {};
@@ -2509,7 +2614,7 @@ const commands = {
           // a shared plan: another person's task, or another person's words, do not wake it
           (!e.task || heldHere(st, e.task) || st.tasks[e.task]?.owner === actor.id) &&
           (e.actor?.id !== HUMAN || ownWords(e)) &&
-          // a feature-level question: its asker's, or one its person is to answer
+          // a plan question: its asker's, or one its person is to answer
           (!me || !e.type.startsWith('question.') || [st.actors[st.fquestions[e.data?.id]?.actor]?.person, st.fquestions[e.data?.id]?.for].includes(me) || e.data?.id === undefined) &&
           // a dependency block (`block --on`) is the owner's business, not a decision for the coordinator
           ((isCoord && e.type === 'task.status' && ['done', 'failed'].includes(e.data?.status)) ||
@@ -2517,11 +2622,12 @@ const commands = {
             (isCoord && e.type === 'task.status' && e.data?.status === 'review' && !reviewRefusal(st.tasks[e.task] ?? { id: e.task }, actor)) ||
             (isCoord && e.type === 'task.status' && e.data?.status === 'blocked' && !e.data?.on?.length && e.data?.for !== 'human') ||
             (isCoord && e.type === 'plan.review') ||
-            // feature-level questions settled by someone else (a task may wait on one)
+            // plan questions settled by someone else (a task may wait on one)
             (isCoord && ['question.answered', 'question.dropped', 'question.reopened'].includes(e.type)) ||
             (isCoord && e.type === 'plan.status' && e.data?.status === 'active') ||
             // the human talks to the coordinator: answers, change requests, remarks (§12.5)
-            (isCoord && e.actor?.id === HUMAN && ['task.note', 'plan.note'].includes(e.type) && e.data?.kind !== 'seen') ||
+            // (one with a focus is talked to on its task, not on the plan)
+            (isCoord && e.actor?.id === HUMAN && ['task.note', 'plan.note'].includes(e.type) && e.data?.kind !== 'seen' && !(focus && e.type === 'plan.note')) ||
             // events on tasks this actor owns; an approval (done by someone else) leaves it
             // nothing to do, so it is not reported (cancel/fail by others are: stop working)
             (e.task && st.tasks[e.task]?.owner === actor.id && ['task.status', 'task.note', 'task.assigned', 'task.updated'].includes(e.type) && !(e.type === 'task.status' && e.data?.status === 'done'))),
@@ -2530,7 +2636,8 @@ const commands = {
       const lastStatus = {};
       for (const e of hits) if (e.type === 'task.status') lastStatus[e.task] = e.seq;
       const news = hits.filter((e) => e.type !== 'task.status' || lastStatus[e.task] === e.seq);
-      const allDone = isCoord && leaves(st).length && leaves(st).every((t) => TERMINAL.has(t.status));
+      const mine = focus ? leaves(st).filter((t) => inFocus(st, t.id, focus)) : leaves(st);
+      const allDone = isCoord && mine.length && mine.every((t) => TERMINAL.has(t.status)) && (focus ? st.tasks[focus].status !== 'done' : !st.open_team_questions?.length);
       if (onlyNew) {
         // wake for news, or for an attention item the last report did not have; the report
         // then lists everything that needs the actor, old and new
@@ -2633,11 +2740,11 @@ function onlyWhatIsHeld(cmd, pos) {
   const t = id && st.tasks[id];
   const me = currentPerson(root)?.email ?? null;
   const no = notHeldBy(st, t, me);
-  if (!no) return;
+  if (!no || (cmd === 'add' && no.why === 'nobody')) return; // a nobody's task: anyone adds parts (nobody's too)
   ROOT = root;
   VIEW = st;
-  if (no.why === 'nobody') die(`${t.id} is nobody's yet: a person takes it first (yours: \`atf take ${t.id}\` in their shell, or Take in atf-web). Until then it is the team's; you may add notes and questions to it.`);
-  die(`${t.id} is ${shown(no.holder)}'s: only their coordinator ${cmd === 'add' ? 'adds parts to it' : 'handles it'}. Add a note or a question to it, tell your person, or raise a feature-level item (atf question ask --link raised-by:${t.id}); ${shown(no.holder)} can give it away (atf give), or your person can take it over.`);
+  if (no.why === 'nobody') die(`${t.id} is nobody's yet: someone takes it first. ${shown(me)} takes it (atf-web: Take), or tells you to (\`atf take ${t.id} --relay "<their words>"\`). Until then it is the team's: you may add notes, questions and parts to it.`);
+  die(`${t.id} is ${shown(no.holder)}'s: only their coordinator ${cmd === 'add' ? 'adds parts to it' : 'handles it'}. Add a note or a question to it, tell your person, or raise a plan question (atf question ask --link raised-by:${t.id}); ${shown(no.holder)} can give it away (atf give), or your person can take it over.`);
 }
 
 // ---------- main ----------

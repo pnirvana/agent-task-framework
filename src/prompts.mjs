@@ -118,12 +118,43 @@ function sharedPart(s, person) {
   const who = person.split('@')[0];
   return (
     `This plan is shared: several people work on it, each with their own coordinator. You work for ${who} (${person}). Each task is held by one person; only their coordinator starts its agents, reviews, approves or ends it (ATF refuses the rest). ` +
-    `\`atf wait\` wakes you for what ${who} holds or says; others' work comes as an "elsewhere" summary, for your judgement. Ask ${who}, not the others; plan and add tasks only with ${who} (yours by default; \`--for <person>\` when ${who} decides a task is someone else's). Something of yours that affects another person's task: tell ${who}, or add a note or a feature-level question linked to it. If the plan is already being planned or worked on by others, do not plan the feature again: ask ${who} what they want to take on. `
+    `\`atf wait\` wakes you for what ${who} holds or says; others' work comes as an "elsewhere" summary, for your judgement. Ask ${who}, not the others. ` +
+    `A new top-level task is nobody's until someone takes it. People take tasks themselves (atf-web). Never take one unless ${who} tells you to: then \`atf take <task> --relay "<their words>"\`; likewise \`atf add --for <person>\` only when ${who} said whose it is. Do not ask ${who} which part they want to take on. Parts you add to a task go to its holder; anyone may add parts to a nobody's task (planning it, grooming it), and they stay nobody's. Taking over what someone else holds is ${who}'s own decision, never yours. ` +
+    `Something of yours that affects another person's task: tell ${who}, or add a note or a plan question linked to it. If the plan is already being planned or worked on by others, do not plan it again: work on what ${who} holds, and wait. `
   );
 }
 
-export function coordinatorPrompt(s, mode, name, person = null) {
+/**
+ * A coordinator with a focus (docs/team-plans.md, A coordinator's focus): a task, at any
+ * level, as its implementation plan, the way a coordinator works on a plan; it knows the
+ * whole plan and changes it when its person asks.
+ */
+function focusPart(s, t, person) {
   const plan = `--plan ${s.id}`;
+  const who = person ? person.split('@')[0] : 'the human';
+  return (
+    `Your focus is ${t.id} "${t.title}": that task is your implementation plan. Work on it as a coordinator works on a plan: shape and refine it (break it down into parts, \`atf add --parent ${t.id}\`, deeper as needed; a simple one needs none: one agent does it), start agents for its parts, review and finish them, and finish ${t.id} itself. ` +
+    `You also know the whole plan (\`atf status --all ${plan}\`, \`atf plan show ${plan}\`) and change it whenever ${who} asks: new top-level tasks, with their parts, when something new comes up. Outside your focus you only read and do what ${who} asks; other tasks have their own coordinators. ` +
+    `Your checkpoint is ${t.id}'s (\`atf plan checkpoint\` writes it there); your documents folder is ${t.id}'s own (\`atf plan docs ${plan}\`); a document the whole plan needs: \`atf plan docs --promote <file>\`. ` +
+    `Questions for ${who} about ${t.id}: \`atf plan ask\` (linked to ${t.id}) or, on a part, \`atf block <part> --for human\`; a question for the team, only when it is theirs to answer: \`atf question ask --link raised-by:${t.id}\`. ${who} talks to you on ${t.id} and its parts. `
+  );
+}
+
+export function coordinatorPrompt(s, mode, name, person = null, focus = null) {
+  const plan = `--plan ${s.id}`;
+  const ft = focus ? s.tasks?.[focus] : null;
+  if (ft) {
+    if (mode === 'resume')
+      return `[ATF] You are resumed as "${name}", the coordinator of ${ft.id} "${ft.title}" in plan "${s.title}" (${plan}). ${focusPart(s, ft, person)}${sharedPart(s, person)}Catch up: \`atf wait ${plan}\` reports what happened since your last wait, \`atf status ${plan}\` shows where ${ft.id} stands. Handle what needs you, then run \`atf wait ${plan}\` again (if it says you will be woken, end your turn). Follow the atf skill (coordinator part).`;
+    return (
+      `You are "${name}", the coordinator of task ${ft.id} "${ft.title}" in ATF plan "${s.title}" (${plan}), in a new session. Follow the atf skill, coordinator part: you make the decisions and start every subagent. ` +
+      focusPart(s, ft, person) +
+      sharedPart(s, person) +
+      `Get up to speed first: \`atf show ${ft.id} ${plan}\` (its goal, its checkpoint from your previous session), \`atf plan docs ${plan}\` (its documents), \`atf plan show ${plan}\` (the whole plan: goal, documents), then \`atf status ${plan}\`. ` +
+      (s.task_dirs ? `This plan uses task directories: a task you implement gets one, \`atf workspace <task> --repo <repository> ${plan}\`; agents for it and its subtasks start there. ` : '') +
+      `Temporary artifacts go in the plan's scratch folder (\`atf plan scratch ${plan} --path\`). Then handle what needs attention and run \`atf wait ${plan}\` (if it says you will be woken, end your turn; otherwise keep waiting in a loop). Your identity is set (ATF_ACTOR=${name}, ATF_ROLE=coordinator, ATF_FOCUS=${ft.id}).`
+    );
+  }
   if (mode === 'resume')
     return `[ATF] You are resumed as the coordinator of plan "${s.title}" (${plan}). ${sharedPart(s, person)}Catch up: \`atf wait ${plan}\` reports what happened since your last wait, \`atf status ${plan}\` shows where things stand. Handle what needs you, then run \`atf wait ${plan}\` again (if it says you will be woken, end your turn). Follow the atf skill (coordinator part).`;
   const listed = s.documents ?? s.docs ?? [];

@@ -387,7 +387,7 @@ failing to update it never fails a write.
 
 `driverInbox(plan)` lists what needs a decision (as opposed to `attentionFor`, which is per
 agent): tasks in `review`, question-blocks (blocked without `on` and not yet answered),
-`failed` tasks, open plan questions for the human (`plan-question`), and an active plan
+`failed` tasks, open plan questions for the human (`coordinator-question`), and an active plan
 whose tasks are all finished. Each item says `for` whom (`human`, `coordinator`, or a
 named reviewer); frontends show the human's, and the coordinator's too while no
 coordinator runs. Oldest first. Frontends may add harness signals (e.g. stalled agents).
@@ -465,8 +465,10 @@ when it concerns the whole plan:
   -m "<question, with its own summary and recommendation>"`. The task stays blocked;
   its block now names the human as recipient. A subagent's own question is a block
   for the coordinator (the default `--for coordinator`).
-- **Question about the whole plan:** `atf plan ask -m "…"` (a plan-level note of kind
-  `question` for the human).
+- **Question about the whole plan:** `atf plan ask -m "…"`: a question item (Q4, `own`:
+  for the coordinator's person alone), answered (`atf question answer`, or their next
+  plan note), or dropped with a reason by either side; asked again `--instead Q4`.
+  (Older plans: a plan-level note of kind `question` for the human.)
 - **Failed task the coordinator cannot resolve:** escalated like a question.
 
 **Tasks for the human** are not requests of this kind. Something only the human can do

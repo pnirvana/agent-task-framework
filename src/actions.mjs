@@ -42,11 +42,11 @@ export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'plan-seen', 
  *   allow      {id, session?}    an agent's permission request (src/permissions.mjs): it may run it
  *                                 (session: what the request names, for the rest of its session)
  *   deny       {id, message?}    it may not (the message: why, for the record)
- *   answer-question {id, message}  a feature-level question (Q2): answered (docs/team-plans.md)
+ *   answer-question {id, message}  a plan question (Q2): answered (docs/team-plans.md)
  *   question-for {id, for}       who it is for: an email, `human` (you), or null (nobody's)
  *   drop-question {id, message}  it no longer needs an answer (the message: why)
- *   task-for   {task, for}       a feature-level task (atf add --feature), or a person's: for a
- *                                 person (email, `human`), or nobody's again (null; feature ones)
+ *   task-for   {task, for}       a team task (atf add --team), or a person's: for a
+ *                                 person (email, `human`), or nobody's again (null; team ones)
  *   hold       {task, for}       a shared plan: who holds the task (only their coordinator
  *                                 handles it): `me` (take it over), a person's email (give
  *                                 it), or null (nobody's)
@@ -135,10 +135,10 @@ export function humanAction(root, planId, action, opts = {}, actor = humanActor(
       if (TERMINAL.has(t.status)) return { ok: false, message: `${t.id} is already ${t.status}` };
       const person = (x) => x === HUMAN || (typeof x === 'string' && x.includes('@'));
       // a person's work only: an agent's task is the coordinator's to hand out
-      if (!t.feature && !person(t.owner)) return { ok: false, message: `${t.id} is not a person's task (the coordinator hands it out)` };
+      if (!t.team && !person(t.owner)) return { ok: false, message: `${t.id} is not a person's task (the coordinator hands it out)` };
       const who = opts.for ? String(opts.for).trim().toLowerCase() : null;
       if (who && !person(who)) return { ok: false, message: `for whom? a person's email, not ${who}` };
-      if (!who && !t.feature) return { ok: false, message: `${t.id} is not a feature-level task: it cannot be nobody's` };
+      if (!who && !t.team) return { ok: false, message: `${t.id} is not a team task: it cannot be nobody's` };
       return write([{ type: 'task.assigned', task: t.id, data: { assignee: who } }], who ? `${t.id} is ${who === HUMAN ? 'yours' : `for ${who.split('@')[0]}`} now` : `${t.id} is nobody's now`);
     }
     case 'resolve-conflict': {

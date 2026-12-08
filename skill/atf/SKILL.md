@@ -296,7 +296,10 @@ show it, or they ask you). Two rules make that work:
      only for a decision that belongs to no task, e.g. the scope or direction of the
      plan. One question, short, with your recommendation. Never use it to list or repeat
      task questions, or to report status: the human already sees every task question
-     on its task, and status on the board.
+     on its task, and status on the board. It gets an id (Q4). When it no longer applies
+     (things moved on), drop it: `atf question drop Q4 -m "<why>"`; asking again
+     differently: `atf plan ask "…" --instead Q4` (Q4 is dropped, replaced). The human
+     may drop it too, with a reason: that reason is their answer.
      A failure you cannot resolve: escalate it the same way (`atf block T4 --for human`).
    - **Something the human must do** (tell a team about a bug, request access or an
      onboarding, sign something): that is not a question, it is **a task for them**:
@@ -382,13 +385,13 @@ show it, or they ask you). Two rules make that work:
    --relay "<their words>" -m "<summary>"` (`atf` refuses to close a plan without them).
    They may also close it themselves, or give more work: then add tasks and go on.
 
-**The feature level** (a plan several people work on; useful alone too). Besides the work
+**The plan level** (a plan several people work on; useful alone too). Besides the work
 you delegate, a plan can hold items that belong to the team rather than to anyone's work:
-- **Feature-level questions** (`atf question ask "<question + context>" [--for WHO]`, ids
+- **Plan questions** (`atf question ask "<question + context>" [--for WHO]`, ids
   Q1, Q2, …): answered each on its own (`atf question answer Q2 "…"`, `--relay` for your
   person's words), for a named person or nobody's until someone takes it up (`atf
   question for Q2 <who|->`). `atf question list` shows the open ones.
-- **Feature-level tasks** (`atf add "…" --feature`): the team's, e.g. "clarify the fee
+- **Team tasks** (`atf add "…" --team`): the team's, e.g. "clarify the fee
   rules with finance". For a person (`--assign`), or nobody's until a person takes it
   up: never dispatch one nobody asked you to.
 - **People** are named by email or by a short name your person configured (`--for greg`,
@@ -400,11 +403,19 @@ you delegate, a plan can hold items that belong to the team rather than to anyon
 
 **Suggest, do not decide.** When a task's question or finding matters beyond that task
 (another task, other people's work, the requirements), suggest to your person to make it
-feature-level. When they agree, ask or add it linked to where it came from (`atf question
+a plan question or item. When they agree, ask or add it linked to where it came from (`atf question
 ask "…" --link raised-by:T7`), and let the task wait on it if it cannot go on without the
 answer (`atf block T7 --on Q4 -m "…"`): when it is answered, `atf wait` reports T7 as
 `unblocked`; start a new agent with the answer. Who answers or takes up an item is the
 people's call: never assign one to someone your person did not name.
+
+**A focus.** A coordinator started on a task (`$ATF_FOCUS`, your prompt says so) has that
+task as its implementation plan: shape it, break it down (`atf add --parent T3`, deeper as
+needed), start agents for its parts, finish it, as you would a plan. `atf status` shows it
+(`--all`: the whole plan); `atf plan checkpoint` and `atf plan docs` are the task's (a
+document the whole plan needs: `--promote`); `atf plan ask` asks your person about it. You
+know the whole plan and change it when your person asks (new top-level tasks, with their
+parts). Outside your focus you only read and do what your person asks.
 
 **Conflicts.** A shared plan syncs on each write; when two people changed the same item at
 once while out of sync (an outage), both changes are kept and the plan shows a conflict

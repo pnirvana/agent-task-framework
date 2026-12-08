@@ -29,11 +29,11 @@ export function describe(it) {
       return `${it.task} in review${title}`;
     case 'failed':
       return `${it.task} failed: ${firstLine(it.message)}`;
-    case 'plan-question':
+    case 'coordinator-question':
       return `the coordinator asks you: ${firstLine(it.message)}`;
     case 'plan-reply':
       return `the coordinator answered: ${firstLine(it.message)}`;
-    case 'feature-question':
+    case 'plan-question':
       return `${it.question} for you: ${firstLine(it.message)}`;
     case 'conflict':
       return `${it.conflict}: ${firstLine(it.message)}`;

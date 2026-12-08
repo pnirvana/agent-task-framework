@@ -152,7 +152,7 @@ if (mode === 'sim')
   }
 
 console.log(`\n${mode === 'sim' ? 'Simulated' : 'Real-agent'} team demo · plan "Late fees" (${demo.plan}) · everything in ${dir}\n`);
-for (const x of webs) console.log(`  ${x.p.padEnd(5)} ${x.url}&lens=feature`);
+for (const x of webs) console.log(`  ${x.p.padEnd(5)} ${x.url}&lens=plan`);
 console.log(
   mode === 'sim'
     ? `\nOpen each in its own browser window. Lea's coordinator plans 7 tasks; agents start on both devpods.

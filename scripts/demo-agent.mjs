@@ -70,7 +70,7 @@ export const SCENARIO = [
     ],
   },
   { key: 'bursar', title: 'Ask the bursar for the fee amounts', who: 'lea', person: true, desc: 'The rules have placeholders: 0.20 per day for books, 0.50 for media. The bursar decides.' },
-  { key: 'office', title: 'Tell the student office about late fees', feature: true, desc: 'Once the rules are settled: whoever knows the student office best.' },
+  { key: 'office', title: 'Tell the student office about late fees', team: true, desc: 'Once the rules are settled: whoever knows the student office best.' },
   {
     key: 'docs', title: 'Docs and changelog', who: 'lea', deps: ['mail', 'page'], end: 'done',
     desc: 'The README\'s loans section and the changelog.',
@@ -263,7 +263,7 @@ async function coordinator() {
       for (const x of sc.accept ?? []) a.push('--accept', x);
       for (const d of sc.deps ?? []) a.push('--dep', ids[d]);
       if (sc.person) a.push('--assign', 'human');
-      if (sc.feature) a.push('--feature');
+      if (sc.team) a.push('--team');
       if (sc.who && !sc.person) a.push('--for', `${sc.who}@example.test`); // who holds it
       if (sc.end === 'review' || sc.end === 'review-human') a.push('--review');
       const r = await run(a, true);
@@ -284,7 +284,7 @@ async function coordinator() {
     if (!st) continue;
     const tasks = st.order.map((id) => st.tasks[id]);
     // what this devpod's person holds (an agent's work: not a person's own task)
-    const mine = (t) => t.holder === EMAIL && !t.children.length && !(byTitle(t.title) ?? {}).person && !t.feature;
+    const mine = (t) => t.holder === EMAIL && !t.children.length && !(byTitle(t.title) ?? {}).person && !t.team;
     const busy = tasks.filter((t) => mine(t) && t.status === 'in_progress').length;
     for (const t of tasks.filter(mine)) {
       const sc = byTitle(t.title) ?? {};
@@ -334,7 +334,7 @@ async function coordinator() {
       }
     }
     // the plan finished (the agents' part): said once, by the planner
-    const agents = tasks.filter((t) => !t.children.length && (byTitle(t.title) ?? {}).who && !(byTitle(t.title) ?? {}).person && !t.feature);
+    const agents = tasks.filter((t) => !t.children.length && (byTitle(t.title) ?? {}).who && !(byTitle(t.title) ?? {}).person && !t.team);
     if (ME === PLANNER && agents.length && agents.every((t) => t.status === 'done') && !done.has('finished')) {
       done.add('finished');
       await think(['All agent work is done.']);
