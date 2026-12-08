@@ -3077,6 +3077,25 @@ process.stdin.on('data', (d) => process.stdout.write('got ' + JSON.stringify(Str
     call({ op: 'remove', id });
     assert.throws(() => call({ op: 'input', id, data: 'x' }), /no session/);
 
+    // a program asking for the terminal's colours while nobody watches: the cockpit's theme answers
+    const { answerColors } = await import('../src/termcolors.mjs');
+    const cut = answerColors('x\x1b]11;');
+    assert.deepEqual(cut, { answer: '', rest: '\x1b]11;' }, 'a question cut off waits for its end');
+    const pal = { background: '112233', red: 'aabbcc' };
+    assert.equal(answerColors(`${cut.rest}?\x07\x1b]4;1;?;99;?\x1b\\`, () => pal).answer, '\x1b]11;rgb:1111/2222/3333\x07\x1b]4;1;rgb:aaaa/bbbb/cccc\x1b\\');
+    const cfgDir = path.join(process.env.XDG_CONFIG_HOME || env.XDG_CONFIG_HOME, 'atf');
+    assert.ok(cfgDir.startsWith(dir), 'never the real config');
+    const cfgFile = path.join(cfgDir, 'config.toml');
+    const cfgWas = fs.existsSync(cfgFile) ? fs.readFileSync(cfgFile, 'utf8') : null;
+    fs.mkdirSync(cfgDir, { recursive: true });
+    fs.writeFileSync(cfgFile, '[web]\ntheme = "latte"\n');
+    const asked = path.join(dir, 'asked.txt');
+    const q = call({ op: 'create', name: 'ask', argv: ['/bin/sh', '-c', `stty -echo -icanon min 1; printf '\\033]11;?\\007'; dd bs=1 count=24 of='${asked}' 2>/dev/null`], cwd: dir, env: process.env });
+    assert.ok(await until(() => call({ op: 'list' }).list.find((x) => x.id === q.id)?.exited), 'it got an answer');
+    assert.equal(fs.readFileSync(asked, 'utf8'), '\x1b]11;rgb:efef/f1f1/f5f5\x07');
+    call({ op: 'remove', id: q.id });
+    cfgWas == null ? fs.rmSync(cfgFile) : fs.writeFileSync(cfgFile, cfgWas);
+
     // atf spawn: with the daemon running and no herdr, the sessions backend starts the agent
     assert.match(atf(['spawn', 'T1', '--dry-run']), /T1 → w-t1 \(fake\): fresh/);
     assert.match(atf(['spawn', 'T1']), /T1 → w-t1 \(fake, fresh\) in session/);

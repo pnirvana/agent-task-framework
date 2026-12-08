@@ -152,6 +152,8 @@ shown and the terminal.
   herdr's, and a project's (its harness). A change applies at once; the file keeps its comments.
 - **Themes:** Catppuccin (four flavours), IntelliJ IDEA's (Dark, Light, Darcula, classic Light),
   Dracula, One Dark, Nord, Gruvbox, Solarized; Settings › Yours › Theme, or `>theme` in the search.
+  An agent that asks its terminal for its colours when it starts (opencode) gets the theme's, also
+  when nobody has its terminal open.
 - **The details, wider** (`f` or ⤢): over all the panels; the terminal stays.
 
 ## Workspaces: Files, and your own
