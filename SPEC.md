@@ -391,6 +391,10 @@ agent): tasks in `review`, question-blocks (blocked without `on` and not yet ans
 whose tasks are all finished. Each item says `for` whom (`human`, `coordinator`, or a
 named reviewer); frontends show the human's, and the coordinator's too while no
 coordinator runs. Oldest first. Frontends may add harness signals (e.g. stalled agents).
+The finished plan is held back while its coordinator may still add tasks (the next ones
+often depend on the last result): while it works, for 15 s after it went idle or the plan
+changed, and while a question to the human or the human's input is open (`closeDue` in
+`src/attention.mjs`). Without a running coordinator it shows at once.
 `planSummary(plan)` gives the per-plan row for overviews. CLI: `atf plans [--all]`,
 `atf inbox [--all]`, `atf projects`.
 
@@ -644,7 +648,8 @@ atf plan status completed --relay "yes, close it" -m "<summary>"   # closing the
 
 Closing a plan (`completed`, `failed`, `cancelled`) is the human's decision: an agent
 (the coordinator) is refused without `--relay` and asks instead; `atf wait` reports a
-plan whose tasks are all finished as "ask the human whether to close the plan". The
+plan whose tasks are all finished as "add the next tasks if the results call for more,
+else ask the human whether to close the plan". The
 human closes it directly too (board `c`, or the CLI as `human`).
 
 - The event's actor stays the coordinator (it wrote it); `data.relayed = {from: "human",

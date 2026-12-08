@@ -354,7 +354,10 @@ show it, or they ask you). Two rules make that work:
    session (after a restart, or a deliberate fresh start when your context grew large)
    starts from it: read the documents (`atf plan show` lists them), the checkpoint, `atf
    status`, then handle `atf wait`.
-9. **Close: the human decides.** When all tasks are finished (`atf wait` says so), do not
+9. **Close: the human decides.** When all tasks are finished (`atf wait` says so), first
+   check whether the plan is: if the next tasks depended on the last result, add them now,
+   in the same turn (once you are idle, the human is asked whether to close the plan); if
+   what comes next is the human's choice, ask them (`atf plan ask`). Otherwise do not
    close the plan yourself. Fold the decisions made during execution (`atf plan show`
    lists them) into `design.md` where they matter beyond this plan, write a plan
    checkpoint, then ask the human in your chat whether to close it (they also see the plan

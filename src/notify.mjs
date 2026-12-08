@@ -34,7 +34,7 @@ export function describe(it) {
     case 'plan-reply':
       return `the coordinator answered: ${firstLine(it.message)}`;
     case 'finished':
-      return 'all tasks finished: close the plan';
+      return 'all tasks finished: more work, or close the plan?';
     case 'no-coordinator':
       return 'no coordinator running: start one (board: s)';
     case 'coordinator':

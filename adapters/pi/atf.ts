@@ -23,6 +23,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Text, matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { driverInbox, humanTasks, brief } from "../../src/core.mjs";
+import { closeDue } from "../../src/attention.mjs";
 import { loadPlan, eventsPath } from "../../src/store.mjs";
 import { writeAgentStatus } from "../../src/live.mjs";
 
@@ -89,6 +90,7 @@ export default function (pi: any) {
 	// ---------------------------------------------------------------- wake
 	let child: ChildProcess | null = null;
 	let idle = true;
+	let idleAt = Date.now();
 	// set only when it changes: every set re-renders pi's footer
 	let lastStatus: string | undefined;
 	const status = (text?: string) =>
@@ -170,7 +172,7 @@ export default function (pi: any) {
 		} catch {
 			planState = null;
 		}
-		const its = planState ? driverInbox(planState).filter((i: any) => i.for === "human") : [];
+		const its = planState ? driverInbox(planState).filter((i: any) => i.for === "human" && (i.kind !== "finished" || closeDue(planState, { status: idle ? "idle" : "working", since: idleAt }))) : [];
 		todos = planState ? humanTasks(planState) : [];
 		// the plan's own requests (its questions, "finished") are one entry, `plan`: one reply
 		// in the chat answers all open plan questions
@@ -783,6 +785,7 @@ export default function (pi: any) {
 		ctxRef = ctx;
 		idle = false;
 		reportStatus("working");
+		refresh(); // "finished" goes while it works: it may add the next tasks
 		stopWait(); // the agent works (the human prompted it, or it was woken): it reads the plan itself
 		if (expanded) {
 			expanded = null; // the message was sent
@@ -792,6 +795,7 @@ export default function (pi: any) {
 	pi.on("agent_settled", async (_e: any, ctx: any) => {
 		ctxRef = ctx;
 		idle = true;
+		idleAt = Date.now();
 		reportStatus("idle");
 		refresh();
 		startWait();

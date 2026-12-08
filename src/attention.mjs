@@ -31,6 +31,21 @@ export function notBegun(st, actorId, started = null) {
   return st.order.map((id) => st.tasks[id]).find((t) => (t.owner === actorId || t.assignee === actorId) && !t.children.length && !TERMINAL.has(t.status) && !['in_progress', 'review'].includes(t.status)) ?? null;
 }
 
+export const CLOSE_MS = 15_000; // all tasks finished and the coordinator idle this long => ask about closing
+
+/**
+ * All tasks are finished: ask the human whether to close the plan now? Often the next tasks
+ * depend on the last one's result, and the coordinator is about to add them: not while it
+ * works, has only just gone idle (or is about to be woken by that result), has a question
+ * open for the human, or has not handled what the human wrote. `live`: the coordinator's
+ * agent {status, since}; null: none runs, nobody adds tasks.
+ */
+export function closeDue(st, live, now = Date.now()) {
+  if (!live) return true;
+  if (!idle(live) || st.questions?.length || st.human_input?.length || st.order.some((id) => st.tasks[id].human_input?.length)) return false;
+  return now - Math.max(live.since ?? 0, Date.parse(st.updated_at) || 0) > CLOSE_MS;
+}
+
 /** No liveness source: nothing is known to run, every actor counts as local. */
 export const NO_LIVENESS = { known: false, local: () => true, agent: () => null };
 
@@ -60,10 +75,13 @@ export function coordinatorOf(lv, st) {
   return { id, live: id ? liveAgent(lv, st, id) : null, away: !!id && elsewhere(lv, st, id) };
 }
 
-/** driverInbox plus stalled agents (needs liveness). p: {root, id, st}. */
+/** driverInbox plus stalled agents, less a `finished` that is not due yet (needs liveness). p: {root, id, st}. */
 export function inboxOf(lv, p) {
   if (p.st.status === 'paused') return [];
-  const items = driverInbox(p.st).map((it) => ({ ...it, root: p.root, plan: p.id, st: p.st }));
+  const coord = coordinatorOf(lv, p.st);
+  // (a coordinator elsewhere: what it does is unknown, only when the plan last changed)
+  const due = closeDue(p.st, coord.live ?? (coord.away ? { status: 'idle', since: 0 } : null));
+  const items = driverInbox(p.st).filter((it) => it.kind !== 'finished' || due).map((it) => ({ ...it, root: p.root, plan: p.id, st: p.st }));
   for (const tid of p.st.order) {
     const t = p.st.tasks[tid];
     if (t.status !== 'in_progress' || t.children.length || !t.owner) continue;

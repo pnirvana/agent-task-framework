@@ -1792,7 +1792,7 @@ const commands = {
       } catch {}
     };
     const seen = onlyNew || wake ? readSeen(root, planId, actor.id) : null;
-    const ALL_DONE = 'all tasks are finished: ask the human whether to close the plan (closing is their decision)';
+    const ALL_DONE = 'all tasks are finished: if the results call for more work in this plan, add the next tasks now; if what comes next is the human\'s choice, ask them (atf plan ask); else ask the human whether to close the plan (closing is their decision)';
     if (onlyNew) registerWaiter(root, planId, actor.id);
     const now0 = loadPlan(root, planId);
     // Where to report from. Explicit --since wins. Otherwise (default mode) from this

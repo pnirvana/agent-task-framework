@@ -239,7 +239,7 @@ function planPage(tab, p) {
   for (const it of p.attention?.mine ?? []) {
     if (it.kind === 'plan-question') out.push(h('div', { class: 'card ask' }, h('h3', {}, 'Question for you'), prose(it.message), h('p', { class: 'meta' }, `${it.actor} · ${ago(it.ts)} ago`), h('div', { class: 'toolbar' }, btn({ label: 'Answer', primary: true, run: () => compose(tab, 'plan-note', p, null, 'Your answer, for the coordinator', { button: 'Send answer' }) }))));
     if (it.kind === 'plan-reply') out.push(h('div', { class: 'card review' }, h('h3', {}, 'The coordinator answered'), prose(it.message), h('p', { class: 'meta' }, `${it.actor} · ${ago(it.ts)} ago`), h('div', { class: 'toolbar' }, btn({ label: 'Seen', primary: true, run: () => ctx.act('plan-seen', p).then((ok) => ok && ctx.refreshTab(tab)) }), btn({ label: 'Reply', run: () => compose(tab, 'plan-note', p, null, 'Your message, for the coordinator', { button: 'Send' }) }))));
-    if (it.kind === 'finished') out.push(h('div', { class: 'card review' }, h('h3', {}, 'All tasks finished'), h('p', {}, 'Every task is done, failed or cancelled. Close the plan when you are satisfied.')));
+    if (it.kind === 'finished') out.push(h('div', { class: 'card review' }, h('h3', {}, 'All tasks finished'), h('p', {}, 'Every task is done, failed or cancelled. Close the plan when you are satisfied, or ask its coordinator for more.')));
     if (it.kind === 'no-coordinator') out.push(h('div', { class: 'card fail' }, h('h3', {}, 'No coordinator runs'), h('p', {}, 'Nobody decides or starts anything for this plan. Start its coordinator: it resumes its last session, or starts fresh from the plan checkpoint.')));
   }
   if (p.open)

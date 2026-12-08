@@ -75,7 +75,7 @@ export default async function run({ joinSession }) {
     if (!arm) return { arm, items: [] };
     try {
       const s = loadPlan(arm.root, arm.plan);
-      const all = driverInbox(s).filter((i) => i.for === 'human');
+      const all = driverInbox(s).filter((i) => i.for === 'human' && !(i.kind === 'finished' && busy)); // (busy: it may be adding the next tasks)
       // the plan's own requests (its questions, "finished") are one entry, `plan`: one reply
       // in the chat answers all open plan questions
       const planIts = all.filter((i) => !i.task);

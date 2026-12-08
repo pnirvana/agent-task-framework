@@ -34,7 +34,7 @@ const NEED = {
   failed: ['✗', 'failed'],
   review: ['◎', 'for the coordinator to review'],
   stale: ['◌', 'its agent is idle, the task still in progress'],
-  finished: ['●', 'all tasks finished: close the plan'],
+  finished: ['●', 'all tasks finished: more work, or close the plan?'],
   'your-task': ['☐', 'your task'],
 };
 const RANK = Object.fromEntries(Object.keys(NEED).map((k, i) => [k, i]));
@@ -1661,10 +1661,10 @@ function renderRail() {
 // per task in progress. Cards keep their size and place (the plan's order): only their
 // content changes. What waits for someone is in Needs you, not here.
 const currentWork = (st) => st.order.map((id) => st.tasks[id]).filter((t) => !t.children.length && t.status === 'in_progress');
-function idleReason(st) {
+function idleReason(st, coord) {
   const leaves = st.order.map((id) => st.tasks[id]).filter((t) => !t.children.length);
   if (!leaves.length) return 'no tasks yet';
-  if (leaves.every((t) => ['done', 'failed', 'cancelled'].includes(t.status))) return 'all tasks finished';
+  if (leaves.every((t) => ['done', 'failed', 'cancelled'].includes(t.status))) return `all tasks finished${st.status === 'active' && coord === 'working' ? ': the coordinator is at work on what comes next' : ''}`;
   if (st.status === 'paused') return 'paused';
   const n = (f) => leaves.filter(f).length;
   const bits = [];
@@ -1836,7 +1836,7 @@ function renderFlight() {
         ),
         partsOf(p) ?? '',
         st.checkpoint?.message ? h('div', { class: 'stand', title: `${st.checkpoint.message}\n— ${st.checkpoint.actor}, ${ago(st.checkpoint.ts)} ago` }, h('span', { class: 'lbl' }, 'Where it stands'), first(mdPlain(st.checkpoint.message), 240)) : '',
-        work.length ? workGroups(p, work) : h('div', { class: 'why' }, idleReason(st)),
+        work.length ? workGroups(p, work) : h('div', { class: 'why' }, idleReason(st, ca?.status)),
       ),
     );
   }

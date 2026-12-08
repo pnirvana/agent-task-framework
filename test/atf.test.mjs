@@ -1016,8 +1016,10 @@ test('herdr notifications: once per item that needs the human; terminal toast, b
     run(['done', 'T1', '-m', 'approved'], { ATF_ACTOR: 'human', ATF_ROLE: 'human' });
     run(['done', 'T2', '-m', 'ok']);
     fs.writeFileSync(tty, '');
-    r = tick();
-    assert.deepEqual(r.items.map((i) => i.text), ['all tasks finished: close the plan']);
+    assert.deepEqual(tick().items, [], 'the coordinator works: it may add the next tasks');
+    fs.writeFileSync(tty, '');
+    r = tick(idx()); // none runs: nobody adds any
+    assert.deepEqual(r.items.map((i) => i.text), ['all tasks finished: more work, or close the plan?']);
     assert.match(fs.readFileSync(tty, 'utf8'), /777;notify;ATF · Test plan;all tasks finished/);
     run(['plan', 'status', 'completed', '-m', 'done', '--relay', 'close it']);
     fs.writeFileSync(tty, '');
@@ -1206,7 +1208,7 @@ test('e2e findings: review permissions, answered questions, fresh is one-shot, p
   run(['done', 'T2', '-m', 'approved']);
   // closing the plan is the human's decision: the coordinator asks, then records their words
   const w = run(['wait', '--timeout', '200']);
-  assert.match(w.note, /all tasks are finished: ask the human whether to close the plan/);
+  assert.match(w.note, /all tasks are finished: .*add the next tasks now; .*ask the human whether to close the plan/);
   assert.match(runFail(['plan', 'status', 'completed']).error, /closing the plan is the human's decision: ask them/);
   assert.equal(run(['status']).status, 'active');
   run(['plan', 'status', 'completed', '--relay', 'yes, close it']);
@@ -2898,6 +2900,32 @@ test('attention: what needs the human, from any liveness source (src/attention.m
   a = attentionOf(fake({}, (actor) => actor.id !== 'lead'), p);
   assert.ok(a.coord.away && a.queued.some((x) => x.task === 'T1'));
   assert.deepEqual(kinds(a).filter((k) => k.startsWith('no-')), []);
+});
+
+test('attention: a plan whose tasks are all finished is asked about only once its coordinator adds no more', async () => {
+  const { attentionOf, NO_LIVENESS, CLOSE_MS } = await import('../src/attention.mjs');
+  const root = path.join(os.tmpdir(), 'atf-attention-nowhere', '.atf');
+  const lead = { id: 'lead', role: 'coordinator' };
+  // the last task was finished `age` ms ago; then `more` events
+  const plan = (age, ...more) => {
+    const evs = [['plan.created', undefined, { title: 'P', coordinator: 'lead' }], ['task.created', 'T1', { title: 'spike' }], ['task.status', 'T1', { status: 'done' }], ...more];
+    const st = fold(evs.map(([type, task, data, actor = lead], i) => ({ v: 1, seq: i + 1, ts: new Date(Date.now() - age + i).toISOString(), plan: 'p', type, task, actor, data })));
+    st.root = root;
+    return { root, id: 'p', st, key: 'k' };
+  };
+  const lv = (status, age, local = true) => ({ known: true, local: () => local, agent: () => (status ? { status, since: Date.now() - age, handle: 's' } : null) });
+  const asks = (l, p) => attentionOf(l, p).mine.some((x) => x.kind === 'finished');
+  const long = CLOSE_MS + 5000;
+  assert.equal(asks(lv('working', long), plan(long)), false, 'it works: it may add the next tasks');
+  assert.equal(asks(lv('idle', long), plan(0)), false, 'idle, about to be woken by the result');
+  assert.equal(asks(lv('idle', 0), plan(long)), false, 'its turn ended just now');
+  assert.equal(asks(lv('idle', long), plan(long)), true, 'it added nothing');
+  assert.equal(asks(lv('idle', long), plan(long, ['plan.note', undefined, { kind: 'question', for: 'human', message: 'A or B next?' }])), false, 'its question comes first');
+  assert.equal(asks(lv('idle', long), plan(long, ['task.created', 'T2', { title: 'next' }])), false, 'more work');
+  assert.equal(asks(lv(null), plan(0)), true, 'no coordinator runs');
+  assert.equal(asks(NO_LIVENESS, plan(0)), true);
+  assert.equal(asks(lv(null, 0, false), plan(0)), false, 'a coordinator elsewhere: only once the plan is quiet');
+  assert.equal(asks(lv(null, 0, false), plan(long)), true);
 });
 
 test('atf spawn / coordinate: started by the backend that runs agents here, arguments as given', () => {

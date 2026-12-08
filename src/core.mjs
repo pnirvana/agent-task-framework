@@ -526,7 +526,8 @@ export function pendingPermissions(plan, now = Date.now()) {
  * review, question-blocks (blocked without `on`), failed tasks, open plan questions for
  * the human, and a plan whose work is all finished but which is still open. Each item
  * says `for` whom: 'human' or 'coordinator' (or a named reviewer). Oldest first.
- * Harness-specific signals (e.g. stalled agents) are added by frontends.
+ * Harness-specific signals (e.g. stalled agents) are added by frontends; they also hold
+ * `finished` back while the coordinator may still add tasks (closeDue in attention.mjs).
  */
 export function driverInbox(plan) {
   // `for`: who acts on the item. Frontends show the human's items as "needs you", and the
@@ -548,7 +549,7 @@ export function driverInbox(plan) {
   if (plan.reply) items.push({ kind: 'plan-reply', for: 'human', task: null, ts: plan.reply.ts, actor: plan.reply.actor, message: plan.reply.message });
   const leaves = plan.order.filter((id) => !plan.tasks[id].children.length);
   if (plan.status === 'active' && leaves.length && leaves.every((id) => TERMINAL.has(plan.tasks[id].status)) && !plan.order.some((id) => plan.tasks[id].status === 'review'))
-    items.push({ kind: 'finished', for: 'human', task: null, ts: plan.updated_at, actor: null, message: 'all tasks finished; close the plan' });
+    items.push({ kind: 'finished', for: 'human', task: null, ts: leaves.map((id) => plan.tasks[id].finished_at ?? '').sort().pop() || plan.updated_at, actor: null, message: 'all tasks finished: give it more work, or close the plan' });
   return items.sort((a, b) => (a.ts || '').localeCompare(b.ts || ''));
 }
 
