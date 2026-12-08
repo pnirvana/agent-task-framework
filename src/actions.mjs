@@ -6,6 +6,7 @@
 import { HUMAN, TERMINAL } from './core.mjs';
 import { transact, resolveActor, reviewEvents, loadPlan } from './store.mjs';
 import { answerPermission } from './permissions.mjs';
+import { currentPerson } from './person.mjs';
 
 /** The human's identity for writes (frontends write as the human, never as an agent). */
 export const humanActor = () => resolveActor({ id: HUMAN, role: 'human' });
@@ -24,7 +25,7 @@ export function saveCoordinatorHarness(root, planId, { kind, model, thinking }, 
   });
 }
 
-export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'plan-seen', 'finish', 'close-plan', 'reopen-plan', 'pause-plan', 'resume-plan', 'allow', 'deny', 'answer-question', 'question-for', 'drop-question', 'task-for', 'resolve-conflict'];
+export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'plan-seen', 'finish', 'close-plan', 'reopen-plan', 'pause-plan', 'resume-plan', 'allow', 'deny', 'answer-question', 'question-for', 'drop-question', 'task-for', 'hold', 'taken-seen', 'resolve-conflict'];
 
 /**
  * Do `action` on plan `planId` as the human. Returns {ok, message} (message: what to tell
@@ -46,6 +47,10 @@ export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'plan-seen', 
  *   drop-question {id, message}  it no longer needs an answer (the message: why)
  *   task-for   {task, for}       a feature-level task (atf add --feature), or a person's: for a
  *                                 person (email, `human`), or nobody's again (null; feature ones)
+ *   hold       {task, for}       a shared plan: who holds the task (only their coordinator
+ *                                 handles it): `me` (take it over), a person's email (give
+ *                                 it), or null (nobody's)
+ *   taken-seen {task}            you saw that someone took your task over: off "needs you"
  *   resolve-conflict {id, message?}  a conflict (C1, src/sync.mjs): checked, settled
  */
 export function humanAction(root, planId, action, opts = {}, actor = humanActor()) {
@@ -94,6 +99,23 @@ export function humanAction(root, planId, action, opts = {}, actor = humanActor(
       if (!text) return { ok: false, message: 'what is the answer?' };
       const waiting = st.order.filter((x) => st.tasks[x].status === 'blocked' && st.tasks[x].blocked_on.includes(q.id));
       return write([{ type: 'question.answered', data: { id: q.id, message: text } }], `answered ${q.id}${waiting.length ? `: ${waiting.join(', ')} can go on` : ''}`);
+    }
+    case 'hold': {
+      const t = needTask();
+      if (!st.shared) return { ok: false, message: 'only a shared plan has holders' };
+      if (TERMINAL.has(t.status)) return { ok: false, message: `${t.id} is already ${t.status}` };
+      const me = currentPerson(root)?.email ?? null;
+      const raw = opts.for == null || opts.for === '' ? null : String(opts.for).trim().toLowerCase();
+      const who = raw === 'me' ? me : raw;
+      if (raw === 'me' && !me) return { ok: false, message: 'ATF does not know who you are (git user.email)' };
+      if (who && !who.includes('@')) return { ok: false, message: `to whom? a person's email, not ${who}` };
+      if (who === t.holder) return { ok: true, message: `${t.id} is already ${who ? (who === me ? 'yours' : `${who.split('@')[0]}'s`) : "nobody's"}` };
+      return write([{ type: 'task.held', task: t.id, data: { holder: who } }], who === me ? `${t.id} is yours now${t.holder ? ` (${t.holder.split('@')[0]} is told)` : ''}` : who ? `${t.id} is ${who.split('@')[0]}'s now` : `${t.id} is nobody's now`);
+    }
+    case 'taken-seen': {
+      const t = needTask();
+      if (!t.taken) return { ok: true, message: 'nothing to dismiss' };
+      return write([{ type: 'task.held', task: t.id, data: { seen: true } }], 'seen');
     }
     case 'question-for':
     case 'drop-question': {

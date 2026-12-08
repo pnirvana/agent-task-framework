@@ -6,8 +6,8 @@
 // their answers back, reviews; an agent works through its steps, writes files, asks, goes
 // to review. Its status shows like Copilot's (OSC 7501: working, idle, blocked).
 //
-// The coordinator of the plan's person (Lea) plans; each person's coordinator starts the
-// agents of the tasks labelled with their name. DEMO_SPEED: faster (2) or slower (0.5).
+// The coordinator of the plan's person (Lea) plans; each task is held by one person (atf add
+// --for), and only that person's coordinator starts its agents, reviews and approves it. DEMO_SPEED: faster (2) or slower (0.5).
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -17,6 +17,7 @@ import { registerWaiter } from '../src/store.mjs';
 const ATF = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'atf.mjs');
 const SPEED = Math.max(0.1, Number(process.env.DEMO_SPEED) || 1);
 const ME = (process.env.USER || 'lea').toLowerCase(); // the devpod's person
+const EMAIL = `${ME}@example.test`; // (scripts/team.mjs)
 const PLANNER = process.env.DEMO_PLANNER || 'lea';
 const ROLE = process.env.ATF_ROLE || 'subagent';
 const ACTOR = process.env.ATF_ACTOR || 'agent';
@@ -263,16 +264,16 @@ async function coordinator() {
       for (const d of sc.deps ?? []) a.push('--dep', ids[d]);
       if (sc.person) a.push('--assign', 'human');
       if (sc.feature) a.push('--feature');
-      if (sc.who && !sc.person) a.push('--label', sc.who);
+      if (sc.who && !sc.person) a.push('--for', `${sc.who}@example.test`); // who holds it
       if (sc.end === 'review' || sc.end === 'review-human') a.push('--review');
       const r = await run(a, true);
       ids[sc.key] = r?.task?.id;
     }
-    await run(['plan', 'checkpoint', `Planned ${SCENARIO.length} tasks. Each devpod's coordinator starts the agents of its person's tasks (label). Waiting for: the bursar's fee amounts (${PLANNER}).`]);
+    await run(['plan', 'checkpoint', `Planned ${SCENARIO.length} tasks. Each task is held by one person; their coordinator starts its agents. Waiting for: the bursar's fee amounts (${PLANNER}).`]);
   }
   // the demo started again: its tasks that were in progress get a new agent (where they stood)
   for (const t of Object.values(st?.tasks ?? {}))
-    if (t.labels?.includes(ME) && t.status === 'in_progress') {
+    if (t.holder === EMAIL && !t.children.length && t.status === 'in_progress' && !String(t.owner).includes('@') && t.owner !== 'human') {
       await think([`${t.id} was in progress when the demo stopped: a new agent goes on with it.`]);
       await run(['spawn', t.id]);
     }
@@ -282,7 +283,8 @@ async function coordinator() {
     st = show();
     if (!st) continue;
     const tasks = st.order.map((id) => st.tasks[id]);
-    const mine = (t) => t.labels?.includes(ME) && !t.children.length;
+    // what this devpod's person holds (an agent's work: not a person's own task)
+    const mine = (t) => t.holder === EMAIL && !t.children.length && !(byTitle(t.title) ?? {}).person && !t.feature;
     const busy = tasks.filter((t) => mine(t) && t.status === 'in_progress').length;
     for (const t of tasks.filter(mine)) {
       const sc = byTitle(t.title) ?? {};
@@ -307,7 +309,9 @@ async function coordinator() {
         await run(['spawn', t.id]);
       }
       // its person asked for changes (a review): a new attempt with their words, a new agent
-      const said = t.human_input?.at(-1);
+      // (after it went to review: what its person said about the work)
+      const inReview = t.history?.findLast((x) => x.type === 'status' && x.to === 'review')?.seq ?? Infinity;
+      const said = t.notes?.filter((n) => n.actor === 'human' && n.person === EMAIL && n.kind !== 'seen' && n.seq > inReview).at(-1);
       if (said && t.status === 'review' && !done.has(`changes${said.seq}`)) {
         done.add(`changes${said.seq}`);
         await think([`${ME} wants changes on ${t.id}: ${C.bold(said.message)}`]);
@@ -330,17 +334,20 @@ async function coordinator() {
       }
     }
     // the plan finished (the agents' part): said once, by the planner
-    const agents = tasks.filter((t) => !t.children.length && t.labels?.length);
+    const agents = tasks.filter((t) => !t.children.length && (byTitle(t.title) ?? {}).who && !(byTitle(t.title) ?? {}).person && !t.feature);
     if (ME === PLANNER && agents.length && agents.every((t) => t.status === 'done') && !done.has('finished')) {
       done.add('finished');
       await think(['All agent work is done.']);
       await run(['plan', 'reply', `All agent work is done (${agents.length} tasks). Left for people: the bursar's fee amounts, and telling the student office (nobody's yet).`]);
     }
     // what its person said on the plan: acknowledged
-    if (st.human_input?.length && !done.has(`plan${st.human_input.at(-1).seq}`)) {
-      done.add(`plan${st.human_input.at(-1).seq}`);
-      await think([`${ME} writes: ${C.bold(st.human_input.at(-1).message)}`]);
-      await run(['plan', 'reply', `Noted: "${st.human_input.at(-1).message}". This demo coordinator only follows its script, but a real one would act on it now.`]);
+    // (its own person's words only: another person talks to their own coordinator)
+    const said = st.notes.filter((n) => n.actor === 'human' && n.person === EMAIL && n.kind !== 'seen' && n.kind !== 'checkpoint').at(-1);
+    const answered = said && st.notes.some((n) => n.seq > said.seq && n.kind === 'reply' && n.person === EMAIL);
+    if (said && !answered && !done.has(`plan${said.seq}`)) {
+      done.add(`plan${said.seq}`);
+      await think([`${ME} writes: ${C.bold(said.message)}`]);
+      await run(['plan', 'reply', `Noted: "${said.message}". This demo coordinator only follows its script, but a real one would act on it now.`]);
     }
   }
 }

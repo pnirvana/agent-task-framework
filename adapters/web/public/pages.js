@@ -138,6 +138,24 @@ function modelFact(t, agent) {
   return '';
 }
 
+/**
+ * A shared plan: who holds the task (only their coordinator handles it: starts its agents,
+ * reviews, approves, ends it). Yours: give it to someone or nobody; another's: take it over
+ * (they are told). docs/team-plans.md, One person holds a task.
+ */
+function heldFact(p, t, tab) {
+  if (!p.st.shared || !p.team?.me) return '';
+  const me = p.team.me;
+  const done = ['done', 'cancelled', 'failed'].includes(t.status);
+  const hold = (who) => ctx.act('hold', p, t.id, null, null, null, { for: who }).then((ok) => ok && ctx.refreshTab(tab));
+  const people = Object.keys(p.team.names ?? {}).filter((e) => e !== me && e !== t.holder);
+  const title = 'whose coordinator handles it: starts its agents, reviews, approves, ends it';
+  if (!t.holder) return h('span', { title }, "nobody's yet", done ? '' : [' · ', h('a', { onclick: () => hold('me') }, 'Take it')]);
+  if (t.holder === me)
+    return h('span', { class: 'held mine', title }, 'yours', done ? '' : [' · give to ', ...people.flatMap((e, i) => [i ? ', ' : '', h('a', { onclick: () => hold(e) }, ctx.whoOf(p, e))]), people.length ? ' or ' : '', h('a', { onclick: () => hold(null) }, 'nobody')]);
+  return h('span', { class: 'held', title }, `${ctx.whoOf(p, t.holder)}'s`, done ? '' : [' · ', h('a', { title: `you hold it then; ${ctx.whoOf(p, t.holder)} is told`, onclick: () => hold('me') }, 'Take over')]);
+}
+
 function taskPage(tab, p) {
   const st = p.st;
   const t = ctx.taskFull(p, tab.task); // with its history, notes, artifacts
@@ -151,6 +169,7 @@ function taskPage(tab, p) {
     h('a', { onclick: () => ctx.openPlan(p, { preview: false }) }, `▣ ${ctx.planTitle(p)}`),
     t.owner ? h('span', {}, 'owner ', agent ? h('a', { onclick: () => ctx.showTerminal(agent.handle, true, p) }, h('span', { class: `dot ${agent.status}` }), ' ', t.owner) : ctx.whoOf(p, t.owner, t.owner_person)) : t.children.length ? '' : h('span', {}, t.ready ? 'ready, not started' : 'not started'),
     t.reviewer ? h('span', {}, `reviewer ${ctx.whoOf(p, t.reviewer, t.reviewer_person)}`) : '',
+    heldFact(p, t, tab),
     t.workspace ? h('span', { class: 'mono', title: `its directory: ${t.workspace.name}, on branch ${t.workspace.branch}` }, `⎇ ${t.workspace.branch}`) : '',
     modelFact(t, agent),
     t.status === 'in_progress' && t.percent != null ? h('span', {}, `${t.percent}%`) : '',

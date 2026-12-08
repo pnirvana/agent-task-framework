@@ -470,7 +470,7 @@ export function launchCoordinator({ backend, root, planId, fresh = false, kind, 
   updateRegistry(backend, (reg) => {
     reg[regKey(root, name)] = { name: hname, actor: name, role: 'coordinator', kind, agent: agent || null, root, plan: planId, pane: opened.handle, workspace: opened.workspace ?? null, socket: backend.socket(), launchedAt: Date.now() };
   });
-  firstPrompt(backend, opened.handle, prompt ?? coordinatorPrompt(s, mode, name));
+  firstPrompt(backend, opened.handle, prompt ?? coordinatorPrompt(s, mode, name, currentPerson(root)?.email ?? null));
   // the plan's session: what resuming the plan starts next time
   const ref = backend.sessionRef(opened.handle, root) || (kindArgs.includes('{newsession}') ? newSession : null);
   if (ref && ref !== s.session?.ref) transact(root, planId, launcherActor(backend), () => [{ type: 'plan.session', data: { ref, kind, actor: name } }]);
@@ -640,7 +640,10 @@ function sweepLocked(backend, root, load) {
   for (const id of listPlanIds(root)) {
     const s = load(root, id);
     const planOpen = s.status === 'active';
-    const coordId = s.coordinator || Object.values(s.actors).find((a) => a.role === 'coordinator')?.id || null;
+    // a shared plan: this devpod's person's coordinator (docs/team-plans.md), not the plan's first
+    const me = s.shared ? currentPerson(root)?.email ?? null : null;
+    const first = s.coordinator || Object.values(s.actors).find((a) => a.role === 'coordinator')?.id || null;
+    const coordId = me && first && s.actors[first]?.person && s.actors[first].person !== me ? Object.values(s.actors).find((a) => a.role === 'coordinator' && a.person === me)?.id ?? null : first;
     const stalled = [];
 
     // ---- subagents ATF launched: close the ones that are done
@@ -704,7 +707,7 @@ function sweepLocked(backend, root, load) {
       continue;
     }
     delete nudges[`${nkey}#absent`];
-    const att = attentionFor(s, coordId, 'coordinator');
+    const att = attentionFor(s, coordId, 'coordinator', me);
     const attKey = [...att.map((a) => `${a.task}:${a.reason}${a.permission ? ':' + a.permission : ''}`), ...stalled.map((t) => `${t.id}:stalled`)].join(',');
     if (!attKey) {
       delete nudges[nkey];

@@ -62,7 +62,7 @@ import { knownRoots, listPlanIds, readEvents, eventsPath, readConfig, initRoot, 
 import { brief, HUMAN, isPersonId } from '../../src/core.mjs';
 import { attentionOf, liveAgent } from '../../src/attention.mjs';
 import { humanAction, ACTIONS, saveCoordinatorHarness } from '../../src/actions.mjs';
-import { AGENT_KINDS, modelMenu, launcherConfig, launchNewCoordinator, coordinatorName } from '../../src/launch.mjs';
+import { AGENT_KINDS, modelMenu, launcherConfig, launchNewCoordinator, coordinatorName, coordinatorFor } from '../../src/launch.mjs';
 import { shapeTask } from './starters.mjs';
 import { SETTINGS, SCOPES, harnessAt, readScope, checkChange, applyChanges, checkText, workspaceSettings, workspaceValues } from '../../src/settings.mjs';
 import { writeConfigFile } from '../../src/toml.mjs';
@@ -284,7 +284,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
    * description beyond a line) left to /api/task when a task is opened; the plan's last
    * notes. A big plan is a few KB per task less on every refresh.
    */
-  const LITE = ['id', 'title', 'status', 'rollup_status', 'owner', 'assignee', 'reviewer', 'agent', 'parent', 'depth', 'path', 'children', 'deps', 'waiting_on', 'blocked_on', 'blocked_for', 'ready', 'steps', 'percent', 'last_message', 'acceptance', 'priority', 'labels', 'changes_requested', 'created_at', 'started_at', 'updated_at', 'finished_at', 'owner_person', 'reviewer_person', 'blocked_person', 'workspace'];
+  const LITE = ['id', 'title', 'status', 'rollup_status', 'owner', 'assignee', 'reviewer', 'agent', 'parent', 'depth', 'path', 'children', 'deps', 'waiting_on', 'blocked_on', 'blocked_for', 'ready', 'steps', 'percent', 'last_message', 'acceptance', 'priority', 'labels', 'changes_requested', 'created_at', 'started_at', 'updated_at', 'finished_at', 'owner_person', 'reviewer_person', 'blocked_person', 'workspace', 'holder', 'taken', 'feature'];
   const RUN_KINDS = new Set(['maven', 'tests', 'pipeline', 'build', 'deploy', 'wait']);
   const PLAN_DROP = new Set(['tasks', 'actors', 'reviews', 'questions', 'human_input', 'meta', 'session', 'notes', 'permissions']); // permissions: open ones come as attention
   function slimPlan(root, id) {
@@ -392,7 +392,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     const st = plan(root, id);
     const key = `${root}#${id}`;
     const open = ['active', 'paused'].includes(st.status);
-    const att = open ? attentionOf(lv, { root, id, st, key, person: currentPerson(root)?.email ?? null }) : { mine: [], queued: [], todos: [], others: [], coord: { id: st.coordinator || null, live: null, away: false } };
+    const att = open ? attentionOf(lv, { root, id, st, key, person: currentPerson(root)?.email ?? null, coordName: st.shared ? coordinatorFor(st, root) : null }) : { mine: [], queued: [], todos: [], others: [], coord: { id: st.coordinator || null, live: null, away: false } };
     const runs = open ? activeRuns(root, id) : [];
     const lives = new Map();
     return {
@@ -419,7 +419,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     const me = currentPerson(root);
     const emails = new Set();
     for (const a of Object.values(st.actors ?? {})) if (a.person) emails.add(a.person);
-    for (const t of Object.values(st.tasks ?? {})) for (const k of ['owner_person', 'reviewer_person', 'blocked_person']) if (t[k]) emails.add(t[k]);
+    for (const t of Object.values(st.tasks ?? {})) for (const k of ['owner_person', 'reviewer_person', 'blocked_person', 'holder']) if (t[k]) emails.add(t[k]);
     for (const c of Object.values(st.conflicts ?? {})) for (const p of c.persons ?? []) emails.add(p);
     if (me?.email) emails.add(me.email);
     const names = Object.fromEntries([...emails].map((e) => [e, personName(e, me)]));

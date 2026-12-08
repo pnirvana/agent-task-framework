@@ -4757,3 +4757,91 @@ test('a shared plan: each person\'s view has their own coordinator, not another 
   assert.equal(coordinatorOf(lv, st, 'greg@example.test').id, 'hannibal-greg', 'his, once it ran');
   assert.deepEqual(Object.values(coordinatorOf(lv, { ...st, shared: null }, 'greg@example.test')), ['hannibal', null, true], 'a private plan: as before');
 });
+
+test('a shared plan: one person holds a task; only their coordinator handles it; give, take (told); woken and answered by person', async () => {
+  const { dir, run, runFail } = sandbox(); // Lea (lead@example.test), her coordinator `lead`
+  const root = path.join(dir, '.atf');
+  const id = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  const { transact, loadPlan } = await import('../src/store.mjs');
+  const { attentionFor } = await import('../src/core.mjs');
+  const { attentionOf, NO_LIVENESS } = await import('../src/attention.mjs');
+  const { humanAction } = await import('../src/actions.mjs');
+  transact(root, id, { id: 'lead', role: 'coordinator', person: 'lead@example.test' }, () => [{ type: 'plan.shared', data: { kind: 'test' } }]);
+  const gcfg = path.join(dir, 'greg.gitconfig');
+  fs.writeFileSync(gcfg, '[user]\n\temail = greg@example.test\n\tname = Greg\n');
+  const greg = { GIT_CONFIG_GLOBAL: gcfg, ATF_ACTOR: 'hannibal-greg', ATF_ROLE: 'coordinator' };
+  const gregHuman = { GIT_CONFIG_GLOBAL: gcfg, ATF_ACTOR: 'human', ATF_ROLE: '' };
+  const leaHuman = { ATF_ACTOR: 'human', ATF_ROLE: '' };
+  run(['add', 'Fees']); // T1: Lea's (her coordinator added it)
+  run(['add', 'Emails', '--for', 'greg@example.test']); // T2: Greg's
+  run(['add', 'Tell the office', '--feature']); // T3: nobody's
+  let st = loadPlan(root, id);
+  assert.deepEqual(['T1', 'T2', 'T3'].map((x) => st.tasks[x].holder), ['lead@example.test', 'greg@example.test', null]);
+
+  // only the holder's coordinator handles it; adding to it stays open
+  assert.match(runFail(['start', 'T1'], greg).error, /T1 is .*'s: only their coordinator handles it/);
+  assert.match(runFail(['start', 'T3'], greg).error, /nobody's yet: a person takes it first/);
+  assert.match(runFail(['add', 'Part', '--parent', 'T1'], greg).error, /only their coordinator adds parts to it/);
+  assert.match(runFail(['cancel', 'T2']).error, /T2 is .*'s/, "Lea's coordinator: not Greg's task");
+  run(['start', 'T2'], greg);
+  run(['reopen', 'T2'], greg);
+  assert.ok(run(['note', 'T1', 'a finding about the fees'], greg).ok, 'a note: open to everyone');
+
+  // woken for what its person holds: the ready T2 is Greg's coordinator's to start, not Lea's
+  st = loadPlan(root, id);
+  assert.ok(!attentionFor(st, 'lead', 'coordinator', 'lead@example.test').some((a) => a.task === 'T2'));
+  assert.ok(attentionFor(st, 'hannibal-greg', 'coordinator', 'greg@example.test').some((a) => a.task === 'T2'));
+  assert.ok(!attentionFor(st, 'hannibal-greg', 'coordinator', 'greg@example.test').some((a) => a.task === 'T1'));
+  // a person's words: for their own coordinator
+  run(['plan', 'note', 'Greg here: emails in German too'], gregHuman);
+  st = loadPlan(root, id);
+  assert.ok(!attentionFor(st, 'lead', 'coordinator', 'lead@example.test').some((a) => a.task === null && a.reason === 'human'), "Greg's note does not wake Lea's coordinator");
+  assert.ok(attentionFor(st, 'hannibal-greg', 'coordinator', 'greg@example.test').some((a) => a.task === null && a.reason === 'human'));
+
+  // a coordinator's question: its person answers it, nobody else
+  run(['plan', 'note', 'Staff loans too?', '--kind', 'question', '--for', 'human']);
+  run(['plan', 'note', 'yes'], gregHuman);
+  assert.equal(loadPlan(root, id).questions.length, 1, "Greg's yes does not answer Lea's coordinator's question");
+  run(['plan', 'note', 'yes, staff too'], leaHuman);
+  assert.equal(loadPlan(root, id).questions.length, 0);
+
+  // taking is a person's act; the former holder is told; giving is the holder's
+  assert.match(runFail(['take', 'T1'], greg).error, /your person's to decide/);
+  run(['take', 'T1'], gregHuman);
+  st = loadPlan(root, id);
+  assert.deepEqual([st.tasks.T1.holder, st.tasks.T1.taken?.from], ['greg@example.test', 'lead@example.test']);
+  const a = attentionOf(NO_LIVENESS, { root, id, st, key: `${root}#${id}` });
+  assert.ok(a.mine.some((x) => x.kind === 'taken' && x.task === 'T1'), 'Lea: T1 taken over, in Needs you');
+  assert.ok(humanAction(root, id, 'taken-seen', { task: 'T1' }).ok);
+  assert.equal(loadPlan(root, id).tasks.T1.taken, null);
+  assert.match(runFail(['give', 'T1', 'lead@example.test']).error, /only its holder gives it away/);
+  run(['give', 'T1', 'lead@example.test'], greg);
+  st = loadPlan(root, id);
+  assert.deepEqual([st.tasks.T1.holder, st.tasks.T1.taken], ['lead@example.test', null], 'given back: nobody to tell');
+  // a feature-level task taken up by a person: theirs to hold
+  assert.ok(humanAction(root, id, 'task-for', { task: 'T3', for: 'lead@example.test' }).ok);
+  assert.equal(loadPlan(root, id).tasks.T3.holder, 'lead@example.test');
+  // the coordinator's prompt: whose it is, with no list of people
+  const { coordinatorPrompt } = await import('../src/prompts.mjs');
+  const pr = coordinatorPrompt(st, 'new', 'hannibal-greg', 'greg@example.test');
+  assert.match(pr, /You work for greg \(greg@example\.test\)/);
+  assert.ok(!pr.includes('lead@example.test'), 'no list of the others');
+  assert.ok(!coordinatorPrompt({ ...st, shared: null }, 'new', 'lead', 'lead@example.test').includes('This plan is shared'));
+});
+
+test('the whole feature leaves out another person\'s conversation with their coordinator (its plan questions, replies)', async () => {
+  const { dir, run } = sandbox();
+  const root = path.join(dir, '.atf');
+  const id = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  const { transact, loadPlan } = await import('../src/store.mjs');
+  const { attentionOf, NO_LIVENESS } = await import('../src/attention.mjs');
+  transact(root, id, { id: 'lead', role: 'coordinator', person: 'lead@example.test' }, () => [{ type: 'plan.shared', data: { kind: 'test' } }]);
+  const gcfg = path.join(dir, 'greg.gitconfig');
+  fs.writeFileSync(gcfg, '[user]\n\temail = greg@example.test\n\tname = Greg\n');
+  run(['plan', 'note', 'Greg, which part do you take on?', '--kind', 'question', '--for', 'human'], { GIT_CONFIG_GLOBAL: gcfg, ATF_ACTOR: 'hannibal-greg' });
+  run(['add', 'Emails', '--for', 'greg@example.test', '--assign', 'greg@example.test']);
+  const a = attentionOf(NO_LIVENESS, { root, id, st: loadPlan(root, id), key: `${root}#${id}` });
+  assert.ok(!a.mine.some((x) => x.kind === 'plan-question'), 'not yours');
+  assert.ok(!a.others.some((x) => x.kind === 'plan-question'), "not the team's either");
+  assert.ok(a.others.some((x) => x.task === 'T1'), 'his work stays in view');
+});

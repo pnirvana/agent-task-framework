@@ -31,6 +31,7 @@ const NEED = {
   question: ['⊘', 'a question for you'],
   'plan-question': ['?', 'a question about the plan'],
   'feature-question': ['?', 'a question for you, at the feature level'],
+  taken: ['⇄', 'taken over by someone else'],
   'feature-task': ['□', 'a task at the feature level: a person’s to do, nobody’s yet'],
   conflict: ['⇄', 'changed by two people at once, out of sync'],
   'plan-reply': ['↩', 'the coordinator answered you'],
@@ -1308,6 +1309,7 @@ function needLabel(it, p) {
   if (it.kind === 'permission') return [h('b', {}, it.actor), it.task ? `on ${it.task} ` : '', h('span', { class: 'asks' }, 'asks to run')];
   if (it.kind === 'plan-question') return [h('span', { class: 'asks' }, 'The coordinator asks you')];
   if (it.kind === 'feature-question') return [h('b', {}, it.question), h('span', { class: 'asks' }, 'for you'), h('span', { class: 'dim' }, ` · asked by ${askerOf(p, it)}`)];
+  if (it.kind === 'taken') return [h('b', {}, it.task), h('span', { class: 'asks' }, `taken over by ${whoOf(p, it.by)}`), t ? h('span', { class: 'dim' }, ` · ${t.title}`) : ''];
   if (it.kind === 'conflict') return [h('b', {}, it.conflict), ' ', it.task ? h('b', {}, it.task) : '', h('span', { class: 'dim' }, ' changed at once, out of sync')];
   // a reply (in the replies, below what needs you): whose
   if (it.kind === 'plan-reply') return [h('b', {}, it.actor ?? 'the coordinator'), h('span', { class: 'dim' }, `answered you · coordinator of ${planTitle(p)}`)];
@@ -1356,6 +1358,8 @@ function actionsOfNeed(it, p, { inDetails = false } = {}) {
       return [b('Answer', inline(it, p, 'answer-question', `Your answer to ${it.question}`, 'Send answer'), true), b('Open the plan', open)];
     case 'conflict':
       return [b('Settled', inline(it, p, 'resolve-conflict', `${it.conflict}: what you checked or changed (optional)`, 'Mark settled', true), true), ...(it.task ? [b('Open', () => openTask(p, it.task))] : [b('Open the plan', open)])];
+    case 'taken':
+      return [b('Seen', once('Seen', () => act('taken-seen', p, it.task).then((ok) => ok && settled(it))), true), b('Open', open)];
     case 'no-coordinator':
       return [b('Start coordinator', once('Start coordinator', () => coordinator(p, false).then((ok) => ok && settled(it))), true)];
     case 'coordinator':
@@ -1404,6 +1408,7 @@ const NEED_TITLE = {
   'feature-question': 'A question for you',
   conflict: 'Changed at once, out of sync',
   'plan-reply': 'The coordinator answered',
+  taken: 'Your task was taken over',
   failed: 'Failed',
   review: 'For the coordinator to review',
   stale: 'Its agent is idle',
@@ -1834,11 +1839,11 @@ function renderRail() {
 // content changes. What waits for someone is in Needs you, not here.
 const currentWork = (st) => st.order.map((id) => st.tasks[id]).filter((t) => !t.children.length && t.status === 'in_progress');
 /**
- * Whose a task's work is: its owner's person (an agent's or coordinator's, from what it wrote;
+ * Whose a task's work is: its holder (a shared plan: the person whose coordinator handles it), else its owner's person (an agent's or coordinator's, from what it wrote;
  * a person's own), null when unknown. Yours: yours, or a plan without other people.
  */
 const personOfTask = (p, t) => {
-  return p.team?.persons?.[t.owner] ?? (typeof t.owner === 'string' && t.owner.includes('@') ? t.owner : t.owner === (S.ov?.human ?? 'human') ? t.owner_person ?? null : null);
+  return t.holder ?? p.team?.persons?.[t.owner] ?? (typeof t.owner === 'string' && t.owner.includes('@') ? t.owner : t.owner === (S.ov?.human ?? 'human') ? t.owner_person ?? null : null);
 };
 const teamPlan = (p) => !!p.team?.me && Object.keys(p.team?.names ?? {}).length > 1;
 const yoursToo = (p, t) => !teamPlan(p) || (personOfTask(p, t) ?? p.team.me) === p.team.me;

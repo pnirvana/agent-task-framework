@@ -97,11 +97,38 @@ team plan with one person.
   coordinator can find it ("Tom's coordinator wrote a summary of the call with team A"),
   and making it a proper plan document is still something a human asks for.
 
+### One person holds a task
+
+Every coordinator knowing the whole plan is not enough: with nothing saying whose a task is,
+every coordinator handles every task. Tried with two real coordinators on one plan, both
+planned the feature, both took every answer as theirs (Greg's "yes" answered Lea's
+coordinator's question too) and both reviewed the same task. So each task is **held by one
+person**, and only that person's coordinator handles it.
+
+- **Who holds it:** whoever's coordinator (or who) creates it, or the person it is created
+  for (`atf add --for lea`); a part of a task, its parent's holder; a feature-level task,
+  nobody until someone takes it up (then the person who did).
+- **Handling is the holder's coordinator's alone:** starting its agents, reviewing,
+  approving, requesting changes, blocking, cancelling, adding parts. ATF refuses another
+  coordinator and says whose it is and what to do instead (a note, a feature-level
+  question, telling its person). Adding to a task (notes, questions, findings) stays open
+  to everyone.
+- **Changing hands is a person's act:** `atf give T1 lea` (a coordinator gives only what
+  its person holds), `atf take T1` or Take over in atf-web (people only). Taken from
+  someone, they are told (in their Needs you, until seen). Two people taking it at once is
+  a conflict, as any other.
+- **People, not coordinators:** coordinators never address each other. A coordinator's
+  question is for its own person and answered by them alone; a person's words are for
+  their own coordinator. The coordinator's prompt says only whose it is (no list of the
+  others): ATF scopes what it sees.
+- This is responsibility, not a lock (see Considered and dropped): nothing stops anyone
+  writing; what is handled, and by whom, is clear.
+
 ### Coordinators kept current
 
 As today, `atf wait` wakes a coordinator only for what concerns it, and it reads the rest
-when it needs it. In a team, what concerns Tom's coordinator is what is addressed to Tom,
-what is about the tasks his agents work on, and what is linked to them (Greg's answer to
+when it needs it. In a team, what concerns Tom's coordinator is what is addressed to Tom
+or said by him, what is about the tasks he holds, and what is linked to them (Greg's answer to
 the promoted question). Other people's progress, notes and finished tasks do not wake it;
 whenever it is woken or Tom talks to it, it gets a short summary of what changed in the
 plan since it last looked (Lea took over T9, Greg answered Q4, Marc wrote a design note)
@@ -299,7 +326,8 @@ telling her. The question stays linked to Tom's task.
 ## Considered and dropped
 
 - **Locks** on the plan or on tasks: protect against concurrent writes, which is not the
-  problem; most of what happens is adding (notes, answers, findings).
+  problem; most of what happens is adding (notes, answers, findings). (Who handles a task
+  is a different matter, and is in the model: One person holds a task.)
 - **Several coordinators deciding on the plan with rules about who may reshape what**, or
   version checks before a decision lands: people overlapping are handled by people talking.
 - **Roles that decide** (requirements by the business analyst, design by the tech lead),

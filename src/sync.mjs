@@ -72,7 +72,7 @@ export function syncFailed(root, plan, err) {
 export const pendingOf = (root, plan) => readEvents(root, plan).filter((e) => e.seq > syncState(root, plan).synced);
 
 /** Events that change an item (not just add to it): what two people doing at once conflicts. */
-const CHANGES = new Set(['task.status', 'task.assigned', 'task.updated', 'question.answered', 'question.dropped', 'question.reopened', 'question.updated', 'plan.status', 'plan.updated']);
+const CHANGES = new Set(['task.status', 'task.assigned', 'task.held', 'task.updated', 'question.answered', 'question.dropped', 'question.reopened', 'question.updated', 'plan.status', 'plan.updated']);
 const itemOf = (e) => (e.type.startsWith('question.') ? e.data?.id : e.type.startsWith('plan.') ? 'plan' : e.task) ?? null;
 
 /**

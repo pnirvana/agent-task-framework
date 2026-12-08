@@ -14,6 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findRoot, getCurrentPlan, loadPlan, transact, eventsPath } from '../../src/store.mjs';
 import { coordinatorPrompt } from '../../src/prompts.mjs';
+import { currentPerson } from '../../src/person.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ATF_BIN = path.resolve(HERE, '../../bin');
@@ -117,7 +118,7 @@ function start({ flags, extra }) {
 /** The herdr coordinator prompt, plus how to start subagents in Copilot. */
 export function copilotCoordinatorPrompt(s, mode, name) {
   return (
-    `${coordinatorPrompt(s, mode, name)} ` +
+    `${coordinatorPrompt(s, mode, name, currentPerson(root)?.email ?? null)} ` +
     'You run in GitHub Copilot CLI (not herdr): start each subagent with `atf dispatch <task> --name <name>` and give the prompt it prints, unchanged, to a background subagent (your task tool, general-purpose agent, background mode).'
   );
 }

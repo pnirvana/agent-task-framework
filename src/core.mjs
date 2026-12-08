@@ -20,6 +20,32 @@ export const isPersonId = (x) => x === HUMAN || (typeof x === 'string' && x.incl
 const relayOf = (d) => (d?.relayed?.from ? { relayed: { from: d.relayed.from, quote: d.relayed.quote ?? '', via: d.relayed.via ?? 'chat' } } : {});
 /** The person an event was written for (docs/team-plans.md: the trace), on folded entries. */
 const personOf = (ev) => (ev.actor?.person ? { person: ev.actor.person } : {});
+
+/**
+ * Who holds a new task: the person it is for (--for, a person's own task), its parent's
+ * holder, nobody for a feature-level task nobody took, else whoever's coordinator or agent
+ * (or who) created it.
+ */
+function holderAtCreation(plan, d, ev) {
+  const email = (x) => (typeof x === 'string' && x.includes('@') ? x.toLowerCase() : null);
+  if (email(d.holder)) return email(d.holder);
+  if (email(d.assignee)) return email(d.assignee);
+  if (d.feature) return null;
+  const parent = d.parent ? plan.tasks[d.parent] : null;
+  if (parent?.holder) return parent.holder;
+  return ev.actor?.person ?? null;
+}
+
+/**
+ * Not this person's to handle (a shared plan): why, or null. `person`: the email of whoever
+ * acts (their coordinator's person). Nobody's (a feature-level task): a person takes it first.
+ */
+export function notHeldBy(plan, t, person) {
+  if (!plan?.shared || !person || !t) return null;
+  if (t.holder && t.holder !== person) return { holder: t.holder, why: 'theirs' };
+  if (!t.holder && t.feature) return { holder: null, why: 'nobody' };
+  return null;
+}
 /** Did the human make this note / decision (directly, or relayed by the coordinator)? */
 export const byHuman = (n) => n?.actor === HUMAN || n?.relayed?.from === HUMAN;
 export const PLAN_STATUSES = ['active', 'paused', 'completed', 'failed', 'cancelled'];
@@ -89,6 +115,11 @@ function newTask(id, ev) {
     reviewer: null, // who must review it: null/'coordinator' (default) or e.g. 'human'
     review: false, // must go through review before done (implied by a reviewer)
     feature: false, // the team's, not part of anyone's work: for a person, or nobody's until taken up
+    // whose it is to handle (a shared plan: only that person's coordinator starts, reviews,
+    // approves or ends it; docs/team-plans.md, One person holds a task): an email, or null
+    // (nobody's: a feature-level task nobody took; before persons: anyone's)
+    holder: null,
+    taken: null, // taken over from its holder by another person: {from, by, ts, seq}, until they saw it
     links: [], // [{rel, to}]: LINK_RELS to other tasks or questions
     fresh_next: false, // the next attempt starts with a fresh agent (changes --fresh)
     feedback: [], // change requests: [{round, seq, ts, actor, message}]
@@ -291,6 +322,7 @@ function foldInto(plan, events) {
       // `human` is the writer's person (docs/team-plans.md): whose human it is, kept beside it
       if (d.assignee === HUMAN) plan.tasks[id].assignee_person = ev.actor?.person ?? null;
       if (d.reviewer === HUMAN) plan.tasks[id].reviewer_person = ev.actor?.person ?? null;
+      plan.tasks[id].holder = holderAtCreation(plan, d, ev);
       plan.order.push(id);
       continue;
     }
@@ -303,6 +335,20 @@ function foldInto(plan, events) {
     const entry = { seq: ev.seq, ts: ev.ts, actor: ev.actor?.id ?? null, ...personOf(ev), ...relayOf(d) };
 
     switch (ev.type) {
+      case 'task.held': {
+        // given or taken (a person's act); {seen: true}: its former holder saw it was taken
+        if (d.seen) {
+          t.taken = null;
+          break;
+        }
+        const from = t.holder;
+        t.holder = typeof d.holder === 'string' && d.holder.includes('@') ? d.holder.toLowerCase() : null;
+        const by = ev.actor?.person ?? null;
+        // taken from someone (not given away by them): theirs to know
+        t.taken = from && from !== t.holder && by !== from ? { from, by, ts: ev.ts, seq: ev.seq } : null;
+        t.history.push({ ...entry, type: 'held', holder: t.holder, from });
+        break;
+      }
       case 'task.updated':
         Object.assign(t, pick(d, TASK_FIELDS));
         if ('reviewer' in d) t.reviewer_person = d.reviewer === HUMAN ? (ev.actor?.person ?? null) : null;
@@ -310,6 +356,9 @@ function foldInto(plan, events) {
       case 'task.assigned':
         t.assignee = d.assignee ?? null;
         t.assignee_person = t.assignee === HUMAN ? (ev.actor?.person ?? null) : null;
+        // a person's own task (a feature-level one taken up, given): theirs to hold too
+        if (typeof t.assignee === 'string' && t.assignee.includes('@')) t.holder = t.assignee.toLowerCase();
+        else if (t.feature && !t.assignee) t.holder = null;
         t.history.push({ ...entry, type: 'assigned', assignee: t.assignee });
         break;
       case 'task.status': {
@@ -517,7 +566,7 @@ export function derive(plan) {
     t.answered =
       t.status === 'blocked' &&
       !t.blocked_on.length &&
-      t.notes.some((n) => n.seq > (t.blocked_seq ?? Infinity) && n.actor && n.actor !== t.owner && n.kind !== 'checkpoint' && (t.blocked_for !== 'human' || byHuman(n)));
+      t.notes.some((n) => n.seq > (t.blocked_seq ?? Infinity) && n.actor && n.actor !== t.owner && n.kind !== 'checkpoint' && (t.blocked_for !== 'human' || (byHuman(n) && (!t.blocked_person || !n.person || n.person === t.blocked_person))));
     // the human's input not yet handled by the coordinator: notes by the human after the
     // coordinator last wrote on the task (v2: the human talks to the coordinator)
     const coordLast = Math.max(0, ...t.history.filter((h) => h.actor === plan.coordinator).map((h) => h.seq), ...t.notes.filter((n) => n.actor === plan.coordinator).map((n) => n.seq));
@@ -530,10 +579,17 @@ export function derive(plan) {
   plan.human_input = plan.notes.filter((n) => n.actor === HUMAN && n.seq > planCoordLast && n.kind !== 'checkpoint' && n.kind !== 'seen');
   // 'seen': the human dismissed the coordinator's reply; it answers nothing and wakes nobody
   const answers = (n) => byHuman(n) && n.kind !== 'seen';
-  plan.questions = plan.notes.filter((n, i) => n.kind === 'question' && n.for === 'human' && !plan.notes.slice(i + 1).some(answers));
+  // (a shared plan: a coordinator's question is for its own person, answered by them alone)
+  const samePerson = (q, n) => !q.person || !n.person || q.person === n.person;
+  plan.questions = plan.notes.filter((n, i) => n.kind === 'question' && n.for === 'human' && !plan.notes.slice(i + 1).some((x) => answers(x) && samePerson(n, x)));
   // the coordinator's latest reply to the human (an answer, a result), until they say anything or dismiss it
-  const lastReply = plan.notes.findLastIndex((n) => n.kind === 'reply');
-  plan.reply = lastReply >= 0 && !plan.notes.slice(lastReply + 1).some(byHuman) ? plan.notes[lastReply] : null;
+  // (a shared plan: each person's coordinator's latest, for that person)
+  plan.replies = [];
+  for (const who of new Set(plan.notes.filter((n) => n.kind === 'reply').map((n) => n.person ?? null))) {
+    const i = plan.notes.findLastIndex((n) => n.kind === 'reply' && (n.person ?? null) === who);
+    if (!plan.notes.slice(i + 1).some((x) => byHuman(x) && samePerson(plan.notes[i], x))) plan.replies.push(plan.notes[i]);
+  }
+  plan.reply = plan.replies.at(-1) ?? null;
   plan.open_questions = plan.forder.filter((id) => plan.fquestions[id].status === 'open');
   plan.counts = counts;
   plan.total = plan.order.length;
@@ -565,15 +621,24 @@ export function derive(plan) {
  *    for an owner that has nothing in progress (`start`, `changes`, `unblocked`,
  *    `answered`: start a new agent instance), and the human's input on a task or on the
  *    plan (`human`; task null for the plan)
+ * A shared plan, `person` given (the coordinator's person): only the tasks that person holds,
+ * and only that person's words (docs/team-plans.md, One person holds a task).
  * Returns [{task, reason}] in plan order.
  */
-export function attentionFor(plan, actorId, role) {
+export function attentionFor(plan, actorId, role, person = null) {
   const out = [];
+  const scoped = !!(plan.shared && person && role === 'coordinator');
+  const held = (t) => !scoped || t.holder === person || (!t.holder && !t.feature);
+  // the person's input this coordinator has not handled: their notes after its own last word
+  const lastOwn = (list) => Math.max(0, ...list.filter((x) => x.actor === actorId).map((x) => x.seq));
+  const theirs = (notes, after) => notes.filter((n) => n.actor === HUMAN && n.person === person && n.seq > after && n.kind !== 'checkpoint' && n.kind !== 'seen');
+  const inputOf = (t) => (scoped ? theirs(t.notes, Math.max(lastOwn(t.notes), lastOwn(t.history))) : t.human_input ?? []);
   // v2: subagents exit when they finish or block. An owner with nothing in progress has no
   // running agent (as far as ATF can tell); its work waits for the coordinator to start one.
   const busy = new Set(plan.order.filter((id) => plan.tasks[id].status === 'in_progress' && !plan.tasks[id].children.length).map((id) => plan.tasks[id].owner));
   for (const id of plan.order) {
     const t = plan.tasks[id];
+    if (!held(t) && t.owner !== actorId) continue; // another person's: their coordinator's
     if (t.children.length) {
       // a parent that keeps its criteria, in review once its children are done
       if (role === 'coordinator' && t.status === 'review' && (!t.reviewer || t.reviewer === 'coordinator' || t.reviewer === actorId)) out.push({ task: id, reason: 'review' });
@@ -595,7 +660,7 @@ export function attentionFor(plan, actorId, role) {
       // `answered`: its question was answered; `start`: ready, e.g. next in a package)
       // (after the human's input on the task is handled: that comes first, as `human`)
       // (not for the human's own tasks: nobody starts an agent for those)
-      else if (t.owner && t.owner !== actorId && !isPersonId(t.owner) && !busy.has(t.owner) && !t.human_input.length) {
+      else if (t.owner && t.owner !== actorId && !isPersonId(t.owner) && !busy.has(t.owner) && !inputOf(t).length) {
         if (t.ready) out.push({ task: id, reason: t.changes_requested ? 'changes' : 'start' });
         else if (t.can_resume) out.push({ task: id, reason: 'unblocked' });
         else if (t.answered) out.push({ task: id, reason: 'answered' });
@@ -604,10 +669,10 @@ export function attentionFor(plan, actorId, role) {
   }
   if (role === 'coordinator') {
     // the human's input (answers, change requests, remarks) on any task: the coordinator decides
-    for (const id of plan.order) if (plan.tasks[id].human_input?.length) out.push({ task: id, reason: 'human' });
-    if (plan.human_input?.length) out.push({ task: null, reason: 'human' });
+    for (const id of plan.order) if (held(plan.tasks[id]) && inputOf(plan.tasks[id]).length) out.push({ task: id, reason: 'human' });
+    if ((scoped ? theirs(plan.notes, lastOwn(plan.notes)) : plan.human_input ?? []).length) out.push({ task: null, reason: 'human' });
     // an agent's harness asks whether it may run something: the coordinator allows, denies or passes it to the human
-    for (const p of pendingPermissions(plan)) if (p.for === 'coordinator') out.push({ task: p.task, reason: 'permission', permission: p.id });
+    for (const p of pendingPermissions(plan)) if (p.for === 'coordinator' && (!p.task || held(plan.tasks[p.task] ?? {}))) out.push({ task: p.task, reason: 'permission', permission: p.id });
   }
   return out;
 }
@@ -655,7 +720,7 @@ export function driverInbox(plan) {
         items.push({ kind: 'conflict', for: person, task: plan.tasks[c.item] ? c.item : null, conflict: c.id, ts: c.ts, actor: null, message: c.beside
           ? `${c.item} was saved by ${c.persons.map((p) => String(p).split('@')[0]).join(' and ')} at the same time and could not be merged: one version is in it, the other beside it in ${c.beside}. Keep what is right (delete the other, or merge them), then Settled`
           : `${c.item} was changed by ${c.persons.map((p) => String(p).split('@')[0]).join(' and ')} at the same time (out of sync): check it is as it should be` });
-  if (plan.reply) items.push({ kind: 'plan-reply', for: 'human', ...(plan.reply.person ? { person: plan.reply.person } : {}), task: null, ts: plan.reply.ts, actor: plan.reply.actor, message: plan.reply.message });
+  for (const r of plan.replies ?? []) items.push({ kind: 'plan-reply', for: 'human', ...(r.person ? { person: r.person } : {}), task: null, ts: r.ts, actor: r.actor, message: r.message });
   const leaves = plan.order.filter((id) => !plan.tasks[id].children.length);
   if (plan.status === 'active' && leaves.length && leaves.every((id) => TERMINAL.has(plan.tasks[id].status)) && !plan.order.some((id) => plan.tasks[id].status === 'review'))
     items.push({ kind: 'finished', for: 'human', task: null, ts: plan.updated_at, actor: null, message: 'all tasks finished; close the plan' });

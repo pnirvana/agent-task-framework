@@ -44,12 +44,13 @@ export function agentFor(lv, st, t) {
   return { ...a, stale };
 }
 
-export function coordinatorOf(lv, st, person = null) {
+export function coordinatorOf(lv, st, person = null, named = null) {
   let id = st.coordinator || Object.values(st.actors).find((a) => a.role === 'coordinator')?.id || null;
   // a shared plan: each person's own coordinator (another's, running on their devpod, does
   // not handle what is yours); none of yours yet: none (its name comes when it starts)
   if (person && st.shared && id && st.actors[id]?.person && st.actors[id].person !== person)
-    id = Object.values(st.actors).find((a) => a.role === 'coordinator' && a.person === person)?.id ?? null;
+    // (one started but silent so far: by the name it was given, `named`)
+    id = Object.values(st.actors).find((a) => a.role === 'coordinator' && a.person === person)?.id ?? named ?? null;
   return { id, live: id ? liveAgent(lv, st, id) : null, away: !!id && elsewhere(lv, st, id) };
 }
 
@@ -76,12 +77,12 @@ export function inboxOf(lv, p) {
 export function attentionOf(lv, p) {
   const st = p.st;
   // a paused plan is set aside: nothing of it needs anyone until it is resumed
-  if (st.status === 'paused') return { mine: [], queued: [], coord: coordinatorOf(lv, st, p.person), todos: [], others: [] };
+  if (st.status === 'paused') return { mine: [], queued: [], coord: coordinatorOf(lv, st, p.person, p.coordName), todos: [], others: [] };
   const mine = [];
   const others = [];
   const queued = [];
   const at = (x) => ({ ...x, root: p.root, plan: p.id, st, key: p.key });
-  const coord = coordinatorOf(lv, st, p.person);
+  const coord = coordinatorOf(lv, st, p.person, p.coordName);
   // an agent waiting for the human in its own terminal (an approval, a question); one whose
   // harness asked through ATF (a permission request) is listed as that request instead
   const asking = new Set(pendingPermissions(st).map((x) => x.actor));
@@ -105,15 +106,29 @@ export function attentionOf(lv, p) {
   for (const it of inboxOf(lv, p)) {
     // for you: `human`, or your email; for another person: theirs, neither yours nor the coordinator's
     const yours = itemForMe(it, me);
+    // a shared plan: what another person's coordinator handles (their task's review, block)
+    const holder = st.shared && me?.email && it.task && it.for === 'coordinator' ? st.tasks[it.task]?.holder : null;
+    if (holder && holder !== me.email) {
+      others.push(at({ ...it, whose: holder }));
+      continue;
+    }
     // (a feature-level question is always for a person, by whatever name it was given;
     // another person's `human` is theirs)
     if (!yours && (isPerson(it.for) || it.kind === 'feature-question' || it.kind === 'conflict' || it.for === 'human')) {
+      // another person's coordinator talking with them about the plan (its questions to
+      // them, its replies): their conversation, not the team's; the work stays in view
+      if (it.kind === 'plan-question' || it.kind === 'plan-reply') continue;
       others.push(at({ ...it, whose: it.for === HUMAN ? it.person ?? null : isPerson(it.for) ? it.for : null }));
       continue;
     }
     // items for the human, and the coordinator's own when no coordinator handles them
     const human = yours || !handles;
     (human ? mine : queued).push(at(it));
+  }
+  // your task taken over by someone else: yours to know (until you have seen it)
+  for (const tid of st.order) {
+    const k = st.tasks[tid].taken;
+    if (k && me?.email && k.from === me.email) mine.push(at({ kind: 'taken', for: HUMAN, task: tid, ts: k.ts, actor: null, by: k.by, message: `${(k.by ?? 'someone').split('@')[0]} took over ${tid}` }));
   }
   // the human's own tasks: listed apart from what needs them now (and notified once)
   const todos = humanTasks(st, me?.email).map(at);

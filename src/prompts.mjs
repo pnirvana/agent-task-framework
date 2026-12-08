@@ -108,14 +108,29 @@ export function revivedPrompt(s, name, { lastEvent = null, orphaned = [] } = {})
   );
 }
 
-export function coordinatorPrompt(s, mode, name) {
+/**
+ * A shared plan (docs/team-plans.md): whose coordinator this is, and that a task is handled
+ * by its holder's coordinator alone. Generic: no list of people or coordinators (ATF shows
+ * the coordinator what is its person's, and the rest as a summary).
+ */
+function sharedPart(s, person) {
+  if (!s.shared || !person) return '';
+  const who = person.split('@')[0];
+  return (
+    `This plan is shared: several people work on it, each with their own coordinator. You work for ${who} (${person}). Each task is held by one person; only their coordinator starts its agents, reviews, approves or ends it (ATF refuses the rest). ` +
+    `\`atf wait\` wakes you for what ${who} holds or says; others' work comes as an "elsewhere" summary, for your judgement. Ask ${who}, not the others; plan and add tasks only with ${who} (yours by default; \`--for <person>\` when ${who} decides a task is someone else's). Something of yours that affects another person's task: tell ${who}, or add a note or a feature-level question linked to it. If the plan is already being planned or worked on by others, do not plan the feature again: ask ${who} what they want to take on. `
+  );
+}
+
+export function coordinatorPrompt(s, mode, name, person = null) {
   const plan = `--plan ${s.id}`;
   if (mode === 'resume')
-    return `[ATF] You are resumed as the coordinator of plan "${s.title}" (${plan}). Catch up: \`atf wait ${plan}\` reports what happened since your last wait, \`atf status ${plan}\` shows where things stand. Handle what needs you, then run \`atf wait ${plan}\` again (if it says you will be woken, end your turn). Follow the atf skill (coordinator part).`;
+    return `[ATF] You are resumed as the coordinator of plan "${s.title}" (${plan}). ${sharedPart(s, person)}Catch up: \`atf wait ${plan}\` reports what happened since your last wait, \`atf status ${plan}\` shows where things stand. Handle what needs you, then run \`atf wait ${plan}\` again (if it says you will be woken, end your turn). Follow the atf skill (coordinator part).`;
   const listed = s.documents ?? s.docs ?? [];
   const docs = listed.length ? ` its documents (${listed.join(', ')}),` : '';
   return (
     `You are "${name}", the coordinator of ATF plan "${s.title}" (${plan}), in a new session. Follow the atf skill, coordinator part: you make the decisions and start every subagent. ` +
+    sharedPart(s, person) +
     `Get up to speed first: \`atf plan show ${plan}\` (goal, documents, the plan checkpoint from the previous session),${docs} then \`atf status ${plan}\`. ` +
     (s.task_dirs
       ? `This plan uses task directories: a task you implement (it changes code, in any number of repositories) gets one, \`atf workspace <task> --repo <repository> ${plan}\` (a worktree of each on one branch); agents for it and its subtasks start there, never in another task's. \`atf plan show\` lists them and warns when two open tasks change one repository. `

@@ -24,6 +24,7 @@ import {
   brief,
   LINK_RELS,
   isQuestionId,
+  notHeldBy,
 } from '../src/core.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -154,12 +155,19 @@ Tasks (coordinator)
                   [--feature]      the team's, not part of anyone's work (docs/team-plans.md):
                                    for a person (--assign), or nobody's until someone takes it
                                    up; never dispatched or picked by \`atf next\` while nobody's
+                  [--for PERSON]   a shared plan: the person who holds it (only their
+                                   coordinator handles it; default: whoever's adds it)
                   [--link rel:ID]...  links to tasks or questions: ${LINK_RELS.join(', ')}
                                    (e.g. --link raised-by:T7); on edit they replace the
                                    links, --link - clears them
   atf edit <task> [same flags as add; --dep/--accept/--label replace lists]
   atf assign <task> <who|->            assign / unassign. Assigning a parent task hands the
                                         whole subtree (work package) to that agent
+  atf give <task> <person|nobody>       a shared plan: who holds the task (only their
+                                        coordinator starts, reviews, approves or ends it).
+                                        A coordinator gives only what its person holds
+  atf take <task>                       you hold it now (a person's act, not a coordinator's:
+                                        taken from someone, they are told)
 
 Tasks (worker)
   atf next [--package] [-m msg]         start next ready task: assigned to you, then inside your
@@ -1632,6 +1640,11 @@ const commands = {
       if (fields.deps?.includes(id)) die('task cannot depend on itself');
       const data = { title, ...fields };
       if (FLAGS.assign) data.assignee = resolvePerson(FLAGS.assign); // greg (a short name you gave) → greg@…
+      if (FLAGS.for) {
+        const who = resolvePerson(FLAGS.for);
+        if (!String(who).includes('@')) die(`--for: a person (an email, or a name ATF knows), not ${FLAGS.for}`);
+        data.holder = who;
+      }
       // agents add tasks inside their own work package (to split work), not elsewhere
       if (!FLAGS.force && actor.role !== 'coordinator' && actor.role !== 'human') {
         const parent = data.parent && st.tasks[data.parent];
@@ -1672,6 +1685,41 @@ const commands = {
     const t = requireTask(state, pos[0]);
     view(state);
     out({ ok: true, task: t }, `${t.id} → ${who ? shown(who) : '(unassigned)'}`);
+  },
+
+  give(pos) {
+    const { root, planId, actor } = ctx();
+    if (!pos[0] || !pos[1]) die('usage: atf give <task> <person|nobody>');
+    const to = pos[1] === 'nobody' || pos[1] === '-' ? null : resolvePerson(pos[1]);
+    if (to && !String(to).includes('@')) die(`a person (an email, or a name ATF knows), not ${pos[1]}`);
+    const me = currentPerson(root)?.email ?? null;
+    const { state } = transact(root, planId, actor, (st) => {
+      const t = requireTask(st, pos[0]);
+      if (!st.shared) die('only a shared plan has holders: everything here is yours');
+      if (actor.role !== 'human' && t.holder !== me) die(`${t.id} is not your person's (${t.holder ? shown(t.holder) : 'nobody'}'s): only its holder gives it away`);
+      if (t.holder === to) die(`${t.id} is already ${to ? shown(to) : 'nobody'}'s`);
+      return [{ type: 'task.held', task: t.id, data: { holder: to } }];
+    });
+    view(state);
+    out({ ok: true, task: state.tasks[pos[0]] }, `${pos[0]} is ${to ? `${shown(to)}'s` : "nobody's"} now`);
+  },
+
+  take(pos) {
+    const { root, planId, actor } = ctx();
+    if (!pos[0]) die('usage: atf take <task>');
+    // a person's act: a coordinator asks its person (atf-web: Take over, or atf take in a shell)
+    if (actor.role !== 'human') die(`taking a task is your person's to decide: ask them (atf-web: Take over, or \`atf take ${pos[0]}\` in their shell)`);
+    const me = currentPerson(root)?.email;
+    if (!me) die('ATF does not know who you are: set git user.email, or [person] in your ATF config');
+    const { state } = transact(root, planId, actor, (st) => {
+      const t = requireTask(st, pos[0]);
+      if (!st.shared) die('only a shared plan has holders: everything here is yours');
+      if (t.holder === me) die(`${t.id} is already yours`);
+      return [{ type: 'task.held', task: t.id, data: { holder: me } }];
+    });
+    view(state);
+    const t = state.tasks[pos[0]];
+    out({ ok: true, task: t }, `${t.id} is yours now${t.taken ? ` (${shown(t.taken.from)} is told)` : ''}`);
   },
 
   next() {
@@ -2354,6 +2402,31 @@ const commands = {
     const ALL_DONE = 'all tasks are finished: ask the human whether to close the plan (closing is their decision)';
     if (onlyNew) registerWaiter(root, planId, actor.id);
     const now0 = loadPlan(root, planId);
+    // a shared plan: this coordinator is its person's (docs/team-plans.md, One person holds a
+    // task); woken for what that person holds and says, told the rest as a summary
+    const me = actor.role === 'coordinator' && now0.shared ? currentPerson(root)?.email ?? null : null;
+    const heldHere = (st, id) => {
+      const t = id && st.tasks[id];
+      return !me || !t || t.holder === me || (!t.holder && !t.feature);
+    };
+    const ownWords = (e) => !me || e.actor?.person === me;
+    // what others did meanwhile (not waking it): a line each, about people, not coordinators
+    const elsewhereOf = (st, evs) => {
+      if (!me) return [];
+      const who = (e) => shown(e.actor?.person ?? e.actor?.id ?? '?');
+      const lines = [];
+      for (const e of evs) {
+        if (e.actor?.person === me) continue;
+        const t = e.task && st.tasks[e.task];
+        if (e.type === 'task.created') lines.push(`${who(e)} added ${e.task} ${t?.title ?? ''}${t?.holder && t.holder !== e.actor?.person ? ` (for ${shown(t.holder)})` : ''}`);
+        else if (e.type === 'task.status' && ['done', 'failed', 'cancelled', 'review', 'blocked'].includes(e.data?.status) && !heldHere(st, e.task)) lines.push(`${shown(t?.holder ?? e.actor?.person)}'s ${e.task} ${e.data.status}`);
+        else if (e.type === 'task.held') lines.push(`${who(e)}: ${e.task} is ${e.data?.holder ? `${shown(e.data.holder)}'s` : "nobody's"} now`);
+        else if (e.type === 'question.asked') lines.push(`${who(e)} asked ${e.data?.id ?? 'a question'}: ${String(e.data?.message ?? '').slice(0, 100)}`);
+        else if (e.type === 'question.answered') lines.push(`${who(e)} answered ${e.data?.id}`);
+        else if (e.type === 'plan.note' && e.actor?.id === HUMAN && e.data?.kind !== 'seen') lines.push(`${who(e)} wrote on the plan (to their coordinator)`);
+      }
+      return lines.length ? [dim(`elsewhere (others' work, for your judgement; not yours to handle):`), ...lines.slice(-12).map((l) => dim(`  ${l}`))] : [];
+    };
     // Where to report from. Explicit --since wins. Otherwise (default mode) from this
     // actor's cursor, i.e. where its previous wait left off, so nothing that happened
     // between two waits is lost; first time: from the actor's own last action.
@@ -2372,7 +2445,7 @@ const commands = {
       if (actor.role !== 'coordinator' || explicit) return null;
       let spoke = 0, answered = 0;
       for (const e of readEvents(root, planId)) {
-        const human = e.actor?.id === HUMAN || e.data?.relayed?.from === HUMAN;
+        const human = (e.actor?.id === HUMAN || e.data?.relayed?.from === HUMAN) && ownWords(e);
         if (human && ['task.note', 'plan.note', 'task.status', 'plan.status'].includes(e.type) && e.data?.kind !== 'seen') spoke = e.seq;
         else if (e.actor?.id === actor.id && ((e.type === 'plan.note' && ['reply', 'question'].includes(e.data?.kind)) || (e.type === 'task.status' && e.data?.status === 'blocked' && e.data?.for === 'human'))) answered = e.seq;
       }
@@ -2396,10 +2469,11 @@ const commands = {
           a.reason === 'permission'
             ? (({ actor: who, text, intention, session } = st.permissions[a.permission]) => `${bold(a.permission)} ${yellow('permission')}  ${who}${a.task ? ` on ${a.task}` : ''} asks to run: ${text}${intention ? dim(` (${intention})`) : ''} ${dim(`— atf permission allow ${a.permission}${session ? ` [--session: ${session}]` : ''} | deny ${a.permission} -m "<why>" | human ${a.permission} (not yours to decide)`)}`)()
             : a.reason === 'human' && !a.task
-            ? `${bold('plan')} ${magenta('human')}  ${st.human_input.map((n) => n.message).join(' | ')} ${dim('(the human wrote on the plan)')}`
+            ? `${bold('plan')} ${magenta('human')}  ${st.notes.filter((n) => n.actor === HUMAN && (!me || n.person === me)).slice(-3).map((n) => n.message).join(' | ')} ${dim(`(${me ? shown(me) : 'the human'} wrote on the plan)`)}`
             : `${bold(a.task)} ${['ready', 'unblocked', 'dispatch'].includes(a.reason) ? green(a.reason) : magenta(a.reason)}${a.reason === 'changes' ? dim(' (see atf show: feedback)') : ''}  ${st.tasks[a.task]?.title ?? ''}${a.reason === 'unblocked' ? dim(` (was blocked on ${st.tasks[a.task].blocked_on.join(',')}: start a new agent for it)`) : ''}${a.reason === 'human' ? dim(` (the human wrote: ${st.tasks[a.task].human_input.map((n) => n.message).join(' | ').slice(0, 200)}; decide and act, then reply or note on the task)`) : ''}`,
         ),
         ...events.map(renderEvent),
+        ...(explicit ? [] : elsewhereOf(st, readEvents(root, planId).filter((e) => e.seq > startSeq))),
         next,
       ].filter(Boolean);
       out({ ok: true, attention, events, cursor: st.last_seq, ...(note ? { note } : {}), ...(replyReminder ? { reminder: replyReminder } : {}), ...(wake && !explicit ? { armed: true } : {}) }, human.join('\n'));
@@ -2424,7 +2498,7 @@ const commands = {
         return finish(st, [], [], 'subagents do not wait: finish your task with `atf done`, `atf review` or `atf block` (write a checkpoint note first if work is left), then end. The coordinator starts a new agent when there is more to do.');
       // paused by the human: nothing to do until it is resumed (that event wakes it)
       if (st.status === 'paused') return;
-      const attention = attentionFor(st, actor.id, actor.role);
+      const attention = attentionFor(st, actor.id, actor.role, me);
       // An event about a task counts as handled once this actor wrote anything about that
       // task afterwards (e.g. it was woken by a message and acted): do not repeat it.
       const ownLastOnTask = {};
@@ -2432,6 +2506,11 @@ const commands = {
       const hits = evs.filter((e) => !(e.task && (ownLastOnTask[e.task] ?? 0) > e.seq)).filter(
         (e) =>
           e.actor?.id !== actor.id &&
+          // a shared plan: another person's task, or another person's words, do not wake it
+          (!e.task || heldHere(st, e.task) || st.tasks[e.task]?.owner === actor.id) &&
+          (e.actor?.id !== HUMAN || ownWords(e)) &&
+          // a feature-level question: its asker's, or one its person is to answer
+          (!me || !e.type.startsWith('question.') || [st.actors[st.fquestions[e.data?.id]?.actor]?.person, st.fquestions[e.data?.id]?.for].includes(me) || e.data?.id === undefined) &&
           // a dependency block (`block --on`) is the owner's business, not a decision for the coordinator
           ((isCoord && e.type === 'task.status' && ['done', 'failed'].includes(e.data?.status)) ||
             // reviews for someone else (e.g. the human) are not the coordinator's to handle
@@ -2535,13 +2614,49 @@ function viaBackend(cmd) {
   die(`atf ${cmd} needs a place to run agents in: herdr (run inside herdr) or ATF's session daemon (atf-sessions start). Without either, delegate to your harness's own subagents: atf dispatch <task> --name <agent>`);
 }
 
+/**
+ * A shared plan: a coordinator handles only the tasks its person holds (docs/team-plans.md,
+ * One person holds a task). Refuses the rest, saying whose it is and what to do instead.
+ * Adding to a task (notes, questions) stays open to everyone.
+ */
+const HANDLING = new Set(['start', 'block', 'review', 'done', 'fail', 'cancel', 'reopen', 'changes', 'feedback', 'release', 'assign', 'edit', 'dispatch', 'spawn', 'steps', 'step', 'progress']);
+function onlyWhatIsHeld(cmd, pos) {
+  if (!HANDLING.has(cmd) && !(cmd === 'add' && FLAGS.parent)) return;
+  const root = findRoot();
+  const planId = root && (FLAGS.plan || getCurrentPlan(root));
+  if (!planId || !fs.existsSync(eventsPath(root, planId))) return;
+  const actor = resolveActor({ id: FLAGS.as, role: FLAGS.role });
+  const st = loadPlan(root, planId);
+  const role = FLAGS.role || (process.env.ATF_ROLE && (!FLAGS.as || FLAGS.as === process.env.ATF_ACTOR) ? process.env.ATF_ROLE : inferRole(st, actor.id).role);
+  if (role !== 'coordinator' || !st.shared) return;
+  const id = cmd === 'add' ? FLAGS.parent : cmd === 'feedback' ? (['approve', 'change', 'note'].includes(pos[0]) ? pos[1] : null) : pos[0];
+  const t = id && st.tasks[id];
+  const me = currentPerson(root)?.email ?? null;
+  const no = notHeldBy(st, t, me);
+  if (!no) return;
+  ROOT = root;
+  VIEW = st;
+  if (no.why === 'nobody') die(`${t.id} is nobody's yet: a person takes it first (yours: \`atf take ${t.id}\` in their shell, or Take in atf-web). Until then it is the team's; you may add notes and questions to it.`);
+  die(`${t.id} is ${shown(no.holder)}'s: only their coordinator ${cmd === 'add' ? 'adds parts to it' : 'handles it'}. Add a note or a question to it, tell your person, or raise a feature-level item (atf question ask --link raised-by:${t.id}); ${shown(no.holder)} can give it away (atf give), or your person can take it over.`);
+}
+
 // ---------- main ----------
 try {
   // their arguments are the backend's (atf-herdr's flags): passed on as given, not parsed here
-  if (['spawn', 'coordinate'].includes(process.argv[2]) && !['--help', '-h'].includes(process.argv[3])) viaBackend(process.argv[2]);
+  if (['spawn', 'coordinate'].includes(process.argv[2]) && !['--help', '-h'].includes(process.argv[3])) {
+    // (the backend's flags are not ours: only --plan / --as / --role and the task are read)
+    if (process.argv[2] === 'spawn') {
+      const a = process.argv.slice(3);
+      const val = (f) => (a.includes(f) ? a[a.indexOf(f) + 1] : undefined);
+      FLAGS = { plan: val('--plan'), as: val('--as'), role: val('--role') };
+      onlyWhatIsHeld('spawn', [a.find((x) => !x.startsWith('-'))]);
+    }
+    viaBackend(process.argv[2]);
+  }
   const { pos, flags } = parseArgs(process.argv.slice(2));
   FLAGS = flags;
   const cmd = pos.shift();
+  if (commands[cmd]) onlyWhatIsHeld(cmd, pos);
   if (!cmd || flags.help || cmd === 'help') {
     process.stdout.write(HELP);
     process.exit(0);
