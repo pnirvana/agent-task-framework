@@ -2162,6 +2162,136 @@ test('§14 live: opencode plugin (bash parts, exit code, child sessions)', async
   assert.deepEqual(runs.map((a) => [a.kind, a.exit, typeof a.duration_ms]), [['tests', 1, 'number']]);
 });
 
+test('opencode 2: its events for the plugin: live view, background commands, permissions, questions, subagents', async () => {
+  const { translator, default: plugin } = await import('../adapters/opencode/index.mjs');
+  assert.deepEqual([plugin.id, typeof plugin.setup, typeof plugin.server], ['atf.opencode', 'function', 'function'], 'opencode 2 and 1 from one export');
+  const { run, dir, env } = sandbox();
+  run(['add', 'Tests']);
+  run(['dispatch', 'T1', '--name', 'oc2']);
+  run(['start', 'T1', '--as', 'oc2']);
+  const root = path.join(dir, '.atf');
+  const plan = fs.readdirSync(path.join(root, 'plans'))[0];
+  const L = await import('../src/live.mjs');
+  const status = () => L.readAgentStatus(root, plan, 'oc2')?.status ?? null;
+  const out = path.join(dir, 'sh_1.out');
+  await withEnv({ ATF_DIR: root, ATF_PLAN: plan, ATF_ACTOR: 'oc2', ATF_ROLE: 'subagent', ATF_REGISTRY: env.ATF_REGISTRY, ATF_OPENCODE_AGENT: 'careful' }, async () => {
+    // the plugin as opencode 2 sets it up: a stream of events, the server's methods
+    const queue = [];
+    let wakeUp = () => {};
+    const calls = [];
+    const hooks = {};
+    const context = () => ({
+      event: {
+        async *subscribe({ signal }) {
+          for (;;) {
+            while (queue.length) yield queue.shift();
+            if (signal.aborted) return;
+            await new Promise((r) => ((wakeUp = r), signal.addEventListener('abort', r)));
+          }
+        },
+      },
+      session: { prompt: async (x) => calls.push(['prompt', x]), hook: async (n, f) => (hooks[n] = f), switchAgent: async (x) => calls.push(['agent', x]), switchModel: async (x) => calls.push(['model', x]) },
+      agent: { get: async () => ({ model: { providerID: 'p', id: 'm' } }) },
+      permission: { reply: async (x) => calls.push(['reply', x]) },
+    });
+    const send = async (type, data) => (queue.push({ type, data }), wakeUp(), await new Promise((r) => setTimeout(r, 60)));
+    const argv = process.argv;
+    process.argv = ['bun', 'opencode', 'serve', '--service'];
+    assert.equal(await plugin.setup(context()), undefined, 'the server all opencodes share: nothing');
+    process.argv = argv;
+    const dispose = await plugin.setup(context());
+    const dispose2 = await plugin.setup(context()); // another folder: the events are not read twice
+    // the agent definition: before the first prompt, with its model, once
+    await hooks.prompt({ sessionID: 'ses_1' });
+    await hooks.prompt({ sessionID: 'ses_1' });
+    assert.deepEqual(calls.splice(0), [['agent', { sessionID: 'ses_1', agent: 'careful' }], ['model', { sessionID: 'ses_1', model: { providerID: 'p', id: 'm' } }]]);
+
+    await send('session.execution.started', { sessionID: 'ses_1' });
+    assert.equal(status(), 'working');
+    await send('session.tool.input.started', { sessionID: 'ses_1', id: 'c1', name: 'shell' });
+    await send('session.tool.called', { sessionID: 'ses_1', id: 'c1', input: { command: 'npm test' } });
+    assert.deepEqual(L.activeRuns(root, plan).map((r) => [r.kind, r.actor]), [['tests', 'oc2']]);
+    // it asks first: through ATF too; answered there, opencode gets the reply with the reason
+    await send('permission.asked', { id: 'per_1', sessionID: 'ses_1', action: 'shell', resources: ['npm test'], save: ['npm *', 'npm *'], source: { type: 'tool', messageID: 'm', id: 'c1' } });
+    assert.equal(status(), 'blocked');
+    const [req] = Object.values((await import('../src/store.mjs')).loadPlan(root, plan).permissions);
+    assert.deepEqual([req.text, req.session], ['$ npm test', 'npm *']);
+    const { answerPermission } = await import('../src/permissions.mjs');
+    answerPermission(root, plan, req.id, 'allow', { by: { id: 'human', role: 'human' } });
+    for (let i = 0; i < 50 && !calls.length; i++) await new Promise((r) => setTimeout(r, 100));
+    assert.deepEqual(calls.splice(0), [['reply', { sessionID: 'ses_1', requestID: 'per_1', decision: 'once' }]]);
+    await send('permission.replied', { sessionID: 'ses_1', requestID: 'per_1', reply: 'once' });
+    assert.equal(status(), 'working');
+    // it runs, and goes on in the background: the turn ends, the agent still works
+    fs.writeFileSync(out, '# tests 3\n# fail 1\n');
+    await send('shell.created', { info: { id: 'sh_1', file: out, metadata: { sessionID: 'ses_1', callID: 'c1' } } });
+    await send('session.tool.success', { sessionID: 'ses_1', id: 'c1' });
+    await send('session.execution.succeeded', { sessionID: 'ses_1' });
+    assert.equal(status(), 'working');
+    assert.equal(L.activeRuns(root, plan).length, 1);
+    await dispose(); // set up anew (a file of it changed): the other one reads on
+    await send('shell.exited', { id: 'sh_1', exit: 1, status: 'exited' });
+    assert.equal(L.activeRuns(root, plan).length, 0);
+    // opencode tells the agent; a question to the human in its terminal
+    await send('session.execution.started', { sessionID: 'ses_1' });
+    await send('form.created', { form: { id: 'frm_1', sessionID: 'ses_1' } });
+    assert.equal(status(), 'blocked');
+    await send('form.replied', { id: 'frm_1', sessionID: 'ses_1' });
+    await send('session.execution.succeeded', { sessionID: 'ses_1' });
+    assert.equal(status(), 'idle', 'nothing runs: it stopped');
+    await dispose2();
+  });
+  assert.deepEqual(run(['show', 'T1']).artifacts.filter((a) => a.cmd).map((a) => [a.kind, a.exit]), [['tests', 1]]);
+
+  // a refused command ends; a coordinator idles whatever runs (that is when it is woken); subagents' turns are not its own
+  const seen = [];
+  const t = translator((type, p) => seen.push(p.status ? `${p.sessionID} ${p.status.type}` : p.part ? `${p.part.tool} ${p.part.state.status}` : type), { subagent: false });
+  const feed = (type, data) => t({ type, data });
+  feed('session.execution.started', { sessionID: 'a' });
+  feed('session.tool.input.started', { sessionID: 'a', id: 'x', name: 'shell' });
+  feed('session.tool.called', { sessionID: 'a', id: 'x', input: { command: 'rm x' } });
+  feed('session.tool.failed', { sessionID: 'a', id: 'x' });
+  feed('session.created', { sessionID: 'kid', parentID: 'a' });
+  feed('session.execution.started', { sessionID: 'kid' });
+  feed('session.execution.succeeded', { sessionID: 'a' });
+  assert.deepEqual(seen, ['a busy', 'bash running', 'bash error', 'session.created', 'a idle']);
+});
+
+test('opencode: started as the installed version takes it (2: its own server, a session id, the model in its config; 1: its flags)', async () => {
+  const { dir, run } = sandbox();
+  run(['add', 'api']);
+  const root = path.join(dir, '.atf');
+  const planId = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  const { launchAgent } = await import('../src/launch.mjs');
+  const bin = path.join(dir, 'bin');
+  fs.mkdirSync(bin);
+  const version = (v) => fs.writeFileSync(path.join(bin, 'opencode'), `#!/bin/sh\necho "${v}"\n`, { mode: 0o755 });
+  const opened = [];
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-oc-'));
+  const cfg = { opencode: { agent: { model: 'openai/m#low' } } };
+  const backend = { name: 'fake', config: () => cfg, stateDir: () => state, socket: () => null, agents: () => new Map(), local: () => true, find: () => null, nameTaken: () => false, sessionRef: () => null, begin: () => true, prompt: () => true, close: () => {}, interrupt: () => {}, open: (o) => (opened.push(o), { handle: `h${opened.length}` }) };
+  // started by an opencode coordinator: its own config env (with its model) is not the agent's; yours is
+  const mine = JSON.stringify({ plugins: ['./x'], share: 'disabled' });
+  await withEnv({ ATF_ACTOR: 'lead', ATF_ROLE: 'coordinator', ATF_AGENT_KIND: '', PATH: `${bin}:${process.env.PATH}`, OPENCODE_CONFIG_CONTENT: '{"model":"coordinator/s"}', ATF_OPENCODE_CONFIG: mine }, async () => {
+    version('opencode v2.4.6');
+    launchAgent({ backend, root, planId, taskId: 'T1', name: 'be', kind: 'opencode', agent: 'careful' });
+    let o = opened.at(-1);
+    assert.deepEqual(o.args.slice(0, 2), ['--standalone', '--session']);
+    assert.match(o.args[2], /^ses_[0-9a-f]{32}$/);
+    assert.equal(o.args.length, 3, 'no flags for the model and the agent');
+    const c = JSON.parse(o.env.OPENCODE_CONFIG_CONTENT);
+    assert.deepEqual([c.model, c.share, c.plugins.length, c.plugins[0], c.experimental.location_idle_timeout], ['openai/m#low', 'disabled', 2, './x', false]);
+    assert.ok(fs.existsSync(path.join(c.plugins[1], 'index.mjs')), 'a directory opencode 2 loads');
+    assert.deepEqual([o.env.ATF_OPENCODE_AGENT, o.env.ATF_OPENCODE_CONFIG], ['careful', mine]);
+    assert.equal(Object.values(run(['show', 'T1']).sessions)[0].ref, o.args[2], 'recorded: can be resumed');
+    version('1.19.6');
+    launchAgent({ backend, root, planId, taskId: 'T1', name: 'be1', kind: 'opencode', agent: 'careful' });
+    o = opened.at(-1);
+    assert.deepEqual(o.args, ['--model', 'openai/m#low', '--agent', 'careful']);
+    assert.match(JSON.parse(o.env.OPENCODE_CONFIG_CONTENT).plugin[0], /^file:.*\/atf\.mjs$/);
+  });
+});
+
 test('§14 live: background files get their command\'s kind (plugins too), shell -c scripts, glab ci get', async () => {
   const L = await import('../src/live.mjs');
   // a plugin kind for ansible (as a work plugin would add)
@@ -2846,7 +2976,7 @@ test('harness settings: the plan’s harness and its model / thinking, else the 
     // a level the harness does not take is refused; a harness without a flag gets a note
     assert.throws(() => harnessArgs(AGENT_KINDS.pi, 'pi', { thinking: 'none' }), /not one pi takes/);
     const notes = [];
-    assert.deepEqual(harnessArgs(AGENT_KINDS.opencode, 'opencode', { model: 'm', thinking: 'high' }, (m) => notes.push(m)), ['--model', 'm']);
+    assert.deepEqual(harnessArgs(AGENT_KINDS.opencode, 'opencode', { model: 'm', thinking: 'high' }, (m) => notes.push(m)), [], 'opencode 2: the model goes in its config');
     assert.match(notes[0], /opencode takes no thinking level/);
   } finally {
     process.env = saved;

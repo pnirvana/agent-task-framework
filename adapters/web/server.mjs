@@ -846,7 +846,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     else if (typeof w.dir === 'string' && /^(~|\/)/.test(w.dir.trim())) dir = path.resolve(tilde(w.dir.trim()));
     else return { ok: false, message: 'where should it go? a place and a name, a project, or a folder' };
     const kind = b.kind && AGENT_KINDS[b.kind] ? b.kind : null;
-    const clean = (v) => (typeof v === 'string' && /^[\w.:/@+-]{1,100}$/.test(v) ? v : null);
+    const clean = (v) => (typeof v === 'string' && /^[\w.:/@+#-]{1,100}$/.test(v) ? v : null);
     const levels = kind ? AGENT_KINDS[kind].levels : null;
     if (b.thinking && levels && !levels.includes(b.thinking)) return { ok: false, message: `${kind} takes no thinking level ${b.thinking}` };
     // everything checked before anything is made: a refused form leaves no folder behind
@@ -1162,7 +1162,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       case 'POST /api/coordinator': {
         const b = await readBody(req);
         const root = known(b.root, b.plan);
-        const clean = (v) => (typeof v === 'string' && /^[\w.:/@+-]{1,100}$/.test(v) ? v : null);
+        const clean = (v) => (typeof v === 'string' && /^[\w.:/@+#-]{1,100}$/.test(v) ? v : null);
         for (const k of ['kind', 'model', 'thinking']) if (b[k] != null && b[k] !== '' && !clean(b[k])) return json(res, 400, { ok: false, message: `bad ${k}` });
         if (b.kind && !(b.kind in { ...AGENT_KINDS, ...(sessionsConfig().agents || {}) })) return json(res, 400, { ok: false, message: `unknown harness ${b.kind}` });
         const levels = (AGENT_KINDS[b.kind || ''] || {}).levels;

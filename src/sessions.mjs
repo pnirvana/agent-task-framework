@@ -160,6 +160,9 @@ export function sessionStatus(x) {
   if (x.exited) return { status: 'done', since: x.lastOutput };
   const m = x.meta || {};
   const reported = m.root && m.plan && m.actor ? readAgentStatus(m.root, m.plan, m.actor) : null;
+  // opencode 2 writes its state too, but idle while a command of the agent runs in the
+  // background (it goes on when that ends): ATF's plugin, when it reports, knows better
+  if (reported && x.appState?.app === 'opencode') return { status: reported.status, since: Date.parse(reported.since) };
   const said = [reported && { status: reported.status, since: Date.parse(reported.since) }, x.appState && STATES[x.appState.state] && { status: STATES[x.appState.state], since: x.appState.at }].filter(Boolean);
   if (said.length) return said.sort((a, b) => b.since - a.since)[0];
   const quiet = Date.now() - x.lastOutput;

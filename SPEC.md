@@ -833,9 +833,10 @@ without asking the agent and without spending its tokens.
      (`tool.execution_start`, `tool.shell_output`, `tool.execution_complete`; a command
      moved to the background ends with its `shell_completed` notification or a
      `read_bash` result);
-   - opencode: the plugin `adapters/opencode/atf.mjs` (`message.part.updated` tool parts:
-     `metadata.output` while running, `metadata.exit` and `outputPath` at the end), loaded
-     into the opencode agents atf-herdr starts through `OPENCODE_CONFIG_CONTENT`.
+   - opencode: the plugin `adapters/opencode/`, loaded into the opencode agents ATF starts
+     through `OPENCODE_CONFIG_CONTENT`. opencode 2: `session.tool.called`, `shell.created`
+     (its output file) and `shell.exited`, also for commands in the background; opencode 1:
+     `message.part.updated` tool parts (`metadata.output`, `metadata.exit`, `outputPath`).
 
    Subagents inside one agent process (Copilot's background subagents, opencode's child
    sessions) are attributed by the ATF name they use: Copilot's subagent display name
@@ -940,7 +941,7 @@ GitLab server for trying it).
 ### 14.7 Not yet
 
 - Hooks for claude and codex (their own hook mechanisms; the same observer).
-- An opencode coordinator adapter (wake, peek); opencode works as a subagent kind today.
+- A peek at what waits for you next to opencode's chat (its wake exists).
 - Retention: run outputs stay under `<plan>/live/runs/` until the plan directory is removed.
 - More built-in kinds (gradle test reports, coverage).
 

@@ -38,7 +38,7 @@ plans, break them into tasks, and report progress, in a format any frontend can 
 | `adapters/herdr/` | herdr plugin: board TUI, pane labels, sidebar progress, notifications, spawn, agent lifecycle |
 | `adapters/pi/atf.ts` | pi extension: wakes the idle coordinator; what waits for you next to the chat |
 | `adapters/pi/atf-live.ts` | pi extension for subagents: observes their builds, tests and pipeline watches (SPEC §14) |
-| `adapters/opencode/atf.mjs` | opencode plugin: the same for opencode agents, and the wake for an opencode coordinator |
+| `adapters/opencode/` | opencode plugin (opencode 2 and 1): the same for opencode agents, and the wake for an opencode coordinator |
 | `src/live-observer.mjs` | the harness-independent part of those hooks (pi, Copilot, opencode) |
 | `adapters/copilot/` | GitHub Copilot CLI: `atf-copilot` launcher and extension (wake, `/peek`) |
 | `test/` | `npm test` (fold semantics, transitions, a 12-way concurrent-claim race, wait) |
@@ -353,8 +353,8 @@ Details: [adapters/copilot/README.md](adapters/copilot/README.md).
 
 ## Using it with opencode
 
-Nothing to install: ATF hands its plugin (`adapters/opencode/atf.mjs`) to every opencode it
-starts. Pick opencode as the harness: for a plan in atf-web (Start coordinator), with
+Nothing to install: ATF hands its plugin (`adapters/opencode/`) to every opencode it
+starts, opencode 2 or 1. Pick opencode as the harness: for a plan in atf-web (Start coordinator), with
 `--kind opencode`, or as your default harness in the settings.
 
 **As the coordinator**, the plugin wakes it as pi's and Copilot's extensions do:

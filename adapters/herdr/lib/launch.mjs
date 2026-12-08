@@ -172,7 +172,7 @@ export const herdrBackend = {
 
 // ---------- the adapter's API, bound to herdr ----------
 const B = herdrBackend;
-export const agentKinds = () => core.agentKinds(B);
+export const kindConfig = (kind) => core.kindConfig(B, kind);
 export const lifecycle = () => core.lifecycle(B);
 export const stateDir = pluginStateDir;
 export const readRegistry = () => core.readRegistry(B);
@@ -181,7 +181,7 @@ export const recordSession = (...a) => core.recordSession(B, ...a);
 export const launchAgent = ({ refPane, direction, workspace, placement, ...o }) => core.launchAgent({ backend: B, ...o, place: { refPane, direction, workspace, placement } });
 export const launchCoordinator = ({ workspace, inPlaceOf, reusePane, ...o }) => core.launchCoordinator({ backend: B, ...o, place: { workspace, inPlaceOf, reusePane } });
 export const launchNewCoordinator = ({ pane, ...o }) => core.launchNewCoordinator({ backend: B, ...o, place: { pane } });
-export const newCoordinatorEnv = (root, kind) => core.newCoordinatorEnv(B, root, kind);
+export const newCoordinatorEnv = (root, kind, run) => core.newCoordinatorEnv(B, root, kind, run);
 export const linkNewPlan = (...a) => core.linkNewPlan(B, ...a);
 export const recordSessionsForEvents = (...a) => core.recordSessionsForEvents(B, ...a);
 export const lifecycleSweep = (root) => core.lifecycleSweep(B, root);

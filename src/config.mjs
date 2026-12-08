@@ -77,6 +77,8 @@ export const USER_TEMPLATE = `# ATF: your own settings (atf config shows the fil
 # [sessions.copilot.models]
 # fast = { model = "gpt-5-mini", thinking = "low", use = "mechanical edits, renames, docs" }
 # deep = { model = "claude-opus-5.5", thinking = "high", use = "design, tricky bugs, reviews" }
+# [sessions.opencode]                        # opencode 2: a model's variant (thinking) after #
+# agent = { model = "openai/gpt-6.1-sol#high" }
 # [sessions.pi]
 # coordinator = { model = "anthropic/claude-opus-5.5", thinking = "high" }
 `;

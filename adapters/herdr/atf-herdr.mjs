@@ -13,7 +13,7 @@ import { sync } from './lib/sync.mjs';
 import { notifyTick, notifyConfig, clientTtys, SEQ } from './lib/notify.mjs';
 import { chooseBoardSplit, tabLayout, planRebuild, withPlacementLock } from './lib/layout.mjs';
 import { agentsFor, agentsText, resolveAgentDef, piArgsForAgent } from './lib/agents.mjs';
-import { agentKinds, agentPlacement, launchAgent, launchCoordinator, lifecycle, lifecycleSweep, stateDir, recordSessionsForEvents, linkNewPlan, launchNewCoordinator, newCoordinatorEnv } from './lib/launch.mjs';
+import { kindConfig, agentPlacement, launchAgent, launchCoordinator, lifecycle, lifecycleSweep, stateDir, recordSessionsForEvents, linkNewPlan, launchNewCoordinator, newCoordinatorEnv } from './lib/launch.mjs';
 import { restore, restoreOnStartup, restoreSummary } from './lib/restore.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -163,7 +163,7 @@ function spawnAgent() {
     }
     const lp = launchPlan(s, t.id, name);
     const kind = flags.kind || s.harness?.kind || process.env.ATF_AGENT_KIND || pluginConfig().agent_kind || 'pi';
-    const cfg = agentKinds()[kind] || {};
+    const cfg = kindConfig(kind) || {};
     const raw = ((force || lp.mode) === 'resume' ? cfg.resume : cfg.start) || [];
     let used = [...(skillInstalled() ? raw.filter((a, i) => a !== '{skill}' && raw[i + 1] !== '{skill}') : raw), ...(cfg.agent || [])];
     if (agentName) {
@@ -575,12 +575,12 @@ function newPlanCmd() {
   fs.mkdirSync(dir, { recursive: true });
   const root = fs.existsSync(path.join(dir, '.atf', 'plans')) ? path.join(dir, '.atf') : initRoot(dir);
   enableSync(true, root);
-  const env = newCoordinatorEnv(root, flags.kind);
+  const agent = flags.agent ?? cfg.new_plan_agent ?? null;
+  const env = newCoordinatorEnv(root, flags.kind, { agent });
   const ws = herdr(['workspace', 'create', '--cwd', dir, '--label', name, '--focus', ...Object.entries(env).flatMap(([k, v]) => ['--env', `${k}=${v}`])]);
   const pane = ws?.root_pane?.pane_id;
   if (!pane) fail('could not create a workspace');
   if (ws.tab?.tab_id) herdr(['tab', 'rename', ws.tab.tab_id, `plan: ${name}`.slice(0, 40)]);
-  const agent = flags.agent ?? cfg.new_plan_agent ?? null;
   let r;
   try {
     r = launchNewCoordinator({ root, pane, kind: flags.kind, agent: agent || null, prompt: flags.prompt ?? cfg.new_plan_prompt ?? null });
