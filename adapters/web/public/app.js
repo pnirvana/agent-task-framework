@@ -1438,6 +1438,7 @@ function actionsOfNeed(it, p, { inDetails = false } = {}) {
 /** What a Needs-you item opens: the item itself in the details, or the waiting agent's terminal. */
 function openItem(it, p, { float = false } = {}) {
   if (it.kind === 'coordinator' || it.kind === 'prompt') return showTerminal(it.pane, true);
+  sawTodo(it);
   const { st, root, plan, key, ...snap } = it; // a copy, shown greyed once it no longer needs you
   // outside the cockpit: over the workspace, beside Needs you (or on its own: float, a reply from the top bar)
   const over = ws.current() !== 'cockpit' && (ws.needsOpen() || float);
@@ -1510,6 +1511,8 @@ function needPage(v, el) {
     if (it.kind === 'your-task') {
       if (t.description && t.description !== t.title) out.push(sec('Description', prose(t.description)));
       if (t.acceptance?.length) out.push(sec('Done when', h('ul', {}, t.acceptance.map((a) => h('li', {}, a)))));
+      // what others added to it (more information, asked for or not): newest first
+      if (it.notes?.length) out.push(sec('Notes', h('div', { class: 'rows' }, [...it.notes].reverse().map((n) => h('div', { class: 'note' }, h('p', { class: 'meta' }, `${n.actor ?? '?'} · ${ago(n.ts)} ago`), prose(n.message))))));
       const waiting = p.st.order.filter((x) => p.st.tasks[x].waiting_on?.includes(t.id));
       if (waiting.length) out.push(sec('Waiting on it', h('div', { class: 'rows' }, waiting.map((x) => h('div', { class: 'r click', onclick: () => openTask(p, x) }, h('span', { class: 'mono' }, x), h('span', { class: 'm' }, p.st.tasks[x].title), h('span', { class: 'dim' }, p.st.tasks[x].owner ?? ''))))));
     }
@@ -1527,10 +1530,10 @@ function needItem(it, p) {
   const c = S.compose?.nkey === it.nkey && !drawer.shows(`need#${it.nkey}`) && !peek.shows(`need#${it.nkey}`) ? S.compose : null;
   return h(
     'div',
-    { class: 'item', dataset: target ? { open: target } : {}, title: NEED[it.kind]?.[1], onclick: (e) => !e.target.closest('.icompose') && openItem(it, p) },
+    { class: `item${isNewTodo(it) ? ' new' : ''}`, dataset: target ? { open: target } : {}, title: NEED[it.kind]?.[1], onclick: (e) => !e.target.closest('.icompose') && openItem(it, p) },
     h('span', { class: `ic k-${it.kind}` }, NEED[it.kind]?.[0] ?? '·'),
     h('span', { class: 't' }, needLabel(it, p)),
-    h('span', { class: 'side' }, ago(it.ts)),
+    h('span', { class: 'side' }, isNewTodo(it) ? h('span', { class: 'new-tag' }, `${todoNews(it)} `) : '', ago(todoNews(it) === 'updated' ? it.changed : it.ts)),
     msg ? h('span', { class: `sub${it.kind === 'question' || it.kind === 'plan-question' ? ' q ask' : ''}`, title: msg }, msg) : '',
     c ? '' : h('span', { class: 'act' }, actionsOfNeed(it, p)),
     c ? composerFor(it, c) : '',
@@ -1619,11 +1622,55 @@ function renderNeeds() {
   renderTodos();
   markOpen();
 }
+/**
+ * Your tasks that came, or were changed by others (more information: a note, its description),
+ * since you last looked (in this browser): marked "new" / "updated" in their place (nothing
+ * moves), counted in the panel's header and on the rail. One is seen once you open it; "all
+ * seen" in the header for the rest. The first visit counts everything as seen.
+ */
+const todoSeen = store.get('todoSeen', null) ?? { since: Date.now(), opened: {} };
+if (!store.get('todoSeen', null)) store.set('todoSeen', todoSeen);
+const openedTodos = new Map(Array.isArray(todoSeen.opened) ? [] : Object.entries(todoSeen.opened ?? {})); // nkey -> when you opened it (ms)
+const saveTodoSeen = () => store.set('todoSeen', { since: todoSeen.since, opened: Object.fromEntries(openedTodos) });
+/** 'new', 'updated' or null: what is unseen of a task of yours. */
+function todoNews(it) {
+  if (it.kind !== 'your-task') return null;
+  const seen = Math.max(todoSeen.since, openedTodos.get(it.nkey) ?? 0);
+  if (Date.parse(it.ts) > seen) return 'new';
+  return it.changed && Date.parse(it.changed) > seen ? 'updated' : null;
+}
+const isNewTodo = (it) => !!todoNews(it);
+const newTodos = (plans) => plans.flatMap((p) => p.attention.todos.filter(isNewTodo));
+function sawTodo(it) {
+  if (!isNewTodo(it)) return;
+  openedTodos.set(it.nkey, Date.now());
+  saveTodoSeen();
+  renderTodos();
+  renderRail();
+}
+function sawAllTodos() {
+  todoSeen.since = Date.now();
+  openedTodos.clear();
+  saveTodoSeen();
+  renderTodos();
+  renderRail();
+}
 /** Your tasks: what you will have to do eventually (Needs you: what needs you now). */
 function renderTodos() {
   const plans = planOrder().filter((p) => p.attention.todos.length);
   const n = plans.reduce((a, p) => a + p.attention.todos.length, 0);
   $('#todos-n').textContent = n || '';
+  // what came since you last looked: the chip shows the next new one; "all seen" clears them
+  const fresh = newTodos(plans);
+  for (const k of openedTodos.keys()) if (!plans.some((p) => p.attention.todos.some((it) => it.nkey === k))) openedTodos.delete(k); // done or gone
+  $('#todos-new').replaceChildren(
+    ...(fresh.length
+      ? [
+          h('span', { class: 'chip-new', title: 'came or changed since you last looked: show the next one', onclick: () => $('#todos .item.new')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }) }, `● ${[['new', fresh.filter((it) => todoNews(it) === 'new').length], ['updated', fresh.filter((it) => todoNews(it) === 'updated').length]].filter(([, n]) => n).map(([w, n]) => `${n} ${w}`).join(', ')}`),
+          h('button', { class: 'linkish', title: 'mark them all as seen', onclick: sawAllTodos }, 'all seen'),
+        ]
+      : []),
+  );
   redraw($('#todos .body'), n ? plans.map((p) => h('section', { class: 'pgrp', style: `--pc:${colourOf(p)}` }, planHead(p, [h('span', { class: 'n' }, String(p.attention.todos.length))]), h('div', { class: 'grp-body' }, p.attention.todos.map((it) => needItem(it, p))))) : [h('div', { class: 'empty' }, S.focus ? 'No tasks of yours in this plan.' : 'No tasks of yours in the open plans.')]);
 }
 
@@ -1757,9 +1804,10 @@ function renderRail() {
   const plans = S.ov ? openPlans().filter(inFocus) : [];
   const needs = plans.reduce((a, p) => a + needsOf(p), 0);
   const todos = plans.reduce((a, p) => a + p.attention.todos.length, 0);
+  const freshTodos = newTodos(plans).length;
   const waiting = plans.some((p) => p.attention.mine.some((it) => it.kind === 'coordinator' || it.kind === 'prompt'));
-  const badge = { needs: needs ? h('span', { class: 'badge hot' }, String(needs)) : '', todos: todos ? h('span', { class: 'badge todo' }, String(todos)) : '', terms: waiting ? h('span', { class: 'badge dot', title: 'a coordinator or agent waits for you' }) : '' };
-  const tip = { needs: needs ? ` · ${needs} need${needs === 1 ? 's' : ''} you` : '', todos: todos ? ` · ${todos}` : '', terms: waiting ? ' · one waits for you' : '' };
+  const badge = { needs: needs ? h('span', { class: 'badge hot' }, String(needs)) : '', todos: todos ? h('span', { class: `badge todo${freshTodos ? ' new' : ''}`, title: freshTodos ? `${freshTodos} new` : '' }, String(todos)) : '', terms: waiting ? h('span', { class: 'badge dot', title: 'a coordinator or agent waits for you' }) : '' };
+  const tip = { needs: needs ? ` · ${needs} need${needs === 1 ? 's' : ''} you` : '', todos: todos ? ` · ${todos}${freshTodos ? ` (${freshTodos} new)` : ''}` : '', terms: waiting ? ' · one waits for you' : '' };
   if (ws.current() !== 'cockpit') {
     // another workspace: its own panels, then Needs you (the slide-in), the terminal
     const mine = wsPanels.filter((p) => p.ws === ws.current());

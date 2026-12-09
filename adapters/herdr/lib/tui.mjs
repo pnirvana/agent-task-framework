@@ -1353,9 +1353,11 @@ function runMain({ root: initialRoot, popup = false, targetPane = null, spawnCmd
       sec = 'todos';
       // folded by default to one line; what arrived since the human last looked shows there
       const seen = todosSeen();
-      const newer = (it) => !seen || (it.ts || '') > seen;
-      const fresh = todos.filter(newer).sort((x, y) => (y.ts || '').localeCompare(x.ts || ''));
-      const isNew = (it) => !ui.todos.since || (it.ts || '') > ui.todos.since;
+      // (new, or changed by others since: more information on it counts as news too)
+      const at = (it) => it.changed || it.ts || '';
+      const newer = (it) => !seen || at(it) > seen;
+      const fresh = todos.filter(newer).sort((x, y) => at(y).localeCompare(at(x)));
+      const isNew = (it) => !ui.todos.since || at(it) > ui.todos.since;
       L.push([]);
       add({ type: 'section', sec: 'todos', items: todos, fresh, k: 'todos#header' }, (sel) => todosHeader(todos, fresh, W, sel));
       if (ui.todos.open) for (const it of todos) {

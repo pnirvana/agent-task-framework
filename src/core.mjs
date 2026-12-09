@@ -227,6 +227,8 @@ function foldInto(plan, events) {
     switch (ev.type) {
       case 'task.updated':
         Object.assign(t, pick(d, TASK_FIELDS));
+        // someone else changed it (the human's own tasks show it: more information came)
+        if (entry.actor !== HUMAN) t.edited = { ts: ev.ts, actor: entry.actor };
         break;
       case 'task.assigned':
         t.assignee = d.assignee ?? null;
@@ -565,7 +567,12 @@ export function humanTasks(plan) {
     if (t.children.length || t.owner !== HUMAN || TERMINAL.has(t.status) || t.status === 'review') continue;
     const waiting = plan.order.filter((x) => plan.tasks[x].waiting_on?.includes(id) || (plan.tasks[x].status === 'blocked' && plan.tasks[x].blocked_on.includes(id)));
     const since = [...t.history].reverse().find((h) => h.type === 'assigned')?.ts ?? t.created_at;
-    items.push({ kind: 'your-task', for: 'human', task: id, ts: since, actor: t.created_by, message: t.description || t.title, waiting });
+    // what others added since (more information, asked for or not): its description or
+    // criteria changed, a note, an artifact; `changed` is when the latest came
+    const notes = t.notes.filter((n) => n.actor !== HUMAN && !['seen', 'checkpoint'].includes(n.kind));
+    const later = [t.edited?.ts, notes.at(-1)?.ts, t.artifacts.filter((a) => a.actor !== HUMAN).at(-1)?.ts].filter((x) => x && x > since);
+    const changed = later.sort().pop() ?? null;
+    items.push({ kind: 'your-task', for: 'human', task: id, ts: since, changed, actor: t.created_by, message: t.description || t.title, waiting, notes: notes.slice(-5).map((n) => ({ ts: n.ts, actor: n.actor, message: n.message })) });
   }
   return items;
 }

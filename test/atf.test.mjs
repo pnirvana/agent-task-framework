@@ -588,6 +588,17 @@ test('tasks for the human: theirs to do, apart from what needs them now; a misfi
   let inbox = run(['inbox', '--for', 'human']);
   assert.deepEqual(inbox.map((i) => [i.task, i.kind]), [['T3', 'your-task']], 'no question any more: a task for the human');
   assert.deepEqual(inbox[0].waiting, ['T1', 'T2']);
+  assert.equal(inbox[0].changed, null, 'nothing added since it came');
+  // the human asks for more; the coordinator adds it: the task shows it changed
+  run(['note', 'T3', 'who is the contact there?'], me);
+  assert.equal(run(['inbox', '--for', 'human'])[0].changed, null, 'the human\'s own note is no news to them');
+  run(['note', 'T3', 'Ana runs the ledger: ana@example.org']);
+  inbox = run(['inbox', '--for', 'human']);
+  assert.ok(inbox[0].changed > inbox[0].ts);
+  assert.deepEqual(inbox[0].notes.map((n) => n.message), ['Ana runs the ledger: ana@example.org']);
+  const noted = inbox[0].changed;
+  run(['edit', 'T3', '--desc', 'they own the ledger; ask Ana to check last week\'s refunds']);
+  assert.ok(run(['inbox', '--for', 'human'])[0].changed > noted, 'a changed description counts too');
   // nobody starts an agent for it
   const w1 = wait();
   assert.ok(!(w1.attention ?? []).some((a) => a.task === 'T3'), JSON.stringify(w1.attention));
