@@ -1,0 +1,68 @@
+{
+  "title": "Kubernetes",
+  "icon": "☸",
+  "version": "1.0",
+  "api": 1,
+  "search": true,
+  "settings": [
+    {
+      "key": "contexts",
+      "type": "text",
+      "default": "*",
+      "label": "Contexts shown",
+      "help": "The kubeconfig's contexts listed here: names or globs, separated by spaces (* any; e.g. dev-* staging-*)."
+    },
+    {
+      "key": "read_only",
+      "type": "text",
+      "default": "",
+      "label": "Read-only contexts",
+      "help": "Contexts where nothing is changed from here (no delete, scale, restart, edit or shell): names or globs. What your role does not allow is never offered anyway."
+    },
+    {
+      "key": "confirm_name",
+      "type": "text",
+      "default": "*prod*",
+      "label": "Type the name to confirm in",
+      "help": "Contexts where a delete, scale, restart or edit asks you to type the resource's name (or the count) instead of only confirming: names or globs."
+    },
+    {
+      "key": "log_tail",
+      "type": "number",
+      "default": 200,
+      "min": 0,
+      "max": 100000,
+      "label": "Log lines at first",
+      "help": "How many lines of a log show when it opens (then it follows)."
+    },
+    {
+      "key": "badge",
+      "type": "choice",
+      "choices": ["failing", "off"],
+      "default": "failing",
+      "label": "Tab badge",
+      "help": "failing: the number of failing pods in the context and namespace you look at (CrashLoopBackOff, ImagePullBackOff, Failed, …); off: none."
+    },
+    {
+      "key": "kubectl",
+      "type": "text",
+      "default": "kubectl",
+      "label": "kubectl",
+      "help": "The program: its name (found on PATH) or a path."
+    },
+    {
+      "key": "kubeconfig",
+      "type": "text",
+      "default": "",
+      "label": "kubeconfig",
+      "help": "A kubeconfig file; empty: kubectl's own ($KUBECONFIG, or ~/.kube/config)."
+    },
+    {
+      "key": "path",
+      "type": "text",
+      "default": "",
+      "label": "Folders for kubectl's helpers",
+      "help": "Folders added to PATH for kubectl and the programs it runs for a sign-in (kubelogin, az, gke-gcloud-auth-plugin), when atf-web's PATH lacks them: separated by : or spaces."
+    }
+  ]
+}

@@ -156,7 +156,7 @@ shown and the terminal.
   when nobody has its terminal open.
 - **The details, wider** (`f` or ⤢): over all the panels; the terminal stays.
 
-## Workspaces: Files, Shells, and your own
+## Workspaces: Files, Shells, Kubernetes, and your own
 
 Next to the cockpit, the top bar has **workspaces**, each a view of its own (`ctrl+alt+1…9`,
 or `?ws=<name>` in the URL); the top bar, the rail on the left, Needs you, the details and
@@ -203,6 +203,31 @@ leave it in each.
   last pane closes the tab, the last tab the space (as in herdr). Your
   spaces are kept on the server, per user (`$XDG_STATE_HOME/atf/web/ws/shells/`): the same
   from every browser.
+- **Kubernetes:** a cluster's resources as k9s shows them ([docs/k8s-design.md](../../docs/k8s-design.md)),
+  through atf-web's server (it runs `kubectl` with your kubeconfig: nothing but the one
+  tunnel port). The trail on top: context › namespace › what you drilled through › the kind
+  (each a menu or a link back). **Live tables**: watched, not polled; a row keeps its place
+  when it changes, a new one slides into its sorted place without moving what you read, a
+  deleted one stays a moment struck through. Keys (in the table): `:` a kind (`:pods`,
+  `:deploy kube-system`, `:svc`, `:ev`, `:ctx`, `:ns`, any kind or CRD; `-A` all
+  namespaces), `/` a filter (`!text` without, `-l a=b` a label selector, `failing`), `⏎`
+  drill down (deployment › pods › containers › logs), `esc` back, `d` describe, `y` YAML (`m`
+  managedFields, `x` a secret decoded), `l` / `p` logs / the previous run's, `s` a shell (pods)
+  or scale (deployments), `r` restart, `e` edit, `ctrl+d` delete (`space` marks several),
+  `shift`+letter sort, `0` / `1…9` all or a recent namespace, `a` ask a coordinator (of the plan you choose: the workspace belongs to none), `t` a
+  note on a task, `?` all of them; the mouse works too (right click: a row's actions).
+  **Logs, shells, edits are terminals** of the session daemon: shown here, listed in the
+  terminal panel, `→ Shells` / `→ panel` to move one there. **Asked first**: delete, scale,
+  restart, edit say the context and the command; in contexts matching Settings › Kubernetes ›
+  "Type the name to confirm in" (`*prod*`) you type the name; "Read-only contexts" never
+  change; what your role does not allow (`kubectl auth can-i`) is dimmed. Switching context
+  here never changes your kubeconfig. The tab's badge: the failing pods where you look.
+  **Signing in** (AKS with kubelogin, other exec plugins): kubelogin's device code shows in
+  a bar (open the link on your laptop, enter the code); `azurecli` mode works after one `az
+  login --use-device-code` (**Sign in in a terminal** runs it); `interactive` mode cannot
+  work over SSH and the context says so. Settings › Kubernetes › "Folders for kubectl's
+  helpers" when atf-web's PATH lacks kubelogin or az. Where you were (context, namespace,
+  kind) is kept on the server, per user.
 - **Yours:** a folder in `~/.config/atf/workspaces/`; how to write one (an agent can, from
   the guide alone): [docs/workspaces.md](../../docs/workspaces.md). Settings › Yours ›
   Workspaces lists them, with a switch each; a workspace's own settings (a URL, a token, …)

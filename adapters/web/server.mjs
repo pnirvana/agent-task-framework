@@ -732,20 +732,23 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     };
     const view = (x) => ({ id: x.id, name: x.meta.name, cwd: x.cwd, started: x.started, exited: !!x.exited, code: x.code ?? null });
     return {
-      /** start({root, name, argv, dir?, env?}) → {id, name}: argv run in the project's folder (or `dir` inside it). */
+      /**
+       * start({root, name, argv, dir?, env?}) → {id, name}: argv run in the project's folder (or
+       * `dir` inside it); `root` null: of no project, in the home folder (Kubernetes' logs and shells).
+       */
       async start({ root, name, argv, dir = '', env = {}, cols = 120, rows = 32 } = {}) {
-        const r = known(root);
-        const base = path.dirname(r);
+        const r = root == null || root === '' ? null : known(root);
+        const base = r ? path.dirname(r) : os.homedir();
         if (!Array.isArray(argv) || !argv.length || argv.some((a) => typeof a !== 'string')) throw Object.assign(new Error('argv: the program and its arguments, as strings'), { status: 400 });
         const cwd = path.resolve(base, String(dir || ''));
-        if (cwd !== base && !cwd.startsWith(base + path.sep)) throw Object.assign(new Error('outside the project'), { status: 403 });
+        if (cwd !== base && !cwd.startsWith(base + path.sep)) throw Object.assign(new Error(r ? 'outside the project' : 'outside the home folder'), { status: 403 });
         if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw Object.assign(new Error(`no folder ${dir}`), { status: 404 });
         const label = String(name || argv[0]).slice(0, 60);
         const id = `ws-${crypto.randomBytes(3).toString('hex')}`;
         const extra = Object.fromEntries(Object.entries(env || {}).filter(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && typeof v === 'string'));
         const e = childEnv(extra);
         for (const k of Object.keys(e)) if (/^ATF_(PLAN|ACTOR|ROLE|DIR)$/.test(k)) delete e[k]; // not an agent of a plan
-        await daemon.request({ op: 'create', id, name: label, argv, cwd, env: e, cols, rows, meta: { role: 'shell', name: label, actor: `ws:${ws}:${id}`, ws, pk: null, project: path.basename(base) } });
+        await daemon.request({ op: 'create', id, name: label, argv, cwd, env: e, cols, rows, meta: { role: 'shell', name: label, actor: `ws:${ws}:${id}`, ws, pk: null, project: r ? path.basename(base) : null } });
         await refreshSessions();
         poll().catch(() => {});
         return { id, name: label };

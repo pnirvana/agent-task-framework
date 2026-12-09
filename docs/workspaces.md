@@ -44,7 +44,7 @@ you) stays the cockpit's: your workspace links to it.
 - **Yours:** `~/.config/atf/workspaces/<name>/` (or `$XDG_CONFIG_HOME/atf/workspaces/`).
   The folder can be a link to one elsewhere, e.g. a workspace you develop in a repository of
   its own: `ln -s ~/dev/my-workspace ~/.config/atf/workspaces/mine`.
-- **Built in:** `adapters/web/workspaces/<name>/` (Files, Shells).
+- **Built in:** `adapters/web/workspaces/<name>/` (Files, Shells, Kubernetes).
 - `<name>`: lowercase letters, digits and `-`, up to 41 characters. It is the workspace's id:
   in the URL (`?ws=<name>`), its routes (`/api/ws/<name>/…`) and its files
   (`/ws/<name>/<file>`).
@@ -125,7 +125,7 @@ if (!document.getElementById('ws-mine-css'))
 
 | Call | Returns |
 |---|---|
-| `atf.plans()` | the open plans: `[{key, id, title, root, project: {name, dir}, st, agents}]`. `key` identifies a plan in every other call; `st` is its folded state (`st.tasks[id]`: `title`, `status`, `owner`, …; `st.docs`: its documents) |
+| `atf.plans()` | the open plans: `[{key, id, title, root, project: {name, dir}, st, agents, coordinator, tip}]`. `key` identifies a plan in every other call; `st` is its folded state (`st.tasks[id]`: `title`, `status`, `owner`, …; `st.docs`: its documents); `coordinator`: its running coordinator's name, or null (`tip`: why not) |
 | `atf.plan(key)` | one plan (the cockpit's own object; read only) |
 | `atf.focus()` | the id of the plan in focus, or null: show what belongs to it only |
 | `atf.projects()` | the projects: `[{name, dir, root}]` (`root`: its `.atf` folder, what the calls take) |
@@ -149,8 +149,8 @@ vi keys: with `[web] vi_mode` on, your textareas and text inputs get vi keys too
 | `atf.openPlan(key)`, `atf.openTask(key, id)` | the plan or task in the details |
 | `atf.openFile(key, path)`, `atf.openDiff(key, task, file)` | a file, or what a task changed, in the details |
 | `atf.act(key, task, action, message)` | the human's actions, as the cockpit's buttons (`approve`, `request_changes`, `answer`, `note`, …) |
-| `atf.askCoordinator(text)` | types `text` into the coordinator of the plan in view (see `atf.context`) and shows its terminal, so its answer is seen. `true` if sent |
-| `atf.goCoordinator()` | shows that coordinator (the frame's `g`) |
+| `atf.askCoordinator(text, {plan}?)` | types `text` into the coordinator of the plan in view (see `atf.context`), or of `plan` (a key: one the user picked), and shows its terminal, so its answer is seen. `true` if sent |
+| `atf.goCoordinator(plan?)` | shows that coordinator (the frame's `g`), or `plan`'s; where none runs, its place, to start one |
 | `atf.showTerminal(handle)` | a session in the terminal panel |
 | `atf.newShell(root, dir, {show})` | a shell in a folder of the project (`root` empty: `dir` an absolute folder, or home), in the terminal panel (`show: false`: not shown there); → `{id, name, cwd}`, or null |
 | `atf.setSetting(key, value)` | one of its own settings changed, as in the settings dialog (kept in your config at once; `on('settings')` follows) |
@@ -322,7 +322,7 @@ it alone. In the page, `atf.showTerminal(id)` shows it.
 
 | Call | Does |
 |---|---|
-| `atf.sessions.start({root, name, argv, dir?, env?})` | runs `argv` (the program and its arguments, strings) in the project's folder, or `dir` inside it, with `env` added; → `{id, name}` (a promise) |
+| `atf.sessions.start({root, name, argv, dir?, env?})` | runs `argv` (the program and its arguments, strings) in the project's folder, or `dir` inside it, with `env` added; `root: null`: of no project, in the home folder (Kubernetes' logs and shells); → `{id, name}` (a promise) |
 | `atf.sessions.input(id, text, {paste = true, submit = true})` | types `text` into it: pasted (bracketed, as a terminal pastes), then ⏎. `paste: false` types it as it is. Only into its own sessions |
 | `atf.sessions.get(id)` | `{id, name, cwd, started, exited, code}` of one of its sessions, or null |
 | `atf.sessions.list()` | its sessions |

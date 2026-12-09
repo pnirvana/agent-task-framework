@@ -572,7 +572,11 @@ const ws = createWorkspaces({
   api: (name) => ({
     version: 1,
     // read: the open plans (folded state), one plan, the focus, the projects
-    plans: () => openPlans().map((p) => ({ key: p.key, id: p.id, title: planTitle(p), root: p.root, project: { name: p.project.name, dir: p.project.dir }, st: p.st, agents: p.agents || [] })),
+    plans: () =>
+      openPlans().map((p) => {
+        const c = coordState(p);
+        return { key: p.key, id: p.id, title: planTitle(p), root: p.root, project: { name: p.project.name, dir: p.project.dir }, st: p.st, agents: p.agents || [], coordinator: c.ca?.name ?? null, tip: c.tip };
+      }),
     plan: (key) => planByKey(key),
     focus: () => S.focus,
     projects: () => projects().map((pr) => ({ name: pr.name, dir: pr.dir, root: pr.root })),
@@ -648,8 +652,8 @@ const ws = createWorkspaces({
     },
     // a message to the coordinator of the plan in view, typed into its terminal (shown, so its
     // answer is seen): true if sent
-    askCoordinator: (text) => {
-      const p = currentPlan();
+    askCoordinator: (text, { plan } = {}) => {
+      const p = plan ? planByKey(plan) : currentPlan();
       if (!p) return toast('no open plan', true), false;
       const c = coordState(p);
       if (!c.ca) return toast(`${planTitle(p)}: ${c.tip}`, true), false;
@@ -661,8 +665,8 @@ const ws = createWorkspaces({
       return true;
     },
     // the frame's g: the coordinator of the plan in view
-    goCoordinator: () => {
-      const p = currentPlan();
+    goCoordinator: (plan) => {
+      const p = plan ? planByKey(plan) : currentPlan();
       return p ? openCoordinator(p) : toast('no open plan', true);
     },
     // a panel of its own on the rail (hidden and shown by the workspace: toggle()), alt+shift+1…

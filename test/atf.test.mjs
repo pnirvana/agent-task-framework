@@ -3642,6 +3642,10 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     // user in atf-web's state folder, a save on an older version refused with the newer one
     assert.equal(wsl.workspaces.find((w) => w.name === 'shells')?.terminals, true, 'Shells shows terminals itself');
     assert.ok(!wsl.workspaces.find((w) => w.name === 'files').terminals);
+    // Kubernetes (built in, docs/k8s-design.md): adds to the search; keeps the terminal panel
+    const k8s = wsl.workspaces.find((w) => w.name === 'k8s');
+    assert.ok(k8s?.search && !k8s.terminals, 'Kubernetes: in the search, the terminal panel stays');
+    assert.ok(k8s.settings.some((x) => x.key === 'confirm_name' && x.default === '*prod*'));
     assert.deepEqual(await get('/api/ws/shells/layout'), { layout: { v: 1, seq: 0, spaces: [], agents: { ratio: {} } }, rev: 0 });
     const lay = { v: 1, seq: 3, spaces: [{ id: 's1', name: 'Work', tabs: [{ id: 't2', name: '', root: { id: 'p3', term: 'sh-abc123' } }] }], agents: { ratio: { 'x#p': 0.6 } } };
     const saved1 = await (await post('/api/ws/shells/layout', { layout: lay, rev: 0 })).json();
@@ -3712,6 +3716,13 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     assert.equal((await post('/api/ws/sess/input', { id: inShellId, text: 'x' })).status, 404, 'only into its own sessions');
     assert.notEqual((await post('/api/ws/sess/start', { root: plan.root, argv: ['sh'], dir: '../..' })).status, 200, 'not outside the project');
     assert.notEqual((await post('/api/ws/sess/start', { root: plan.root, argv: 'sh -c x' })).status, 200, 'argv: a list');
+    // of no project (Kubernetes' logs and shells): in the home folder, not outside it
+    const home = await (await post('/api/ws/sess/start', { root: null, name: 'homeless', argv: ['/bin/sh', '-c', 'sleep 30'] })).json();
+    assert.match(home.id ?? '', /^ws-/, JSON.stringify(home));
+    assert.equal((await get(`/api/ws/sess/get?id=${home.id}`)).cwd, os.homedir());
+    assert.equal((await get('/api/overview')).shells.find((x) => x.id === home.id)?.name, 'homeless', 'listed with the shells');
+    assert.equal((await post('/api/ws/sess/start', { root: null, argv: ['sh'], dir: '..' })).status, 403, 'not outside the home folder');
+    await post('/api/ws/sess/remove', { id: home.id });
     await post('/api/ws/sess/remove', { id: st.id });
     assert.equal((await get(`/api/ws/sess/get?id=${st.id}`)).none, true);
     await post('/api/shell/close', { id: inShellId });
