@@ -350,6 +350,9 @@ test('k8s routes: checked names, contexts the settings list, read-only refused, 
   await assert.rejects(R2['GET rows']({ ctx: 'aks-prod-1', res: 'pods' }), /no context/);
 
   const rows = await R['GET rows']({ ctx: 'dev', res: 'pods', ns: 'demo', since: '0' });
+  const t0 = Date.now();
+  await R['GET rows']({ ctx: 'dev', res: 'pods', ns: 'demo', since: String(rows.rev), wait: '0' });
+  assert.ok(Date.now() - t0 < 500, 'wait=0 (a badge): answered at once, nothing new');
   assert.deepEqual(rows.upsert.map((x) => x.name), ['a']);
   await assert.rejects(R['GET rows']({ ctx: 'dev', res: 'nope', ns: 'demo' }), /no kind nope/);
   await assert.rejects(R['GET rows']({ ctx: 'dev', res: 'pods', ns: '../x' }), /not a namespace/);

@@ -142,7 +142,7 @@ export default function routes(atf, { kube: kubeIn, watches: watchesIn } = {}) {
       return r || { pending: true, ...kube.status(c.name), warn: c.warn };
     },
     /** A live table: what changed since `since` (a long poll; see watches.mjs). */
-    'GET rows': async (q) => watches.poll(await spec(q), { since: Number(q.since) || 0, filter: q.filter === 'failing' ? 'failing' : '', owner: q.owner && /^[\w-]{1,64}$/.test(q.owner) ? q.owner : '', poller: /^[\w-]{1,64}$/.test(q.poller || '') ? q.poller : '' }),
+    'GET rows': async (q) => watches.poll(await spec(q), { since: Number(q.since) || 0, filter: q.filter === 'failing' ? 'failing' : '', owner: q.owner && /^[\w-]{1,64}$/.test(q.owner) ? q.owner : '', poller: /^[\w-]{1,64}$/.test(q.poller || '') ? q.poller : '', ...(q.wait === '0' ? { wait: 0 } : {}) }),
     /** describe (kubectl's text) or yaml (managedFields folded unless `managed`; a secret's values hidden unless `reveal`). */
     'GET text': async (q) => {
       const c = await context(q.ctx);

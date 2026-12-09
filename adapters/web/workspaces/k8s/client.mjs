@@ -74,6 +74,8 @@ export default function mount(host, atf) {
     settings: {},
     can: {}, // what the user may do on the shown table's kind
     gen: 0, // the table poller's generation
+    hist: { list: [], i: -1 }, // the views shown ([ back, ] forward, as k9s): per tab
+    restoring: false,
     tabs: [], // contexts open at once: {ctx, status, resources, words, stack, can, badge}; the shown one's fields are S's own
     ti: 0,
   };
@@ -114,8 +116,8 @@ export default function mount(host, atf) {
   };
 
   // ---------------------------------------------------------------- tabs: contexts open at once
-  const TAB = ['ctx', 'status', 'resources', 'words', 'stack', 'can'];
-  const newTabOf = (ctx) => ({ ctx, status: null, resources: null, words: new Map(), stack: [], can: {}, badge: { gen: 0, n: 0 } });
+  const TAB = ['ctx', 'status', 'resources', 'words', 'stack', 'can', 'hist'];
+  const newTabOf = (ctx) => ({ ctx, status: null, resources: null, words: new Map(), stack: [], can: {}, hist: { list: [], i: -1 }, badge: { gen: 0, n: 0 } });
   const tabOf = (ctx) => S.tabs.findIndex((t) => t.ctx === ctx);
   /** The shown tab's fields back into it (its views stay, their pollers stop). */
   function park() {
@@ -242,6 +244,7 @@ export default function mount(host, atf) {
     if (!S.contexts.some((c) => c.name === name)) return atf.toast(`no context ${name}`, true);
     const other = tabOf(name);
     if (other >= 0 && other !== S.ti) return activate(other, { kind, ns, open });
+    if (name !== S.ctx) S.hist = { list: [], i: -1 };
     leaveAll();
     S.ctx = name;
     shared.ctx = name;
@@ -317,8 +320,9 @@ export default function mount(host, atf) {
    */
   function openTable(res, { ns = nsOf(), sel = '', fsel = '', owner = '', view: vw = '', title = '', root = false, filter = '' } = {}) {
     if (!res) return atf.toast('no such kind here', true);
+    if (!S.restoring) noteHere(); // the view left: its filter, its cursor, as they are now
     if (root) leaveAll();
-    const V = { type: 'table', res, key: resKey(res), ns: res.namespaced ? ns : '', sel, fsel, owner, view: vw, title, filter: '', rev: 0, state: 'starting', error: null, since: Date.now(), scroll: 0, poller: `t-${pid()}` };
+    const V = { type: 'table', res, key: resKey(res), ns: res.namespaced ? ns : '', sel, fsel, owner, view: vw, title, filter: '', rev: 0, state: 'starting', error: null, since: Date.now(), scroll: 0, poller: tablePoller };
     if (root && !vw) {
       S.kept.kind = { ...(S.kept.kind || {}), [S.ctx]: V.key };
       save();
@@ -334,9 +338,54 @@ export default function mount(host, atf) {
     V.table.el.addEventListener('keydown', (e) => tableKey(e, V));
     S.stack.push(V);
     if (filter) setFilter(V, filter);
+    if (!S.restoring) remember();
     show();
     pollTable(V);
     loadCan(V);
+  }
+
+  // One table is shown at a time: one poller id for this page, so a new table's poll answers
+  // the one of the table left at once (a browser has 6 connections to a server: polls left
+  // waiting, of tables left quickly, would take them all)
+  const tablePoller = `t-${pid()}`;
+
+  // ---------------------------------------------------------------- history: [ back, ] forward
+  // An entry: the tables of the trail (the kind opened, then what was drilled into), each
+  // with its filter and cursor. esc goes up the trail; [ ] go through what was shown.
+  const specOf = (V) => ({ key: V.key, ns: V.ns, sel: V.sel, fsel: V.fsel, owner: V.owner, view: V.view, title: V.title, filter: V.filter, cursor: V.table.cursor() });
+  const here = () => S.stack.filter((v) => v.type === 'table' && !v.res.local).map(specOf);
+  function noteHere() {
+    const h = S.hist;
+    const now = here();
+    if (h.i >= 0 && now.length) h.list[h.i] = now;
+  }
+  function remember() {
+    const h = S.hist;
+    const now = here();
+    if (!now.length) return;
+    h.list = [...h.list.slice(0, h.i + 1), now].slice(-50);
+    h.i = h.list.length - 1;
+  }
+  function travel(d) {
+    const h = S.hist;
+    noteHere();
+    const j = h.i + d;
+    if (j < 0 || j >= h.list.length) return atf.toast(d < 0 ? 'nothing before this ([)' : 'nothing after this (])', true);
+    if (!S.resources) return;
+    h.i = j;
+    S.restoring = true;
+    try {
+      h.list[j].forEach((sp, n) => {
+        const res = S.resources.find((x) => resKey(x) === sp.key);
+        if (!res) return;
+        openTable(res, { ns: sp.ns, sel: sp.sel, fsel: sp.fsel, owner: sp.owner, view: sp.view, title: sp.title, filter: sp.filter, root: n === 0 });
+        const V = S.stack.at(-1);
+        V.wantCursor = sp.cursor;
+      });
+    } finally {
+      S.restoring = false;
+    }
+    drawTrail();
   }
   /** The shown table's rows, live: a long poll (one at a time per table). */
   async function pollTable(V) {
@@ -365,6 +414,7 @@ export default function mount(host, atf) {
       while (wait() && my === S.gen) await new Promise((res) => (atf.pressing() ? atf.afterPress(res) : setTimeout(res, 300)));
       if (!V.rev) V.table.setEmpty(r.state === 'live' ? V.empty : r.error || 'Loading…');
       V.table.apply(r);
+      if (V.wantCursor && V.table.row(V.wantCursor)) (V.table.setCursor(V.wantCursor), (V.wantCursor = null));
       V.rev = r.rev;
       if (r.state !== V.state) V.since = Date.now();
       V.state = r.state;
@@ -1214,13 +1264,15 @@ export default function mount(host, atf) {
     if ((S.settings.badge || 'failing') === 'off' || !res) return;
     const ctx = t.ctx;
     const ns = nsFor(ctx);
-    const poller = `b-${pid()}`;
     let rev = 0;
-    while (my === b.gen) {
-      const r = await atf.fetch(`rows?${qs({ ctx, res: 'pods', ns, filter: 'failing', since: rev, poller })}`).catch(() => null);
+    // asked every 5 s, answered at once (wait=0): a badge per tab holds no connection
+    for (let first = true; my === b.gen; first = false) {
+      if (!first) await sleep(5000);
+      if (my !== b.gen) return;
+      const r = await atf.fetch(`rows?${qs({ ctx, res: 'pods', ns, filter: 'failing', since: rev, wait: 0 })}`).catch(() => null);
       if (my !== b.gen) return;
       if (!r) {
-        await sleep(10_000);
+        await sleep(5000);
         continue;
       }
       if (r.reset) set.clear();
@@ -1260,6 +1312,7 @@ export default function mount(host, atf) {
     if (k === ':' || k === '/') return take(), openCmd(k);
     if (k === '?') return take(), help();
     if ((k === '{' || k === '}') && S.tabs.length > 1) return take(), activate((S.ti + (k === '}' ? 1 : S.tabs.length - 1)) % S.tabs.length);
+    if (k === '[' || k === ']') return take(), travel(k === ']' ? 1 : -1);
     if (/^[0-9]$/.test(k) && V.res.namespaced !== false && !V.res.local) {
       if (k === '0') return take(), switchNs('');
       const n = S.kept.recent?.[S.ctx]?.[Number(k) - 1];
@@ -1290,6 +1343,7 @@ export default function mount(host, atf) {
     if (e.key === 'j' || e.key === 'k') return take(), T.body.scrollBy({ top: e.key === 'j' ? 40 : -40 });
     if (e.key === '?') return take(), help();
     if ((e.key === '{' || e.key === '}') && S.tabs.length > 1) return take(), activate((S.ti + (e.key === '}' ? 1 : S.tabs.length - 1)) % S.tabs.length);
+    if (e.key === '[' || e.key === ']') return take(), travel(e.key === ']' ? 1 : -1);
     const a = actions(T).find((x) => x.key === e.key);
     if (a) return take(), a.run();
   }
@@ -1309,7 +1363,8 @@ export default function mount(host, atf) {
       ['/', 'a filter: text · !text (without it) · -l a=b (a label selector) · failing'],
       ['j k ↑ ↓ pgup pgdn home end', 'move'],
       ['⏎', 'drill down: workload › pods › containers › logs; a namespace, a context: use it'],
-      ['esc', 'back (a filter first)'],
+      ['esc', 'up the trail (a filter first)'],
+      ['[ / ]', 'back / forward through what was shown (kinds, namespaces, drilled down; as k9s)'],
       ['d / y', 'describe / YAML (m: managedFields, x: a secret decoded)'],
       ['l / p', 'logs / the previous run’s logs (a pod, a container, a workload’s pods)'],
       ['s', 'a shell (pods, containers) · scale (deployments, statefulsets, replicasets)'],

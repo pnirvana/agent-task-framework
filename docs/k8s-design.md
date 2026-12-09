@@ -337,6 +337,14 @@ In the table (it has the keyboard: it takes these keys itself, so the frame's
 | `space` | mark | `s` / `r` | scale (workloads) / restart (asks first) |
 | `shift`+letter | sort by that column | `a` / `t` | ask a coordinator (a plan chosen) / to a task |
 | `?` | all of K8s' keys | `c` | copy the name |
+| `[` / `]` | back / forward through what was shown, as k9s | `{` / `}` | the previous / next tab |
+| `:tab <ctx>` | a context in a new tab | `:close` | close the tab |
+
+**`esc` goes up, `[ ]` go back and forth.** Each tab keeps a history of what it showed (as
+k9s' `[` `]`): opening a kind, a namespace, drilling down each add a place, with the trail it
+had (drilled tables and all), each table's filter and cursor; `[` goes to the one before, `]`
+to the next, as left. Opening something after going back drops what was ahead (as a
+browser). 50 places per tab, while the page is open; a new context in the tab starts again.
 
 Outside the table, the frame's keys work as everywhere (`n`, `F`, `g`, `⌘K`, …). The mouse:
 click a row (the cursor), double click (drill down), right click (its actions, the same as
@@ -392,6 +400,10 @@ adapters/web/workspaces/k8s/
 - Switching context in atf-web leaves the kubeconfig alone.
 - Several contexts at once: tabs in the workspace (one per context) and a window of its own
   per context; no split inside one page.
+- `[` `]` as in k9s: back and forward through what was shown (`esc` stays "up the trail").
+- One poller id per page for the shown table (a new table's poll answers the old one at once),
+  and the tabs' badges ask every 5 s without waiting: long polls left waiting would take the
+  browser's 6 connections to the server.
 - The workspace and its contexts belong to no plan: `a` asks the coordinator of a plan chosen
   in the box.
 - Excerpts go to a task as a note, for now.
