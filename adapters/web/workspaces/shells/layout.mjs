@@ -59,7 +59,7 @@ export function addTab(L, spaceId, { name, term = null } = {}) {
   space.tabs.push(tab);
   return tab;
 }
-/** Split pane `paneId`: a new pane (showing `term`) to its right or below it. Its id. */
+/** Split pane `paneId`: a new pane (showing `term`) on its `where` side (right, down, left, up). Its id. */
 export function split(L, tab, paneId, where = 'right', term = null) {
   const old = findPane(tab, paneId);
   if (!old) throw new Error(`no pane ${paneId}`);
@@ -68,7 +68,8 @@ export function split(L, tab, paneId, where = 'right', term = null) {
   const moved = { id: old.id, term: old.term };
   // the old pane's node becomes the split (its place in the tree), the pane moves into it
   for (const k of Object.keys(old)) delete old[k];
-  Object.assign(old, { id: nid(L, 'n'), dir: where === 'down' ? 'col' : 'row', r: 0.5, a: moved, b: fresh });
+  const first = where === 'left' || where === 'up'; // the new pane before the old one
+  Object.assign(old, { id: nid(L, 'n'), dir: where === 'down' || where === 'up' ? 'col' : 'row', r: 0.5, a: first ? fresh : moved, b: first ? moved : fresh });
   return fresh.id;
 }
 /**
@@ -83,6 +84,54 @@ export function closePane(tab, paneId) {
   for (const k of Object.keys(parent)) delete parent[k];
   Object.assign(parent, other);
   return { empty: false, focus: panes(parent)[0]?.id ?? null };
+}
+/** Two panes of a tab change terminals (each pane stays where it is). */
+export function swap(tab, a, b) {
+  const pa = findPane(tab, a);
+  const pb = findPane(tab, b);
+  if (!pa || !pb || pa === pb) return false;
+  [pa.term, pb.term] = [pb.term, pa.term];
+  return true;
+}
+
+/**
+ * Move a terminal to another place. `from`: {tab, pane} (a pane of yours: it closes there,
+ * then its tab and space if left empty) or {term} (one of the Agents space). `to`: {tab,
+ * pane, where} beside that pane (right, down, left, up), {tab} beside everything in that
+ * tab, {space} a new tab at its end, or {} a new space. → {tab, pane}: where it is now,
+ * or null if nothing moved.
+ */
+export function movePane(L, from, to) {
+  let term = from.term ?? null;
+  if (from.tab) {
+    const p = findPane(from.tab, from.pane);
+    if (!p) return null;
+    term = p.term;
+    const alone = isPane(from.tab.root);
+    if (to.tab === from.tab && (to.pane === from.pane || alone)) return null; // onto itself
+  }
+  // the target first (its ids stay when the source closes: closing keeps the sibling's id)
+  const target = to.tab ? findTab(L, to.tab.id) : null;
+  if (to.tab && !target) return null;
+  if (from.tab) {
+    const f = findTab(L, from.tab.id);
+    if (closePane(from.tab, from.pane).empty) f.space.tabs = f.space.tabs.filter((t) => t !== from.tab);
+  }
+  let out;
+  if (to.tab && to.pane && findPane(to.tab, to.pane)) out = { tab: to.tab, pane: split(L, to.tab, to.pane, to.where || 'right', term) };
+  else if (to.tab) {
+    const fresh = { id: nid(L, 'p'), term };
+    to.tab.root = { id: nid(L, 'n'), dir: 'row', r: 0.5, a: to.tab.root, b: fresh };
+    out = { tab: to.tab, pane: fresh.id };
+  } else if (to.space && findSpace(L, to.space.id)) {
+    const tab = addTab(L, to.space.id, { term });
+    out = { tab, pane: tab.root.id };
+  } else {
+    const space = addSpace(L, { term });
+    out = { tab: space.tabs[0], pane: space.tabs[0].root.id, space };
+  }
+  for (const s of [...L.spaces]) if (!s.tabs.length) removeSpace(L, s.id); // a space its last tab left
+  return out;
 }
 export function removeTab(L, spaceId, tabId) {
   const space = findSpace(L, spaceId);

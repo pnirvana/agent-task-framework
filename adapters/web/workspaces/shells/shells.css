@@ -90,3 +90,13 @@
 .sh-help kbd { font-family: var(--mono); font-size: 12px; color: var(--accent); white-space: nowrap; }
 .sh-help .meta { padding: 0 12px 10px; }
 .sh-tab.drop, .sh-sp.drop { box-shadow: inset 2px 0 0 var(--yellow); }
+/* a pane dragged by its header: where it would go */
+.sh-ph[draggable="true"] { cursor: grab; }
+.sh-root.dragging .sh-pb { pointer-events: none; } /* (the terminal under it must not take the drop) */
+.sh-drop { position: absolute; z-index: 4; pointer-events: none; background: color-mix(in srgb, var(--accent) 22%, transparent); border: 2px solid var(--accent); border-radius: 3px; }
+.sh-drop[data-zone="middle"] { inset: 0; }
+.sh-drop[data-zone="left"] { left: 0; top: 0; bottom: 0; width: 50%; }
+.sh-drop[data-zone="right"] { right: 0; top: 0; bottom: 0; width: 50%; }
+.sh-drop[data-zone="up"] { left: 0; right: 0; top: 0; height: 50%; }
+.sh-drop[data-zone="down"] { left: 0; right: 0; bottom: 0; height: 50%; }
+.sh-add.drop, .sh-plus.drop { box-shadow: inset 0 0 0 1px var(--yellow); }

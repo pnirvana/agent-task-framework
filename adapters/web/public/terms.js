@@ -127,7 +127,7 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
       });
       if (m.exited) t.term.write(`\r\n\x1b[2m[session ended: exit ${m.code}]\x1b[0m\r\n`);
     } else if (m.ev === 'out') t.term.write(m.data);
-    else if (m.ev === 'size') t.remote = `${m.cols}x${m.rows}`; // another browser resized it
+    else if (m.ev === 'size') (t.remote = `${m.cols}x${m.rows}`), (t.yielded = true); // another view resized it: its size, until you use it here
     else if (m.ev === 'exit') t.term.write(`\r\n\x1b[2m[session ended: exit ${m.code}]\x1b[0m\r\n`);
   }
 
@@ -258,7 +258,7 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
     } catch (e) {
       console.warn('atf: WebGL renderer unavailable, using the DOM renderer', e);
     }
-    t.term.textarea?.addEventListener('focus', () => onFocus(id));
+    t.term.textarea?.addEventListener('focus', () => (onFocus(id), claim(id, t))); // clicked into here: this view's size
     t.term.textarea?.addEventListener('blur', () => onFocus(null));
     // a terminal opened before the font arrived measured and drew a fallback font: once it is
     // loaded, set the font again (xterm measures anew, the renderer redraws its glyphs)
@@ -299,7 +299,9 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
       const d = t.fit.proposeDimensions();
       const want = d && `${d.cols}x${d.rows}`;
       if (want && want !== `${t.term.cols}x${t.term.rows}`) note('heal', id, `${t.term.cols}x${t.term.rows} → ${want}`), fit(id, true, 'check: terminal');
-      else if (t.size && t.remote && t.size !== t.remote) note('heal', id, `session ${t.remote} → ${t.size}`), (t.remote = null), fit(id, true, 'check: session');
+      // (not one another view resized since you last used it here: two windows showing one
+      // terminal at two widths would resize it in turns, its program redrawing each time)
+      else if (!t.yielded && t.size && t.remote && t.size !== t.remote) note('heal', id, `session ${t.remote} → ${t.size}`), (t.remote = null), fit(id, true, 'check: session');
     }
     send({ op: 'list' });
   }, 3000);
@@ -309,6 +311,7 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
    * again. Only then: two browsers showing one agent no longer resize it in turns.
    */
   function claim(id, t) {
+    t.yielded = false;
     if (t.mirror || !t.attached || t.size === t.remote || !t.size) return;
     const [cols, rows] = t.size.split('x').map(Number);
     t.remote = t.size;

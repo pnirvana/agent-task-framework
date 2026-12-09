@@ -77,6 +77,15 @@ manage it (`webui-design.md` §12c: managing tabs is work the human should not h
   yours once it ends, and for a terminal not listed any more for a few seconds (the session
   daemon restarted). In the Agents space an exited shell's pane goes too.
 - Rename a space or tab (double click, or the keys); reorder by dragging.
+- **Rearranging panes.** Drag a pane by its header: onto another pane's edge (it goes on
+  that side), its middle (the two change places, across tabs too), a tab (beside
+  everything in it; held over a tab a moment, the tab opens, to drop on a pane there), a
+  space (a new tab there), `+` (a tab of its own), New space, or Agents (out of your
+  spaces: nothing ends, it shows in the Agents space again). An Agents terminal dragged
+  into your spaces goes there the same way. Keys: prefix `shift+H J K L` changes places
+  with the neighbour on that side, `{` `}` with the previous / next pane, `m` a list of
+  where to move it (every tab, a new tab in a space, a new space, Agents); the pane's menu
+  has it too ("Move to…").
 - Your shells are ordinary shells (`role: 'shell'`, `POST /api/shell`): the cockpit's
   terminal panel lists them too, the supervisor leaves them alone, and they keep running
   when no browser is open, as every terminal of the session daemon does.
@@ -101,6 +110,9 @@ prefix is waiting; `esc` cancels.
 | `w` | spaces: pick one (a list you type into) | same |
 | `shift+t`, `shift+w` | rename the tab, the space | same |
 | `r` | resize mode: `h j k l` move the split, `esc` ends | same |
+| `shift+H J K L` | change places with the pane left / below / above / right | — |
+| `{` / `}` | change places with the previous / next pane | — |
+| `m` | move the pane: to a tab, a new tab, a new space, Agents (§3) | — |
 | `a` | the Agents space | — |
 | `t` | Agents space: a tab per plan / one tab (§2) | — |
 | `o` | Shells in its own window / back (§6) | — |
@@ -109,7 +121,8 @@ prefix is waiting; `esc` cancels.
 Without the prefix: `ctrl+]` leaves the terminal (as now: the page has the keys); then
 the frame's keys work as everywhere. Mouse: click a pane to give it the keys, drag the
 borders, the tab and space lists are clickable, a right click on a pane's header has its
-menu (split, zoom, close, move to a new tab, show another terminal here).
+menu (split, zoom, close, move to a new tab, move to…, show another terminal here); a pane
+dragged by its header moves (§3).
 
 ## 5. How it fits into atf-web
 
@@ -200,6 +213,6 @@ The full reference: [`docs/workspaces.md`](workspaces.md#terminals-in-your-area)
 - Inside Shells they are **spaces**.
 - The prefix stays `ctrl+b` (herdr's default), changeable in Settings.
 - The Agents space: a tab per plan or one tab, switchable live and in Settings.
-- Dragging panes between tabs or spaces, and spaces per worktree: later.
+- Panes rearranged by dragging and by keys (added 2026-12-09). Spaces per worktree: later.
 - The bottom terminal panel stays in the other workspaces, shown or hidden per workspace;
   Shells has none (`"terminals": true` takes it away).

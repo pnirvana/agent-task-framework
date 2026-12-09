@@ -4191,6 +4191,30 @@ test('Shells (adapters/web/workspaces/shells): the layout of spaces, tabs and pa
   assert.deepEqual(E.spaces.map((x) => x.id), [s2.id]);
   assert.deepEqual(Lx.closeTerm(E, 'nope'), []);
   assert.deepEqual(Lx.agentTabs([{ kind: 'shells', items: [{ id: 'z1', kind: 'shell', exited: true }, { id: 'z2', kind: 'shell' }] }])[0].items.map((x) => x.id), ['z2'], 'an exited shell: no pane in the Agents space');
+  // rearranging: split on any side, swap, move a pane beside another, into a tab, a space
+  const M = Lx.emptyLayout();
+  const ms = Lx.addSpace(M, { term: 'm1' });
+  const mt = ms.tabs[0];
+  const q1 = mt.root.id;
+  const q0 = Lx.split(M, mt, q1, 'left', 'm0');
+  const qu = Lx.split(M, mt, q1, 'up', 'mu');
+  assert.deepEqual(Lx.panes(mt.root).map((p) => p.term), ['m0', 'mu', 'm1'], 'left and up: the new pane first');
+  assert.ok(Lx.swap(mt, q0, q1));
+  assert.deepEqual(Lx.panes(mt.root).map((p) => p.term), ['m1', 'mu', 'm0'], 'swapped: the panes stay, the terminals change places');
+  let at2 = Lx.movePane(M, { tab: mt, pane: q0 }, { tab: mt, pane: qu, where: 'right' });
+  assert.deepEqual(Lx.panes(mt.root).map((p) => p.term), ['mu', 'm1', 'm0'], 'm1 beside mu, its old place closed');
+  assert.equal(Lx.findPane(mt, at2.pane).term, 'm1');
+  assert.equal(Lx.movePane(M, { tab: mt, pane: at2.pane }, { tab: mt, pane: at2.pane, where: 'left' }), null, 'onto itself: nothing');
+  const mt2 = Lx.addTab(M, ms.id, { term: 'n1' });
+  at2 = Lx.movePane(M, { tab: mt2, pane: mt2.root.id }, { tab: mt });
+  assert.deepEqual([ms.tabs.length, Lx.panes(mt.root).map((p) => p.term)], [1, ['mu', 'm1', 'm0', 'n1']], 'into a tab: beside everything; the tab it left (empty) closed');
+  at2 = Lx.movePane(M, { tab: mt, pane: at2.pane }, {});
+  assert.deepEqual([M.spaces.length, at2.space.tabs[0].root.term], [2, 'n1'], 'a new space');
+  at2 = Lx.movePane(M, { tab: at2.tab, pane: at2.pane }, { space: ms });
+  assert.deepEqual([M.spaces.length, ms.tabs.length, ms.tabs[1].root.term], [1, 2, 'n1'], 'a new tab in a space; the space it left (empty) closed');
+  at2 = Lx.movePane(M, { term: 'agent-7' }, { tab: mt, pane: Lx.panes(mt.root)[0].id, where: 'down' });
+  assert.equal(Lx.findPane(mt, at2.pane).term, 'agent-7', 'from the Agents space: placed');
+  assert.deepEqual(Lx.sanitize(JSON.parse(JSON.stringify(M))), M, 'still a layout');
   // the Agents space: a tab per plan, or one; what is in a pane of yours left out
   const groups = [
     { kind: 'plan', plan: { key: 'r#p1', title: 'Refunds', colour: '#f00', needs: true }, items: [{ id: 'c1', kind: 'coordinator' }, { id: 'a1', kind: 'agent' }, { id: 's5', kind: 'shell' }] },

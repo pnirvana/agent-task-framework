@@ -334,18 +334,18 @@ export default async function mount(host, atf) {
       );
     side.replaceChildren(
       el('div', { class: 'sh-sh' }, el('span', { class: 'nm' }, 'Spaces'), el('button', { class: 'icon', title: folded ? 'unfold the spaces' : 'fold the spaces', onclick: () => ((folded = !folded), store.set(FOLD, folded), draw()) }, folded ? '»' : '«')),
-      row('agents', '◉', 'Agents', !s, { title: `Agents: the cockpit's terminals, laid out for you (prefix a)${live.length ? ` · ${live.length} running, ${working} working` : ''}`, after: live.length ? el('span', { class: 'n' }, String(live.length)) : '' }),
+      paneDrop(row('agents', '◉', 'Agents', !s, { title: `Agents: the cockpit's terminals, laid out for you (prefix a)${live.length ? ` · ${live.length} running, ${working} working` : ''}`, after: live.length ? el('span', { class: 'n' }, String(live.length)) : '' }), () => ({ agents: true }), () => goSpace('agents'), (src) => !!src.tabId),
       ...L.spaces.map((sp, i) =>
         renaming?.kind === 'space' && renaming.id === sp.id
           ? el('div', { class: 'sh-sp on' }, el('span', { class: 'ic' }, '▭'), renameInput(sp.name, (v) => change((L) => Lx.rename(Lx.findSpace(L, sp.id) || {}, v))))
-          : dragTo(row(sp.id, String(i + 1), sp.name, s?.id === sp.id, {
+          : paneDrop(dragTo(row(sp.id, String(i + 1), sp.name, s?.id === sp.id, {
               title: `${sp.name} · ${sp.tabs.length} tab${sp.tabs.length === 1 ? '' : 's'} (double click: rename)`,
               rename: () => startRename('space', sp.id),
               menu: (e) => (e.preventDefault(), popMenu(e, [{ label: 'Rename', key: 'prefix W', run: () => startRename('space', sp.id) }, { label: 'Close the space', run: () => closeSpace(sp.id) }])),
               after: el('button', { class: 'icon x', title: 'close the space (its shells end)', onclick: (e) => (e.stopPropagation(), closeSpace(sp.id)) }, '×'),
-            }), 'space', sp.id, (from) => change((L) => Lx.move(L.spaces, from, L.spaces.findIndex((x) => x.id === sp.id)))),
+            }), 'space', sp.id, (from) => change((L) => Lx.move(L.spaces, from, L.spaces.findIndex((x) => x.id === sp.id)))), () => ({ spaceId: sp.id }), () => goSpace(sp.id)),
       ),
-      el('button', { class: 'sh-add', title: 'a new space (prefix shift+N)', onclick: () => newSpace() }, '+', el('span', { class: 'nm' }, ' New space')),
+      paneDrop(el('button', { class: 'sh-add', title: 'a new space (prefix shift+N; a pane dropped here: in a new space)', onclick: () => newSpace() }, '+', el('span', { class: 'nm' }, ' New space')), () => ({})),
     );
   }
 
@@ -374,7 +374,7 @@ export default async function mount(host, atf) {
         kids.push(
           renaming?.kind === 'tab' && renaming.id === tb.id
             ? el('span', { class: 'sh-tab on' }, renameInput(nameOf(tb), (v) => change((L) => Lx.rename(Lx.findTab(L, tb.id)?.tab || {}, v))))
-            : dragTo(el(
+            : paneDrop(dragTo(el(
                 'button',
                 {
                   class: `sh-tab${tb.id === t?.id ? ' on' : ''}`,
@@ -388,10 +388,10 @@ export default async function mount(host, atf) {
                 el('span', { class: 'num' }, String(i + 1)),
                 nameOf(tb),
                 el('span', { class: 'icon x', title: 'close the tab (its shells end)', onclick: (e) => (e.stopPropagation(), closeTab(tb.id)) }, '×'),
-              ), 'tab', tb.id, (from) => change((L) => { const sp = Lx.findTab(L, tb.id)?.space; if (sp && sp.tabs.some((x) => x.id === from)) Lx.move(sp.tabs, from, sp.tabs.findIndex((x) => x.id === tb.id)); })),
+              ), 'tab', tb.id, (from) => change((L) => { const sp = Lx.findTab(L, tb.id)?.space; if (sp && sp.tabs.some((x) => x.id === from)) Lx.move(sp.tabs, from, sp.tabs.findIndex((x) => x.id === tb.id)); })), () => ({ tabId: tb.id }), () => goTab(tb)),
         ),
       );
-      kids.push(el('button', { class: 'icon sh-plus', title: 'a new tab (prefix c)', onclick: () => newTab() }, '+'), el('span', { class: 'grow' }));
+      kids.push(paneDrop(el('button', { class: 'icon sh-plus', title: 'a new tab (prefix c; a pane dropped here: in a tab of its own)', onclick: () => newTab() }, '+'), () => ({ spaceId: s.id })), el('span', { class: 'grow' }));
     }
     kids.push(
       el('span', { class: `sh-prefix${mode ? ' on' : ''}` }, mode === 'prefix' ? `${cfg.prefix} …` : mode === 'resize' ? 'resize: h j k l · esc' : ''),
@@ -413,6 +413,160 @@ export default async function mount(host, atf) {
       if (from && from !== id) e.preventDefault(), drop(from);
     });
     return node;
+  }
+
+  // ---- moving panes: by dragging a pane's header, by keys, by the "Move to…" list
+  let dragging = null; // the pane dragged: {tabId, pane, term} (yours) or {term} (the Agents space)
+  const PANE = 'text/x-atf-pane';
+  // a drag ended: also when its pane went meanwhile (a tab switched while dragging: no dragend
+  // reaches it), the next pointer move says so (none come during a drag)
+  function endDrag() {
+    dragging = null;
+    rootEl.classList.remove('dragging');
+    for (const d of area.querySelectorAll('.sh-drop')) d.remove();
+  }
+  addEventListener('dragend', endDrag, true);
+  addEventListener('drop', () => setTimeout(endDrag), false);
+  addEventListener('pointermove', () => dragging && endDrag(), { passive: true });
+  /**
+   * A place a dragged pane can be dropped on (a tab, a space, +): `dst()` where it goes
+   * (as `relocate` takes it); held over it a moment, `open()` shows it (a tab, a space), so
+   * the pane can be dropped on a pane there. `ok(src)`: whether this pane may go there.
+   */
+  function paneDrop(node, dst, open = null, ok = () => true) {
+    let timer = null;
+    const off = () => (node.classList.remove('drop'), clearTimeout(timer), (timer = null));
+    node.addEventListener('dragover', (e) => {
+      if (!dragging || !e.dataTransfer.types.includes(PANE) || !ok(dragging)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      node.classList.add('drop');
+      if (open && !timer) timer = setTimeout(() => (off(), open()), 700);
+    });
+    node.addEventListener('dragleave', off);
+    node.addEventListener('drop', (e) => {
+      off();
+      if (!dragging || !e.dataTransfer.types.includes(PANE)) return;
+      e.preventDefault();
+      const src = dragging;
+      dragging = null;
+      relocate(src, dst());
+    });
+    return node;
+  }
+  /** Where over pane `p` the pointer is: an edge (left, right, up, down: beside it) or the middle (swap). */
+  function zoneOf(p, e) {
+    const r = p.getBoundingClientRect();
+    const x = (e.clientX - r.left) / r.width,
+      y = (e.clientY - r.top) / r.height;
+    const d = { left: x, right: 1 - x, up: y, down: 1 - y };
+    const [side, near] = Object.entries(d).sort((a, b) => a[1] - b[1])[0];
+    return near < 0.25 ? side : 'middle';
+  }
+  /** A pane of yours as a drop target: beside it, or (the middle) the two change places. */
+  function paneTarget(p) {
+    const mark = () => p.querySelector(':scope > .sh-drop') || p.appendChild(el('div', { class: 'sh-drop' }));
+    const clear = () => p.querySelector(':scope > .sh-drop')?.remove();
+    p.addEventListener('dragover', (e) => {
+      const w = p._w;
+      if (!dragging || !e.dataTransfer.types.includes(PANE) || !w || w.agents || (dragging.pane === w.id && dragging.tabId === curTab()?.id)) return clear();
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      mark().dataset.zone = zoneOf(p, e);
+    });
+    p.addEventListener('dragleave', (e) => !p.contains(e.relatedTarget) && clear());
+    p.addEventListener('drop', (e) => {
+      const w = p._w;
+      const zone = p.querySelector(':scope > .sh-drop')?.dataset.zone;
+      clear();
+      if (!dragging || !zone || !w) return;
+      e.preventDefault();
+      const src = dragging;
+      dragging = null;
+      const tabId = curTab()?.id;
+      if (zone === 'middle' && src.tabId) return swapPanes(src, { tabId, pane: w.id });
+      relocate(src, { tabId, pane: w.id, where: zone === 'middle' ? 'right' : zone });
+    });
+  }
+  /**
+   * Move a terminal: `src` {tabId, pane, term} (a pane of yours) or {term} (the Agents space);
+   * `dst` {tabId, pane, where} beside a pane, {tabId} into a tab, {spaceId} a new tab there,
+   * {} a new space, {agents: true} out of your spaces (it shows in the Agents space again).
+   */
+  function relocate(src, dst) {
+    if (dst.agents) {
+      if (!src.tabId) return;
+      change((L) => {
+        const f = Lx.findTab(L, src.tabId);
+        if (!f) return;
+        if (Lx.closePane(f.tab, src.pane).empty) Lx.removeTab(L, f.space.id, f.tab.id);
+        if (!f.space.tabs.length) Lx.removeSpace(L, f.space.id);
+      });
+      return src.term ? reveal(src.term) : goSpace('agents');
+    }
+    let out = null;
+    change((L) => {
+      out = null;
+      const from = src.tabId ? { tab: Lx.findTab(L, src.tabId)?.tab, pane: src.pane } : { term: src.term };
+      if (src.tabId && !from.tab) return;
+      const to = dst.tabId ? { tab: Lx.findTab(L, dst.tabId)?.tab, pane: dst.pane, where: dst.where } : dst.spaceId ? { space: Lx.findSpace(L, dst.spaceId) } : {};
+      if ((dst.tabId && !to.tab) || (dst.spaceId && !to.space)) return;
+      out = Lx.movePane(L, from, to);
+    });
+    if (!out) return draw();
+    const f = Lx.findTab(L, out.tab.id);
+    if (!f) return draw();
+    view.space = f.space.id;
+    view.tab[f.space.id] = f.tab.id;
+    view.focus[f.tab.id] = out.pane;
+    delete view.zoom[f.tab.id];
+    saveView();
+    draw();
+    focusTerm();
+  }
+  /** Two panes of yours change terminals (in one tab or two); the keys go with the one moved. */
+  function swapPanes(a, b) {
+    change((L) => {
+      const pa = Lx.findPane(Lx.findTab(L, a.tabId)?.tab, a.pane);
+      const pb = Lx.findPane(Lx.findTab(L, b.tabId)?.tab, b.pane);
+      if (pa && pb && pa !== pb) [pa.term, pb.term] = [pb.term, pa.term];
+    });
+    const f = Lx.findTab(L, b.tabId);
+    if (f) {
+      view.space = f.space.id;
+      view.tab[f.space.id] = f.tab.id;
+      view.focus[f.tab.id] = b.pane;
+      saveView();
+    }
+    draw();
+    focusTerm();
+  }
+  /** The focused pane changes places with its neighbour (left, right, up, down) or the next / previous one. */
+  function swapWith(dir) {
+    const t = curTab();
+    const f = focused();
+    if (!curSpace()) return A.toast('The Agents space is laid out for you: move a terminal into a space of yours first (prefix m)');
+    if (!t || !f) return;
+    const ids = Lx.panes(t.root).map((p) => p.id);
+    const i = ids.indexOf(f.id);
+    const other = dir === 'next' || dir === 'prev' ? (ids.length > 1 ? ids[(i + (dir === 'next' ? 1 : -1) + ids.length) % ids.length] : null) : Lx.neighbour(t, f.id, dir);
+    if (other) swapPanes({ tabId: t.id, pane: f.id }, { tabId: t.id, pane: other });
+  }
+  /** Where to move the focused pane (or `w`): a list of tabs and spaces. */
+  function moveMenu(w = null) {
+    const s = curSpace();
+    const t = curTab();
+    const f = w ? { id: w.id, term: w.term } : focused();
+    if (!t || !f?.term) return;
+    const src = s ? { tabId: t.id, pane: f.id, term: f.term } : { term: f.term };
+    const nameOf = (tb, sp) => tb.name || info(Lx.panes(tb.root)[0]?.term)?.label || `tab ${sp.tabs.indexOf(tb) + 1}`;
+    const list = [];
+    for (const sp of L.spaces)
+      for (const tb of sp.tabs) if (!(s && tb.id === t.id && Lx.isPane(tb.root))) list.push({ label: `${sp.name} › ${nameOf(tb, sp)}`, detail: tb.id === t.id ? 'this tab: beside the others' : `${Lx.panes(tb.root).length} pane${Lx.panes(tb.root).length === 1 ? '' : 's'}`, run: () => relocate(src, { tabId: tb.id }) });
+    for (const sp of L.spaces) list.push({ label: `${sp.name} › a new tab`, detail: sp.id === s?.id ? 'this space' : '', run: () => relocate(src, { spaceId: sp.id }) });
+    list.push({ label: 'A new space', run: () => relocate(src, {}) });
+    if (s) list.push({ label: 'The Agents space', detail: 'out of your spaces (nothing ends)', run: () => relocate(src, { agents: true }) });
+    pick(`Move ${info(f.term)?.label ?? 'the pane'} to`, list);
   }
 
   /** The tab shown: its panes where they go, each with its terminal. */
@@ -446,6 +600,12 @@ export default async function mount(host, atf) {
         p.remove();
         paneEls.delete(k);
       }
+    // a pane whose terminal changed (two swapped) lets go of the old one first, so the other
+    // pane can take it (a terminal on screen is not taken from where it shows)
+    for (const [k, w] of want) {
+      const body = paneEls.get(k)?.lastChild;
+      if (body?.dataset.term && body.dataset.term !== w.term) A.terminal(null, body), delete body.dataset.term;
+    }
     for (const [k, w] of want) {
       if (!w.box) continue;
       let p = paneEls.get(k);
@@ -453,6 +613,7 @@ export default async function mount(host, atf) {
         p = el('div', { class: 'sh-pane' }, el('div', { class: 'sh-ph' }), el('div', { class: 'sh-pb' }));
         p.addEventListener('pointerdown', () => setFocus(p.dataset.id, { keys: false }), true);
         p.addEventListener('focusin', () => setFocus(p.dataset.id, { keys: false }));
+        paneTarget(p);
         paneEls.set(k, p);
         area.append(p);
       }
@@ -460,6 +621,7 @@ export default async function mount(host, atf) {
       p.dataset.term = w.term || '';
       p.style.cssText = `left:${w.box.x * 100}%;top:${w.box.y * 100}%;width:${w.box.w * 100}%;height:${w.box.h * 100}%`;
       p.classList.toggle('focus', f?.id === w.id);
+      p._w = w;
       fillPane(p, w, t);
     }
     for (const b of area.querySelectorAll('.sh-border')) b.remove();
@@ -510,6 +672,16 @@ export default async function mount(host, atf) {
       ),
     );
     head.oncontextmenu = (e) => (e.preventDefault(), paneMenu(e, w, x));
+    // dragged by its header: onto another pane's edge (beside it) or middle (they change
+    // places), a tab, a space, + (a tab of its own), Agents (out of your spaces)
+    head.draggable = !!w.term;
+    head.ondragstart = (e) => {
+      dragging = w.agents ? { term: w.term } : { tabId: t.id, pane: w.id, term: w.term };
+      e.dataTransfer.setData(PANE, w.term);
+      e.dataTransfer.effectAllowed = 'move';
+      rootEl.classList.add('dragging');
+    };
+    head.ondragend = endDrag;
     head.title = x ? `${x.label}${x.cwd ? ` · ${x.cwd}` : ''} · ${detail}` : '';
     // the body: the terminal, or why not
     const msg = (...kids) => {
@@ -786,6 +958,7 @@ export default async function mount(host, atf) {
       ...(w.agents ? [] : [{ label: 'Split right', key: 'prefix v', run: () => splitPane('right', w.id) }, { label: 'Split down', key: 'prefix -', run: () => splitPane('down', w.id) }]),
       { label: view.zoom[zkey(curTab())] === w.id ? 'Back from zoom' : 'Zoom', key: 'prefix z', run: () => zoom(w.id) },
       w.term ? { label: w.agents ? 'Into a space of yours' : 'Move to a new tab', run: () => moveToTab(w) } : null,
+      w.term ? { label: 'Move to…', key: 'prefix m', run: () => moveMenu(w) } : null,
       w.agents ? null : { label: 'Show another terminal here…', run: () => pickTerminal(w.id) },
       w.agents ? (x?.kind === 'shell' ? { label: 'End this shell', run: () => closePane(w.id) } : null) : { label: x?.kind === 'shell' ? 'Close (the shell ends)' : 'Close the pane', key: 'prefix x', run: () => closePane(w.id) },
     ]);
@@ -834,6 +1007,9 @@ export default async function mount(host, atf) {
     ['x', 'close the pane (its shell ends)'],
     ['z', 'zoom the pane / back'],
     ['h j k l, arrows', 'the pane left / below / above / right'],
+    ['shift+H J K L', 'change places with the pane left / below / above / right'],
+    ['{, }', 'change places with the previous / next pane'],
+    ['m', 'move the pane to another tab or space (or drag it by its header)'],
     ['tab, shift+tab', 'next / previous pane'],
     ['n, p, 1…9', 'next / previous tab, tab by number'],
     ['shift+N', 'new space'],
@@ -925,6 +1101,13 @@ export default async function mount(host, atf) {
       W: () => curSpace() && startRename('space', curSpace().id),
       r: () => ((mode = 'resize'), drawTabs()),
       o: () => openWindow(),
+      H: () => swapWith('left'),
+      J: () => swapWith('down'),
+      K: () => swapWith('up'),
+      L: () => swapWith('right'),
+      '{': () => swapWith('prev'),
+      '}': () => swapWith('next'),
+      m: () => moveMenu(),
       '?': () => help(),
       Escape: () => {},
     }[k];

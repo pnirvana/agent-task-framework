@@ -190,14 +190,16 @@ leave it in each.
   of the pane it comes from; closing a pane ends its shell (asked first while a command
   runs). Keys: the **prefix** `ctrl+b` (as in herdr; changeable in Settings), then `c` new
   tab, `v` / `-` split right / down, `x` close, `z` zoom, `h j k l` move, `n p 1…9` tabs,
-  `shift+N` new space, `w` pick a space, `a` Agents, `r` resize, `o` its own window, `?` all
+  `shift+N` new space, `w` pick a space, `a` Agents, `r` resize, `shift+H J K L` and `{ }` change
+  places with a neighbour, `m` move the pane (to a tab, a space, Agents), `o` its own window, `?` all
   of them; the prefix twice sends it to the terminal. Shells has no terminal panel: a
   terminal you show (Needs you, `g`, the search) goes to its pane instead. **Its own window** (`⧉`, prefix `o`):
   a popup window on the same address and sign-in (`/?ws=shells&window=shells`), so it works
   through the SSH tunnel; meanwhile the main window's Shells tab says so, with "Bring back
   here". A browser leaves a thin address line on it; installed as an app (the browser's
   Install), atf-web's windows have no bars at all, and the app's menu (its dock or taskbar
-  icon) opens Shells in its own window directly. A shell that exits closes its pane; the
+  icon) opens Shells in its own window directly. A pane dragged by its header goes beside another (its edge), changes places with it (its
+  middle), or into a tab, a space, a new tab or space, or back to Agents. A shell that exits closes its pane; the
   last pane closes the tab, the last tab the space (as in herdr). Your
   spaces are kept on the server, per user (`$XDG_STATE_HOME/atf/web/ws/shells/`): the same
   from every browser.

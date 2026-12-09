@@ -101,5 +101,10 @@ const release = () => {
 addEventListener('pointerup', release, true);
 addEventListener('pointercancel', release, true);
 addEventListener('blur', release);
+// a drag (a pane dragged by its header) takes the release: no click follows, and what it
+// dropped is drawn at once, not at the next click
+addEventListener('dragstart', release, true);
+addEventListener('dragend', release, true);
+addEventListener('drop', release, true);
 export const pressing = () => held;
 export const afterPress = (fn) => after.add(fn);
