@@ -17,6 +17,7 @@
 // again), events written locally meanwhile numbered after it, wait cursors moved back to
 // before the change; what two people changed on the same item meanwhile is a conflict,
 // shown to both (ATF picks no winner).
+import { needTeam } from './team.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -57,6 +58,7 @@ export function setRemote(root, plan, cfg) {
  * its own connections (src/syncd.mjs).
  */
 export async function openRemote(cfg) {
+  needTeam(); // team mode off (src/team.mjs): no remote is opened, nothing connects
   if (cfg.kind === 'dir') return { remote: dirRemote(cfg), close: () => {} };
   if (cfg.kind === 'postgres') return (await import('./remotes/postgres.mjs')).postgresOnce(cfg);
   throw new Error(`unknown remote kind ${cfg.kind}`);

@@ -2567,7 +2567,7 @@ function paletteItems(wide = false) {
     cmd(`Coordinator of ${planTitle(p)}`, c.tip, () => openCoordinator(p), here?.key === p.key ? 'C' : null, here?.key === p.key ? 1 : 2, h('span', { class: `dot ${c.cls}` }), 'open go to jump switch show terminal chat talk');
   }
   if (S.focus) cmd('Show all plans', 'end the focus', () => setFocus(null), 'F F', 1, '◎');
-  if (ws.current() === 'cockpit' || ws.needsOpen()) cmd(S.lens === 'plan' ? 'Lens: Mine' : 'Lens: Whole plan', S.lens === 'plan' ? 'only what needs you' : 'everything open on the plan, by whom it waits for', () => setLens(), 'V', 1, '◐', 'lens view everything unfiltered all people team whole plan mine filter');
+  if (teamOn() && (ws.current() === 'cockpit' || ws.needsOpen())) cmd(S.lens === 'plan' ? 'Lens: Mine' : 'Lens: Whole plan', S.lens === 'plan' ? 'only what needs you' : 'everything open on the plan, by whom it waits for', () => setLens(), 'V', 1, '◐', 'lens view everything unfiltered all people team whole plan mine filter');
   cmd('atf in a window of its own', 'install as an app, or a shortcut that opens it without tabs', () => openSettings('browser'), null, 3, '▣', 'install app window shortcut pwa desktop taskbar standalone');
   cmd('Reset the layout', 'panel sizes, what is hidden or folded: as it comes (this browser)', resetLayout, null, 3, '↺', 'restore factory default layout panels sizes');
   cmd('Terminal: check the selection', 'measures of the terminal shown, then where a drag starts', checkSelection, null, 3, '⌖', 'select selection drag offset mouse diagnose debug');
@@ -2585,8 +2585,8 @@ function paletteItems(wide = false) {
   cmd(notifyOn() ? 'Turn off notifications' : 'Turn on notifications', 'system notifications when something needs you (this browser)', () => $('#bell').click());
   for (const t of THEMES) if (t.id !== themeNow()) cmd(`Theme: ${t.name}`, `${t.group} · ${t.light ? 'light' : 'dark'} · saved in your settings`, () => saveTheme(t.id), null, 3, swatch(t), 'theme colours colors scheme appearance look dark light');
   cmd('New plan', 'in one of your places, a project, any folder', () => openNewPlan(), null, 1, '+', 'create start begin project folder');
-  cmd('Join a shared plan', 'one your team shared: here, in a folder you choose', () => openNewPlan('join'), null, 1, '⇄', 'join shared team plan');
-  if (here?.team && !here.team.shared && here.open) cmd('Share this plan with your team', planTitle(here), () => askShare(here), null, 1, '⇄', 'share team publish');
+  if (teamOn()) cmd('Join a shared plan', 'one your team shared: here, in a folder you choose', () => openNewPlan('join'), null, 1, '⇄', 'join shared team plan');
+  if (teamOn() && here?.team && !here.team.shared && here.open) cmd('Share this plan with your team', planTitle(here), () => askShare(here), null, 1, '⇄', 'share team publish');
   ws.list().forEach((w, i) => w.name !== ws.current() && cmd(`Workspace: ${w.title}`, w.builtin ? 'built in' : w.source || 'a workspace', () => ws.switchTo(w.name), i < 9 ? `ctrl+alt+${i + 1}` : null, 2, w.icon || '▣', 'workspace switch layout'));
   for (const c of wsCommands) {
     const at = c.ws === ws.current();
@@ -3105,7 +3105,7 @@ document.addEventListener('keydown', (e) => {
   if (wk) return e.preventDefault(), wk.run();
   if (e.key === 'F') return e.preventDefault(), focusMenu();
   // the lens: the cockpit's (and Needs you's, open over another workspace)
-  if (e.key === 'V') return e.preventDefault(), ws.current() === 'cockpit' || ws.needsOpen() ? setLens() : toast('the lens (Mine / Whole plan) is the cockpit’s: open Needs you (n) or the cockpit', true);
+  if (e.key === 'V') return e.preventDefault(), !teamOn() ? toast('Mine / Whole plan is for shared plans: team mode is off (Settings › Yours › Team)') : ws.current() === 'cockpit' || ws.needsOpen() ? setLens() : toast('the lens (Mine / Whole plan) is the cockpit’s: open Needs you (n) or the cockpit', true);
   if (e.key === 'n') {
     e.preventDefault();
     // Needs you, and the keyboard in it (j k ⏎)
@@ -3144,6 +3144,7 @@ document.addEventListener('keydown', (e) => {
 
 // ---------------------------------------------------------------- start
 initNewPlan({
+  teamOn,
   currentRoot: () => currentPlan()?.root ?? null,
   openPlan: (key) => {
     const p = planByKey(key);

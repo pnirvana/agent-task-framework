@@ -35,7 +35,7 @@ function build(v) {
         rt.info = d;
         // where: a new project in the projects folder (the project you are at: for "another plan")
         const at = ctx.currentRoot();
-        rt.f ??= { where: 'new', place: '', name: '', named: false, root: at ?? d.projects[0]?.root ?? '', dir: '', how: v.how === 'join' ? 'join' : 'shape', text: '', title: '', goal: '', docs: '', kind: d.harness.default, model: '', thinking: '', start: true, join: null };
+        rt.f ??= { where: 'new', place: '', name: '', named: false, root: at ?? d.projects[0]?.root ?? '', dir: '', how: v.how === 'join' && ctx.teamOn?.() ? 'join' : 'shape', text: '', title: '', goal: '', docs: '', kind: d.harness.default, model: '', thinking: '', start: true, join: null };
       })
       .catch((e) => (rt.failed = e.message))
       .finally(() => ((rt.loading = null), redraw(v)));
@@ -61,7 +61,7 @@ function build(v) {
         choice(f, 'how', 'shape', 'Start by shaping it (recommended)', 'the plan now, its first task: requirements, design and the implementation plan, with its coordinator; its questions come under Needs you', () => redraw(v)),
         choice(f, 'how', 'talk', 'Talk it through first', 'a coordinator in a terminal; it creates the plan once you agree', () => redraw(v)),
         choice(f, 'how', 'create', 'Create it as it is', 'a title and a goal, you know what it takes; its coordinator can start right away', () => redraw(v)),
-        choice(f, 'how', 'join', 'Join a shared plan', 'one someone on your team shared: its log and documents, here; you work on it with them', () => ((rt.shared = null), redraw(v))),
+        !ctx.teamOn?.() ? '' : choice(f, 'how', 'join', 'Join a shared plan', 'one someone on your team shared: its log and documents, here; you work on it with them', () => ((rt.shared = null), redraw(v))),
       ),
       join
         ? sharedList(v)
