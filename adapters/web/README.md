@@ -221,7 +221,10 @@ leave it in each.
   restart, edit say the context and the command; in contexts matching Settings › Kubernetes ›
   "Type the name to confirm in" (`*prod*`) you type the name; "Read-only contexts" never
   change; what your role does not allow (`kubectl auth can-i`) is dimmed. Switching context
-  here never changes your kubeconfig. The tab's badge: the failing pods where you look.
+  here never changes your kubeconfig. **Several contexts at once**: tabs, one per context
+  (`:tab <context>`, `+`, the context menu; `{ }` previous / next, `:close`), each with its
+  own views, sign-in and failing pods (the workspace's badge: their sum), kept per user; or
+  side by side, a window of its own on one context (the context menu, `/?ws=k8s&ctx=<name>`).
   **Signing in** (AKS with kubelogin, other exec plugins): kubelogin's device code shows in
   a bar (open the link on your laptop, enter the code); `azurecli` mode works after one `az
   login --use-device-code` (**Sign in in a terminal** runs it); `interactive` mode cannot

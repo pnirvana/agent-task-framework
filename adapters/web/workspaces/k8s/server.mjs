@@ -281,7 +281,12 @@ export default function routes(atf, { kube: kubeIn, watches: watchesIn } = {}) {
     'POST state': async (q, b) => {
       const s = b && typeof b.state === 'object' ? b.state : null;
       if (!s || JSON.stringify(s).length > 64_000) throw bad('not a state');
-      fs.writeFileSync(stateFile() + '.tmp', JSON.stringify(s));
+      // merged: what a page sends replaces only its own keys (a window of its own sends no tabs)
+      let old = {};
+      try {
+        old = JSON.parse(fs.readFileSync(stateFile(), 'utf8'));
+      } catch {}
+      fs.writeFileSync(stateFile() + '.tmp', JSON.stringify({ ...old, ...s }));
       fs.renameSync(stateFile() + '.tmp', stateFile());
       return { ok: true };
     },

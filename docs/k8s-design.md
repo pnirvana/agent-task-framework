@@ -48,6 +48,18 @@ no other host, so it works through the one SSH tunnel.
   atf-web **never changes the kubeconfig** (k9s does: it sets the current context): every
   call names its context (`--context`), so the user's other terminals are not affected.
   Settings can limit which contexts are listed (§7).
+- **Several contexts at once: tabs.** A switch (the trail's menu, `:ctx`) changes the
+  context of the tab shown, as k9s does; a context open in another tab goes to that tab.
+  `:tab <context>`, `+` above the trail, or the context menu's "In a new tab…" opens one in
+  a tab of its own (one tab per context); the tabs show once there are two. Each keeps its
+  own views as left (drilled down, the cursor, a logs terminal, a shell) and signs in on
+  its own, once (a kubelogin context's code shows in its tab); a hidden tab's table stops
+  being polled and catches up when shown (its watch lives on a minute on the server). `{`
+  / `}` the previous / next tab (the frame has alt+1…9), `:close` or `×` or a middle click
+  closes one. Each tab shows its failing pods; the workspace's badge adds them up. The tabs
+  are kept per user. **Side by side**: the context menu's "In a window of its own…" opens a
+  browser window on one context (`/?ws=k8s&ctx=<name>`, the same address and sign-in): it
+  shows that context alone and keeps no tabs (the main window's stay as they were).
 - **Namespaces**: `:ns` lists them (a live table; `⏎` picks one), the trail's menu, `0`
   for all namespaces, `1`…`9` the last ones used (as k9s' favourites). Kept per context.
 - **Kinds**: everything `kubectl api-resources` lists for the context (CRDs too), by name,
@@ -304,7 +316,8 @@ cursor or an open menu):
 | `badge` | `failing` | the tab's badge: failing pods (§5a), or `off` |
 
 **Kept per user on the server** (`atf.stateDir()/<user>.json`, as Shells keeps its layout):
-the last context, per context the namespace and the recent ones, the kind shown. So the
+the tabs and the one shown, the last context, per context the namespace and the recent ones,
+the kind shown (a page sends only what it keeps: merged on the server). So the
 laptop and the desktop come back to the same place (and which container a shell went into,
 per workload). Never kept: secrets' values, rows.
 
@@ -377,6 +390,10 @@ adapters/web/workspaces/k8s/
 - Logs and shells take the area, full size, as in k9s (`esc` back), with → Shells and
   → panel.
 - Switching context in atf-web leaves the kubeconfig alone.
+- Several contexts at once: tabs in the workspace (one per context) and a window of its own
+  per context; no split inside one page.
+- The workspace and its contexts belong to no plan: `a` asks the coordinator of a plan chosen
+  in the box.
 - Excerpts go to a task as a note, for now.
 - No port-forward.
 - The tab has a badge: failing pods (§5a).

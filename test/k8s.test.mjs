@@ -398,6 +398,10 @@ test('k8s routes: checked names, contexts the settings list, read-only refused, 
   await R['POST state']({}, { state: { ctx: 'dev', ns: { dev: 'demo' } } });
   assert.deepEqual((await R['GET state']({})).state, { ctx: 'dev', ns: { dev: 'demo' } });
   assert.ok(fs.existsSync(path.join(atf.stateDir(), 'human.json')));
+  // merged: a window of its own on one context sends no tabs, and leaves the main window's
+  await R['POST state']({}, { state: { ctx: 'dev', tabs: ['dev', 'aks-prod-1'], tab: 'aks-prod-1' } });
+  await R['POST state']({}, { state: { ns: { dev: 'other' } } });
+  assert.deepEqual((await R['GET state']({})).state, { ctx: 'dev', ns: { dev: 'other' }, tabs: ['dev', 'aks-prod-1'], tab: 'aks-prod-1' });
   assert.deepEqual((await R['GET search']({ q: 'a' })).items.map((x) => [x.name, x.ctx, x.res]), [['a', 'dev', 'pods']]);
   W.close();
 });

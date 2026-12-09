@@ -74,9 +74,14 @@ export default function mount(host, atf) {
     settings: {},
     can: {}, // what the user may do on the shown table's kind
     gen: 0, // the table poller's generation
+    tabs: [], // contexts open at once: {ctx, status, resources, words, stack, can, badge}; the shown one's fields are S's own
+    ti: 0,
   };
+  // a window of its own on one context (?ctx=<name>): its tabs are neither restored nor kept
+  const solo = new URLSearchParams(location.search).get('ctx') || null;
 
   // ---------------------------------------------------------------- the layout
+  const tabsRow = el('div', { class: 'k8-tabs', hidden: true });
   const trail = el('div', { class: 'k8-trail' });
   const live = el('span', { class: 'k8-live' });
   const top = el('div', { class: 'k8-top' }, trail, live);
@@ -88,20 +93,132 @@ export default function mount(host, atf) {
   const main = el('div', { class: 'k8-main' });
   const ask = el('div', { class: 'k8-ask', hidden: true });
   const hints = el('div', { class: 'k8-hints' });
-  const root = el('div', { class: 'k8-root' }, top, cmd, bar, main, ask, hints);
+  const root = el('div', { class: 'k8-root' }, tabsRow, top, cmd, bar, main, ask, hints);
   host.append(root);
 
   const view = () => S.stack.at(-1) || null;
   const tableView = () => [...S.stack].reverse().find((v) => v.type === 'table') || null;
   const ctxInfo = () => S.contexts.find((c) => c.name === S.ctx) || null;
-  const nsOf = () => (S.ctx ? (S.kept.ns?.[S.ctx] ?? ctxInfo()?.namespace ?? 'default') : 'default');
+  const nsFor = (ctx) => (ctx ? (S.kept.ns?.[ctx] ?? S.contexts.find((c) => c.name === ctx)?.namespace ?? 'default') : 'default');
+  const nsOf = () => nsFor(S.ctx);
 
   // ---------------------------------------------------------------- what is kept (per user, on the server)
   let saveT = null;
   const save = () => {
     clearTimeout(saveT);
-    saveT = setTimeout(() => atf.fetch('state', { state: S.kept }).catch(() => {}), 800);
+    saveT = setTimeout(() => {
+      const { tabs, tab, ctx, ...rest } = S.kept;
+      // a window of its own sends neither tabs nor the last context: the server keeps the main window's
+      atf.fetch('state', { state: solo ? rest : S.kept }).catch(() => {});
+    }, 800);
   };
+
+  // ---------------------------------------------------------------- tabs: contexts open at once
+  const TAB = ['ctx', 'status', 'resources', 'words', 'stack', 'can'];
+  const newTabOf = (ctx) => ({ ctx, status: null, resources: null, words: new Map(), stack: [], can: {}, badge: { gen: 0, n: 0 } });
+  const tabOf = (ctx) => S.tabs.findIndex((t) => t.ctx === ctx);
+  /** The shown tab's fields back into it (its views stay, their pollers stop). */
+  function park() {
+    const t = S.tabs[S.ti];
+    if (!t) return;
+    for (const x of S.stack) if (x.type === 'table' && x.table.el.isConnected) x.scroll = x.table.el.scrollTop;
+    const v = view();
+    if (v?.type === 'term') atf.terminal(null, v.box);
+    S.gen++;
+    closeAsk();
+    closeMenu();
+    for (const f of TAB) t[f] = S[f];
+  }
+  function load(i) {
+    S.ti = i;
+    const t = S.tabs[i];
+    for (const f of TAB) S[f] = t[f];
+    shared.ctx = S.ctx;
+    shared.resources = S.resources;
+  }
+  function keepTabs() {
+    if (solo) return;
+    S.kept.tabs = S.tabs.map((t) => t.ctx);
+    S.kept.tab = S.ctx;
+    save();
+  }
+  /** Show another tab, as it was left: its views, its cursor, its terminals. */
+  function activate(i, opts = {}) {
+    if (i < 0 || i >= S.tabs.length) return;
+    if (i !== S.ti) {
+      park();
+      load(i);
+      S.kept.ctx = S.ctx;
+      keepTabs();
+    }
+    drawTabs();
+    drawBar();
+    if (!S.stack.length || !S.resources) return useContext(S.ctx, opts);
+    const t = tableView();
+    if (t) pollTable(t);
+    show();
+    if (opts.kind) openNamed({ kind: opts.kind, ns: opts.ns, name: opts.open?.name });
+  }
+  /** A context: its tab when it has one, else in this tab (as k9s switches). */
+  function goContext(name, opts = {}) {
+    const i = tabOf(name);
+    if (i >= 0 && i !== S.ti) return activate(i, opts);
+    return useContext(name, opts);
+  }
+  /** A context in a tab of its own (its tab when it has one). */
+  function newTab(name, opts = {}) {
+    if (!S.contexts.some((c) => c.name === name)) return atf.toast(`no context ${name}`, true);
+    const i = tabOf(name);
+    if (i >= 0) return activate(i, opts);
+    park();
+    S.tabs.push(newTabOf(name));
+    load(S.tabs.length - 1);
+    keepTabs();
+    drawTabs();
+    useContext(name, opts);
+  }
+  function closeTab(i = S.ti) {
+    if (S.tabs.length < 2) return atf.toast('the last tab stays: switch its context instead', true);
+    const t = S.tabs[i];
+    t.badge.gen++;
+    if (i === S.ti) {
+      leaveAll();
+      S.tabs.splice(i, 1);
+      load(Math.min(i, S.tabs.length - 1));
+      S.kept.ctx = S.ctx;
+      keepTabs();
+      drawTabs();
+      drawBar();
+      if (!S.stack.length || !S.resources) return useContext(S.ctx);
+      const tv = tableView();
+      if (tv) pollTable(tv);
+      return show();
+    }
+    while (t.stack.length) leave(t.stack.pop());
+    S.tabs.splice(i, 1);
+    if (i < S.ti) S.ti--;
+    keepTabs();
+    drawTabs();
+    sumBadge();
+  }
+  function drawTabs() {
+    tabsRow.hidden = S.tabs.length < 2;
+    if (tabsRow.hidden) return tabsRow.replaceChildren();
+    tabsRow.replaceChildren(
+      ...S.tabs.map((t, i) => {
+        const info = S.contexts.find((c) => c.name === t.ctx);
+        const b = el(
+          'button',
+          { class: `k8-tab${i === S.ti ? ' cur' : ''}${info?.readOnly ? ' ro' : ''}`, title: `${t.ctx}${info?.readOnly ? ' (read-only)' : ''}${i < 9 ? ` · { } previous / next` : ''}`, onclick: () => activate(i), onauxclick: (e) => e.button === 1 && closeTab(i) },
+          t.ctx,
+          t.badge.n ? el('span', { class: 'k8-tab-n', title: 'failing pods' }, String(t.badge.n)) : null,
+          el('span', { class: 'k8-tab-x', title: 'close the tab (:close)', onclick: (e) => (e.stopPropagation(), closeTab(i)) }, '×'),
+        );
+        return b;
+      }),
+      el('button', { class: 'k8-tab add', title: 'a context in a new tab (:tab <context>)', onclick: (e) => ctxMenu(e.currentTarget, 'tab') }, '+'),
+    );
+  }
   function setNs(ns) {
     S.kept.ns = { ...(S.kept.ns || {}), [S.ctx]: ns };
     if (ns) {
@@ -123,16 +240,24 @@ export default function mount(host, atf) {
   /** Open a context: sign in if it must (the bar shows the code), then its kinds, then a table. */
   async function useContext(name, { kind = null, ns = undefined, open = null } = {}) {
     if (!S.contexts.some((c) => c.name === name)) return atf.toast(`no context ${name}`, true);
+    const other = tabOf(name);
+    if (other >= 0 && other !== S.ti) return activate(other, { kind, ns, open });
     leaveAll();
     S.ctx = name;
     shared.ctx = name;
     S.kept.ctx = name;
+    if (!S.tabs.length) S.tabs.push(newTabOf(name));
+    S.tabs[S.ti].ctx = name;
+    keepTabs();
+    drawTabs();
     if (ns !== undefined) setNs(ns);
     save();
     S.resources = null;
     S.can = {};
     drawTrail();
     main.replaceChildren(el('div', { class: 'k8-empty' }, `Opening ${name}…`));
+    drawLive();
+    drawHints();
     const my = ++S.gen;
     for (let first = true; ; first = false) {
       const st = await atf.fetch(`status?${qs({ ctx: name, wait: first ? 300 : 2000 })}`).catch((e) => ({ status: 'error', error: e.message }));
@@ -146,13 +271,14 @@ export default function mount(host, atf) {
       }
     }
     const r = await atf.fetch(`resources?${qs({ ctx: name })}`).catch((e) => ({ error: e.message }));
-    if (S.ctx !== name) return;
+    if (S.ctx !== name || my !== S.gen) return;
     if (!r.resources) return main.replaceChildren(el('div', { class: 'k8-empty' }, `${name}: ${r.error || 'its kinds could not be read'}`));
     S.resources = r.resources;
     shared.resources = r.resources;
     S.words = kindWords(r.resources);
     S.status = { status: 'ready' };
     drawBar();
+    S.tabs[S.ti].resources = r.resources;
     startBadge();
     const k = resolveKind(S.resources, kind || S.kept.kind?.[name] || 'pods') || resolveKind(S.resources, 'pods');
     openTable(k, { ns: nsOf(), root: true });
@@ -474,11 +600,22 @@ export default function mount(host, atf) {
     const r = b.getBoundingClientRect();
     return [r.left, r.bottom + 2];
   };
-  function ctxMenu(b) {
-    menu(
-      S.contexts.map((c) => ({ label: `${c.name}${c.readOnly ? ' · read-only' : ''}`, cur: c.name === S.ctx, run: () => useContext(c.name) })),
-      ...at(b),
-    );
+  /** The contexts: used here (a context open in a tab: that tab), in a new tab, in a window of its own. */
+  function ctxMenu(b, mode = 'here') {
+    const label = (c) => `${c.name}${c.readOnly ? ' · read-only' : ''}${tabOf(c.name) >= 0 && c.name !== S.ctx ? ' · open in a tab' : ''}`;
+    const run = (c) => (mode === 'tab' ? () => newTab(c.name) : mode === 'window' ? () => ownWindow(c.name) : () => goContext(c.name));
+    const list = S.contexts.filter((c) => mode !== 'tab' || tabOf(c.name) < 0).map((c) => ({ label: label(c), cur: mode === 'here' && c.name === S.ctx, run: run(c) }));
+    if (mode === 'tab' && !list.length) return atf.toast('every context is open in a tab', true);
+    const more = mode === 'here' ? ['-', { label: 'In a new tab…', key: ':tab', run: () => ctxMenu(b, 'tab') }, { label: 'In a window of its own…', run: () => ctxMenu(b, 'window') }] : [];
+    if (mode === 'here' && S.tabs.length > 1) more.push({ label: `Close this tab (${S.ctx})`, key: ':close', run: () => closeTab() });
+    menu([...list, ...more], ...at(b));
+  }
+  /** A browser window on one context, beside this one (the same address and sign-in). */
+  function ownWindow(name) {
+    const u = new URL(location.pathname, location.origin);
+    u.searchParams.set('ws', 'k8s');
+    u.searchParams.set('ctx', name);
+    window.open(u, `atf-k8s-${name}`, 'popup,width=1400,height=900');
   }
   function nsMenu(b) {
     const recent = S.kept.recent?.[S.ctx] || [];
@@ -595,7 +732,9 @@ export default function mount(host, atf) {
     closeCmd();
     const [w, arg] = v.split(/\s+/);
     if (!w) return;
-    if (['ctx', 'context', 'contexts'].includes(w)) return arg ? useContext(arg) : openContexts();
+    if (['ctx', 'context', 'contexts'].includes(w)) return arg ? goContext(arg) : openContexts();
+    if (w === 'tab') return arg ? newTab(arg) : ctxMenu(trail.firstChild || trail, 'tab');
+    if (w === 'close') return closeTab();
     if (!S.resources) return atf.toast(`${S.ctx || 'no context'} is not open yet`, true);
     const r = resolveKind(S.resources, w);
     if (!r) return atf.toast(`no kind ${w} in ${S.ctx}`, true);
@@ -636,7 +775,7 @@ export default function mount(host, atf) {
     if (v?.type !== 'table') return;
     const r = v.table.row(v.table.cursor());
     if (!r) return;
-    if (v.res.local) return useContext(r.uid);
+    if (v.res.local) return goContext(r.uid);
     if (v.view === 'containers') return logs(v);
     const d = r.drill;
     if (v.res.kind === 'Namespace') {
@@ -650,7 +789,7 @@ export default function mount(host, atf) {
   }
   /** From the search: a context, a kind, a resource (its table, the cursor on it). */
   async function openNamed(what) {
-    if (what.ctx && what.ctx !== S.ctx) return useContext(what.ctx, { kind: what.kind, ns: what.ns, open: what.name ? what : null });
+    if (what.ctx && what.ctx !== S.ctx) return goContext(what.ctx, { kind: what.kind, ns: what.ns, open: what.name ? what : null });
     if (what.kind && S.resources) {
       const r = S.resources.find((x) => resKey(x) === what.kind) || resolveKind(S.resources, what.kind);
       if (what.ns !== undefined && r?.namespaced) setNs(what.ns);
@@ -1059,19 +1198,27 @@ export default function mount(host, atf) {
   };
 
   // ---------------------------------------------------------------- the badge: failing pods
-  let badgeGen = 0;
-  async function startBadge() {
-    const my = ++badgeGen;
+  // one per tab: its context's failing pods where it looks; the workspace's badge: their sum
+  function sumBadge() {
+    atf.badge(S.tabs.reduce((n, t) => n + (t.badge.n || 0), 0));
+  }
+  async function startBadge(t = S.tabs[S.ti]) {
+    if (!t) return;
+    const b = t.badge;
+    const my = ++b.gen;
     const set = new Set();
-    atf.badge(0);
-    if ((S.settings.badge || 'failing') === 'off' || !S.resources) return;
-    const ctx = S.ctx;
-    const ns = nsOf();
+    b.n = 0;
+    sumBadge();
+    drawTabs();
+    const res = t === S.tabs[S.ti] ? S.resources : t.resources;
+    if ((S.settings.badge || 'failing') === 'off' || !res) return;
+    const ctx = t.ctx;
+    const ns = nsFor(ctx);
     const poller = `b-${pid()}`;
     let rev = 0;
-    while (my === badgeGen) {
+    while (my === b.gen) {
       const r = await atf.fetch(`rows?${qs({ ctx, res: 'pods', ns, filter: 'failing', since: rev, poller })}`).catch(() => null);
-      if (my !== badgeGen) return;
+      if (my !== b.gen) return;
       if (!r) {
         await sleep(10_000);
         continue;
@@ -1080,7 +1227,11 @@ export default function mount(host, atf) {
       for (const x of r.upsert) set.add(x.uid);
       for (const u of r.remove) set.delete(u);
       rev = r.rev;
-      atf.badge(set.size);
+      if (set.size !== b.n) {
+        b.n = set.size;
+        sumBadge();
+        drawTabs();
+      }
     }
   }
 
@@ -1108,6 +1259,7 @@ export default function mount(host, atf) {
     }
     if (k === ':' || k === '/') return take(), openCmd(k);
     if (k === '?') return take(), help();
+    if ((k === '{' || k === '}') && S.tabs.length > 1) return take(), activate((S.ti + (k === '}' ? 1 : S.tabs.length - 1)) % S.tabs.length);
     if (/^[0-9]$/.test(k) && V.res.namespaced !== false && !V.res.local) {
       if (k === '0') return take(), switchNs('');
       const n = S.kept.recent?.[S.ctx]?.[Number(k) - 1];
@@ -1137,6 +1289,7 @@ export default function mount(host, atf) {
     if (e.key === 'n' && cmdIn.value) return take(), find(T, cmdIn.value);
     if (e.key === 'j' || e.key === 'k') return take(), T.body.scrollBy({ top: e.key === 'j' ? 40 : -40 });
     if (e.key === '?') return take(), help();
+    if ((e.key === '{' || e.key === '}') && S.tabs.length > 1) return take(), activate((S.ti + (e.key === '}' ? 1 : S.tabs.length - 1)) % S.tabs.length);
     const a = actions(T).find((x) => x.key === e.key);
     if (a) return take(), a.run();
   }
@@ -1166,7 +1319,8 @@ export default function mount(host, atf) {
       ['space', 'mark'],
       ['shift + letter', 'sort by that column (N name, A age, S status, R ready, T restarts, P namespace)'],
       ['0, 1…9', 'all namespaces, a recent one'],
-      ['a / t', 'ask the coordinator (plan in view) / put on a task as a note'],
+      ['a / t', 'ask a coordinator (of a plan you choose) / put on a task as a note'],
+      [':tab ctx · :close · { }', 'a context in a new tab · close this tab · the previous / next tab (also: the context menu, +, a middle click)'],
       ['c', 'copy the name'],
       ['in a logs terminal: esc', 'back; in a shell: ctrl+] then esc'],
     ];
@@ -1198,7 +1352,7 @@ export default function mount(host, atf) {
       drawHints();
       drawBar();
     }
-    startBadge();
+    for (const t of S.tabs) startBadge(t);
   });
   atf.on('shown', () => requestAnimationFrame(focusView));
 
@@ -1212,9 +1366,15 @@ export default function mount(host, atf) {
       drawTrail();
       return;
     }
-    // the one asked for (the search), else the last one used, else the kubeconfig's current one, else the first
+    // the one asked for (a window of its own, the search), else the last one used, else the kubeconfig's current one, else the first
     const has = (n) => n && S.contexts.some((c) => c.name === n);
-    const first = [pending?.ctx, S.kept.ctx, S.current].find(has) || S.contexts[0].name;
+    const first = [solo, pending?.ctx, S.kept.tab, S.kept.ctx, S.current].find(has) || S.contexts[0].name;
+    // the tabs left open (not in a window of its own); each opens (signs in) once shown
+    const names = solo ? [] : (S.kept.tabs || []).filter(has);
+    S.tabs = [...new Set([...names, first])].map(newTabOf);
+    S.ti = tabOf(first);
+    load(S.ti);
+    drawTabs();
     const p = pending;
     pending = null;
     await useContext(first, p ? { kind: p.kind, ns: p.ns, open: p.name ? p : null } : {});
@@ -1223,8 +1383,11 @@ export default function mount(host, atf) {
 
   return {
     unmount() {
-      leaveAll();
-      badgeGen++;
+      park();
+      for (const t of S.tabs) {
+        t.badge.gen++;
+        while (t.stack.length) leave(t.stack.pop());
+      }
       opener = null;
       root.remove();
     },

@@ -4,6 +4,16 @@
 .k8-root { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--base); font-family: var(--mono); font-size: 12.5px; color: var(--fg); }
 
 /* the trail: context › namespace › what you drilled through › the kind */
+.k8-tabs { display: flex; align-items: stretch; gap: 2px; padding: 4px 8px 0; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+.k8-tab { display: flex; align-items: center; gap: 6px; background: none; border: 0; border-bottom: 2px solid transparent; padding: 3px 10px 4px; font: 12.5px var(--mono); color: var(--subtext0); cursor: pointer; white-space: nowrap; }
+.k8-tab:hover { color: var(--fg); background: var(--surface0); }
+.k8-tab.cur { color: var(--fg); border-bottom-color: var(--accent); }
+.k8-tab.ro { font-style: italic; }
+.k8-tab.add { color: var(--subtext0); padding: 3px 8px; }
+.k8-tab-n { background: var(--err); color: var(--crust); border-radius: 8px; padding: 0 5px; font-size: 10.5px; font-weight: 600; }
+.k8-tab-x { color: var(--subtext0); opacity: 0; padding: 0 2px; border-radius: 3px; }
+.k8-tab:hover .k8-tab-x, .k8-tab.cur .k8-tab-x { opacity: 1; }
+.k8-tab-x:hover { color: var(--fg); background: var(--surface1); }
 .k8-top { display: flex; align-items: center; gap: 8px; padding: 6px 12px 4px; min-width: 0; }
 .k8-trail { display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
 .k8-trail .sep { color: var(--overlay1); }
