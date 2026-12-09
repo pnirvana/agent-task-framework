@@ -428,6 +428,16 @@ function harnessSection(v) {
     const st = state(rt, p, cur === undefined ? 'not set' : 'set');
     return row(title, h('input', { class: 'field', 'data-k': keyOf(p), value: cur ?? '', placeholder: `${rt.kind}’s own default`, disabled: k.model ? null : true, spellcheck: 'false', onchange: (e) => edit(v, p, e.target.value.trim() || null) }), st, st.err ?? '', cur !== undefined ? () => edit(v, p, null) : null, !!st.err);
   };
+  // the mode it runs in, and allowing everything (Copilot; yours and herdr's, not a project's)
+  const pick = (p, title, dflt, opts, help) => {
+    const cur = valueOf(rt, p);
+    const st = state(rt, p, cur === undefined ? 'default' : 'set');
+    return row(title, h('select', { class: 'field', 'data-k': keyOf(p), onchange: (e) => edit(v, p, opts.find(([x]) => String(x) === e.target.value)?.[0] ?? null) }, h('option', { value: '' }, `default: ${dflt}`), opts.map(([x, l]) => h('option', { value: String(x), selected: cur === x ? true : null }, l))), st, st.err ?? help, cur !== undefined ? () => edit(v, p, null) : null, !!st.err);
+  };
+  const how = (role, title) => [
+    k.modes.length ? pick([...base, role, 'mode'], `${title}: mode`, k.modes[0], k.modes.map((m) => [m, m]), `Passed to ${rt.kind} at every start, over its own default mode. autopilot needs Allow all (else it would stop at a question first): without it, ${k.modes[0]} is used.`) : '',
+    k.allowAll ? pick([...base, role, 'allow_all'], `${title}: allow all`, 'off', [[true, 'on'], [false, 'off']], 'on: it runs every command, changes any file and opens any URL without asking you (--allow-all). Off: what it asks goes where Permission requests says.') : '',
+  ];
   const menu = { ...(at(rt.data.data, [...base, 'models']) || {}) };
   const menuErr = rt.err?.k?.startsWith(`${keyOf([...base, 'models'])}.`) ? rt.err.msg : null;
   return section('Harness settings', [
@@ -435,8 +445,10 @@ function harnessSection(v) {
     h('div', { class: 'kinds' }, hs.kinds.map((x) => h('button', { class: `btn${x.kind === rt.kind ? ' on' : ''}`, onclick: () => ((rt.kind = x.kind), redraw(v)) }, x.kind, Object.keys(at(rt.data.data, [...hs.at, x.kind]) || {}).length ? ' •' : ''))),
     md([...base, 'coordinator', 'model'], 'Coordinator: model'),
     lv([...base, 'coordinator', 'thinking'], 'Coordinator: thinking'),
+    how('coordinator', 'Coordinator'),
     md([...base, 'agent', 'model'], 'Agents: model'),
     lv([...base, 'agent', 'thinking'], 'Agents: thinking'),
+    how('agent', 'Agents'),
     h('h3', {}, 'Model menu ', h('span', { class: 'meta' }, '(the coordinator picks one per task: atf models, --model NAME)')),
     h(
       'table',

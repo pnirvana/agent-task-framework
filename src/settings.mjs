@@ -221,11 +221,19 @@ export function checkChange(scope, { path: p, value }, { themes = [], extra = []
     if (!k.levels.includes(l)) throw bad(`thinking: one of ${k.levels.join(', ')}`);
   };
   const id = (x, what) => {
-    if (typeof x !== 'string' || !/^[\w.:/@+-]{1,100}$/.test(x)) throw bad(`${what}: letters, digits and . : / @ + - only`);
+    if (typeof x !== 'string' || !/^[\w.:/@+#-]{1,100}$/.test(x)) throw bad(`${what}: letters, digits and . : / @ + # - only`);
   };
   if ((role === 'coordinator' || role === 'agent') && !rest.length && (field === 'model' || field === 'thinking')) {
     if (field === 'model') id(value, 'model');
     else level(value);
+    return value;
+  }
+  // yours and herdr's only: a project's file must not switch approvals off
+  if (scope !== 'project' && (role === 'coordinator' || role === 'agent') && !rest.length && (field === 'mode' || field === 'allow_all')) {
+    if (field === 'mode' && !k.mode) throw bad(`${kind} takes no mode`);
+    if (field === 'mode' && !k.modes.includes(value)) throw bad(`mode: one of ${k.modes.join(', ')}`);
+    if (field === 'allow_all' && !k.allowAll) throw bad(`${kind} takes no allow_all`);
+    if (field === 'allow_all' && typeof value !== 'boolean') throw bad('true or false');
     return value;
   }
   if (role === 'models' && !rest.length) {

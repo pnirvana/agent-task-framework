@@ -1,0 +1,148 @@
+/* Kubernetes (docs/k8s-design.md): the trail, the command line, a live table, the hints. */
+.ws.k8-host { overflow: hidden; }
+.k8-root [hidden] { display: none !important; }
+.k8-root { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--base); font-family: var(--mono); font-size: 12.5px; color: var(--fg); }
+
+/* the trail: context › namespace › what you drilled through › the kind */
+.k8-tabs { display: flex; align-items: stretch; gap: 2px; padding: 4px 8px 0; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+.k8-tab { display: flex; align-items: center; gap: 6px; background: none; border: 0; border-bottom: 2px solid transparent; padding: 3px 10px 4px; font: 12.5px var(--mono); color: var(--subtext0); cursor: pointer; white-space: nowrap; }
+.k8-tab:hover { color: var(--fg); background: var(--surface0); }
+.k8-tab.cur { color: var(--fg); border-bottom-color: var(--accent); }
+.k8-tab.ro { font-style: italic; }
+.k8-tab.add { color: var(--subtext0); padding: 3px 8px; }
+.k8-tab-n { background: var(--err); color: var(--crust); border-radius: 8px; padding: 0 5px; font-size: 10.5px; font-weight: 600; }
+.k8-tab-x { color: var(--subtext0); opacity: 0; padding: 0 2px; border-radius: 3px; }
+.k8-tab:hover .k8-tab-x, .k8-tab.cur .k8-tab-x { opacity: 1; }
+.k8-tab-x:hover { color: var(--fg); background: var(--surface1); }
+.k8-top { display: flex; align-items: center; gap: 8px; padding: 6px 12px 4px; min-width: 0; }
+.k8-trail { display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
+.k8-trail .sep { color: var(--overlay1); }
+.k8-crumb { background: none; border: 0; padding: 1px 4px; border-radius: 4px; color: var(--fg-dim); font: inherit; cursor: pointer; }
+button.k8-crumb:hover { background: var(--surface0); color: var(--fg); }
+.k8-crumb.ctx { color: var(--accent); font-weight: 600; }
+.k8-crumb.ctx.ro { color: var(--yellow); }
+.k8-crumb.cur { color: var(--fg); font-weight: 600; cursor: default; }
+.k8-crumb-t { color: var(--blue); }
+.k8-live { flex: none; font-size: 11.5px; color: var(--overlay1); max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.k8-live.ok { color: var(--ok); }
+.k8-live.warn { color: var(--warn); }
+.k8-live.err { color: var(--err); }
+
+/* the command line: : and / */
+.k8-cmd { position: relative; display: flex; align-items: center; gap: 4px; margin: 0 12px 4px; padding: 2px 8px; border: 1px solid transparent; border-radius: var(--radius, 4px); min-height: 22px; }
+.k8-cmd.on { border-color: var(--accent); background: var(--mantle); }
+.k8-cmd-p { color: var(--accent); font-weight: 700; }
+.k8-cmd-in { flex: 1; min-width: 0; background: none; border: 0; outline: none; color: var(--fg); font: inherit; padding: 0; }
+.k8-cmd:not(.on) .k8-cmd-in { pointer-events: none; }
+.k8-cmd:not(.on) .k8-cmd-in::placeholder { color: var(--overlay0, var(--overlay1)); }
+.k8-cmd-hint { color: var(--overlay1); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.k8-cmd:not(.on) .k8-cmd-hint { margin-left: auto; }
+.k8-cmd-list { position: absolute; left: 0; top: calc(100% + 2px); z-index: 20; min-width: 280px; background: var(--mantle); border: 1px solid var(--surface1); border-radius: 6px; padding: 4px; box-shadow: 0 8px 24px rgb(0 0 0 / .35); }
+.k8-cmd-list button { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 3px 8px; border-radius: 4px; font: inherit; color: var(--fg); }
+.k8-cmd-list button.cur, .k8-cmd-list button:hover { background: var(--surface0); }
+
+/* signing in, a context's error */
+.k8-bar { margin: 0 12px 6px; padding: 6px 10px; border-radius: 6px; background: var(--surface0); display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-family: var(--ui); font-size: 13px; }
+.k8-bar a { color: var(--blue); }
+.k8-bar-t.err { color: var(--err); }
+.k8-bar-w { flex-basis: 100%; color: var(--warn); font-size: 12px; }
+.k8-code { font: 700 14px var(--mono); letter-spacing: .08em; background: var(--crust); color: var(--yellow); border: 1px solid var(--surface2); border-radius: 4px; padding: 1px 8px; cursor: copy; }
+
+/* the area */
+.k8-main { position: relative; flex: 1; min-height: 0; border-top: 1px solid var(--line); }
+.k8-empty { padding: 24px 16px; color: var(--fg-dim); font-family: var(--ui); }
+.k8-empty.err { color: var(--err); }
+
+/* the live table */
+.k8-table { position: absolute; inset: 0; overflow: auto; outline: none; overflow-anchor: none; }
+.k8-table:focus-visible, .k8-table:focus { box-shadow: inset 0 2px 0 var(--accent); }
+.k8-table table { border-collapse: collapse; min-width: 100%; }
+.k8-table th:last-child, .k8-table td:last-child { width: 100%; } /* the spare width: after the last column, not between them */
+.k8-table thead th { position: sticky; top: 0; z-index: 1; background: var(--mantle); color: var(--subtext0); font-weight: 600; font-size: 11.5px; text-align: left; padding: 4px 12px 4px 0; white-space: nowrap; cursor: pointer; user-select: none; border-bottom: 1px solid var(--line); }
+.k8-table thead th:first-child, .k8-table td:first-child { padding-left: 12px; }
+.k8-table thead th:hover { color: var(--fg); }
+.k8-table th .arr { color: var(--accent); }
+.k8-table th.num, .k8-table td.num { text-align: right; }
+.k8-table td { padding: 1px 12px 1px 0; white-space: nowrap; max-width: 60ch; overflow: hidden; text-overflow: ellipsis; line-height: 19px; }
+.k8-table tbody tr { cursor: default; }
+.k8-table tbody tr:hover { background: color-mix(in srgb, var(--surface0) 50%, transparent); }
+.k8-table tr.st-ok { color: var(--fg); }
+.k8-table tr.st-warn { color: var(--warn); }
+.k8-table tr.st-err { color: var(--err); }
+.k8-table tr.st-dim { color: var(--fg-dim); }
+.k8-table tr.cur { background: var(--surface0); box-shadow: inset 2px 0 0 var(--accent); }
+.k8-table:focus tr.cur { background: var(--surface1); }
+.k8-table tr.mark td:first-child::before { content: '● '; color: var(--peach); }
+.k8-table tr.mark { background: color-mix(in srgb, var(--peach) 12%, transparent); }
+.k8-table tr.hide { display: none; }
+.k8-table tr.gone { opacity: .45; text-decoration: line-through; transition: opacity 1.2s; }
+.k8-table td.flash { animation: k8-flash 1.2s ease-out; }
+@keyframes k8-flash { from { background: color-mix(in srgb, var(--accent) 28%, transparent); } to { background: transparent; } }
+@media (prefers-reduced-motion: reduce) { .k8-table td.flash { animation: none; } .k8-table tr.gone { transition: none; } }
+
+/* describe, yaml */
+.k8-textwrap { position: absolute; inset: 0; display: flex; flex-direction: column; }
+.k8-text { flex: 1; overflow: auto; padding: 8px 12px; outline: none; }
+.k8-text:focus { box-shadow: inset 0 2px 0 var(--accent); }
+.k8-pre { margin: 0; font: inherit; white-space: pre; }
+
+/* logs, shells, edits: a terminal */
+.k8-term { position: absolute; inset: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.k8-termhead { display: flex; align-items: center; gap: 8px; padding: 4px 12px; background: var(--mantle); border-bottom: 1px solid var(--line); font-size: 12px; flex-wrap: wrap; }
+.k8-termhead .sp { flex: 1; }
+.k8-termt { font-weight: 600; }
+.k8-termbox { position: relative; background: var(--term-background, var(--base)); }
+.k8-sel { background: var(--surface0); color: var(--fg); border: 1px solid var(--surface1); border-radius: 4px; font: inherit; padding: 1px 4px; }
+.k8-chk { display: inline-flex; align-items: center; gap: 4px; color: var(--fg-dim); cursor: pointer; }
+
+/* asking the coordinator */
+.k8-ask { border-top: 1px solid var(--line); background: var(--mantle); padding: 6px 12px 8px; display: grid; gap: 6px; font-family: var(--ui); }
+.k8-ask-h { display: flex; align-items: center; gap: 4px; font-size: 13px; }
+.k8-ask-h .sp { flex: 1; }
+.k8-ask-ex { margin: 0; max-height: 9em; overflow: auto; font: 11.5px var(--mono); color: var(--subtext0); background: var(--crust); border-radius: 4px; padding: 4px 8px; white-space: pre-wrap; }
+.k8-ask-plans { display: flex; flex-wrap: wrap; gap: 4px; }
+.k8-ask-plan { background: none; border: 1px solid var(--surface1); border-radius: 4px; padding: 2px 8px; font: 12px var(--ui); color: var(--fg); cursor: pointer; }
+.k8-ask-plan:hover { background: var(--surface0); }
+.k8-ask-plan.cur { border-color: var(--accent); background: var(--surface0); }
+.k8-ask-plan.off { color: var(--subtext0); }
+.k8-ask-st { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.k8-ask-in { width: 100%; box-sizing: border-box; resize: vertical; background: var(--base); color: var(--fg); border: 1px solid var(--surface1); border-radius: 4px; padding: 6px 8px; font: 13px var(--ui); }
+.k8-ask-in:focus { outline: none; border-color: var(--accent); }
+
+/* the hints: each a button */
+.k8-hints { display: flex; flex-wrap: wrap; gap: 2px 4px; padding: 4px 10px 6px; border-top: 1px solid var(--line); background: var(--mantle); }
+.k8-hint { background: none; border: 0; padding: 1px 4px; border-radius: 4px; font: 11.5px var(--mono); color: var(--fg-dim); cursor: pointer; white-space: nowrap; }
+.k8-hint:hover { background: var(--surface0); color: var(--fg); }
+.k8-hint kbd { color: var(--accent); }
+.k8-hint.no { opacity: .45; text-decoration: line-through; }
+
+/* menus */
+.k8-menu { position: absolute; z-index: 30; min-width: 200px; max-width: 360px; max-height: 60vh; overflow: auto; background: var(--mantle); border: 1px solid var(--surface1); border-radius: 6px; padding: 4px; box-shadow: 0 8px 24px rgb(0 0 0 / .35); outline: none; }
+.k8-menu button { display: flex; justify-content: space-between; gap: 16px; width: 100%; text-align: left; background: none; border: 0; padding: 4px 8px; border-radius: 4px; font: 12.5px var(--mono); color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.k8-menu button:hover, .k8-menu button:focus { background: var(--surface0); outline: none; }
+.k8-menu button.cur { color: var(--accent); }
+.k8-menu button.no { color: var(--fg-dim); }
+.k8-menu .sep { height: 1px; background: var(--line); margin: 4px 2px; }
+
+/* questions: asked before a change */
+.k8-modal { position: absolute; inset: 0; z-index: 40; display: grid; place-items: center; background: rgb(0 0 0 / .45); }
+.k8-dialog { width: min(520px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow: auto; background: var(--base); border: 1px solid var(--surface1); border-radius: 8px; padding: 16px; display: grid; gap: 8px; font-family: var(--ui); font-size: 13px; box-shadow: 0 12px 40px rgb(0 0 0 / .45); }
+.k8-dialog.wide { width: min(720px, calc(100% - 32px)); }
+.k8-dt { font-size: 15px; font-weight: 600; }
+.k8-where { justify-self: start; padding: 2px 8px; border-radius: 4px; background: var(--surface0); color: var(--fg-dim); font-size: 12px; }
+.k8-where b { color: var(--accent); font-family: var(--mono); }
+.k8-where.care { background: color-mix(in srgb, var(--red) 18%, transparent); color: var(--fg); }
+.k8-where.care b { color: var(--red); }
+.k8-dl { color: var(--fg); overflow-wrap: anywhere; }
+.k8-dcmd { margin: 0; font: 11.5px var(--mono); color: var(--subtext0); background: var(--crust); border-radius: 4px; padding: 6px 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.k8-in { width: 100%; box-sizing: border-box; background: var(--mantle); color: var(--fg); border: 1px solid var(--surface1); border-radius: 4px; padding: 5px 8px; font: 13px var(--mono); }
+.k8-in:focus { outline: none; border-color: var(--accent); }
+.k8-dbtns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.k8-dbtns .btn { padding: 3px 12px; font-size: 13px; }
+.k8-dbtns .btn.danger:not([disabled]) { background: var(--red); color: var(--crust); font-weight: 600; }
+.k8-dbtns .btn[disabled] { opacity: .5; cursor: not-allowed; }
+.k8-picklist { display: grid; max-height: 40vh; overflow: auto; }
+.k8-picklist button { text-align: left; background: none; border: 0; padding: 3px 8px; border-radius: 4px; font: 12.5px var(--ui); color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.k8-picklist button.cur, .k8-picklist button:hover { background: var(--surface0); }
+.k8-keys td { padding: 2px 12px 2px 0; vertical-align: top; }
+.k8-keys td:first-child { white-space: nowrap; }

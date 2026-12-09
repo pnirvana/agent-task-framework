@@ -39,7 +39,7 @@ const NEED = {
   failed: ['✗', 'failed'],
   review: ['◎', 'for the coordinator to review'],
   stale: ['◌', 'its agent is idle, the task still in progress'],
-  finished: ['●', 'all tasks finished: close the plan'],
+  finished: ['●', 'all tasks finished: more work, or close the plan?'],
   'your-task': ['☐', 'your task'],
 };
 const RANK = Object.fromEntries(Object.keys(NEED).map((k, i) => [k, i]));
@@ -619,22 +619,30 @@ const wsKeys = []; // keys workspaces bound: {ws, key, label, run} (in that work
 const wsContext = new Map(); // workspace -> fn() -> {plan?: key}: what it shows (g, the coordinator of that plan)
 const editedFrom = new Map(); // an editor's session -> the session shown before it opened
 const wsPanels = [];
+const wsKeyHooks = new Map(); // workspace -> fn(e): atf.onKey (its prefix key: in its terminals, and on the page while it is shown)
 const wsSettingsFns = []; // {ws, fn}: atf.on('settings', fn) // panels workspaces declared, for the rail: {ws, id, label, svg|icon, shown(), toggle(), badge?()}
 // the frame's own keys: a workspace cannot take them
 const FRAME_KEYS = new Set(['n', 'F', 'V', 'f', 'C', 'g', ',', '?', '>', 's', 'S', 'N', 'm', 'c', 'a', 'x', 'r', 'L', 'd', 'o', '[', ']', 'Escape']);
 const ws = createWorkspaces({
   onSwitch: () => (render(), terms.refit()),
+  // the terminal panel as it was left in that workspace (docs/shells-design.md §1)
+  onShown: (name) => termsFor(name),
   onNeeds: () => (ws.needsOpen() || peek.close(), $('#needs-peek').classList.remove('alone'), store.set('needsOpen', ws.needsOpen()), renderRail()),
   // a workspace switched off: its keys, commands, panels and context go
   forget: (n) => {
     for (const arr of [wsKeys, wsCommands, wsPanels, wsSettingsFns]) for (let i = arr.length - 1; i >= 0; i--) if (arr[i].ws === n) arr.splice(i, 1);
     wsContext.delete(n);
+    wsKeyHooks.delete(n);
     renderRail();
   },
   api: (name) => ({
     version: 1,
     // read: the open plans (folded state), one plan, the focus, the projects
-    plans: () => openPlans().map((p) => ({ key: p.key, id: p.id, title: planTitle(p), root: p.root, project: { name: p.project.name, dir: p.project.dir }, st: p.st, agents: p.agents || [] })),
+    plans: () =>
+      openPlans().map((p) => {
+        const c = coordState(p);
+        return { key: p.key, id: p.id, title: planTitle(p), root: p.root, project: { name: p.project.name, dir: p.project.dir }, st: p.st, agents: p.agents || [], coordinator: c.ca?.name ?? null, tip: c.tip };
+      }),
     plan: (key) => planByKey(key),
     focus: () => S.focus,
     projects: () => projects().map((pr) => ({ name: pr.name, dir: pr.dir, root: pr.root })),
@@ -642,7 +650,8 @@ const ws = createWorkspaces({
     // press and release replaces the element and the click is lost ('change' already waits)
     pressing,
     afterPress,
-    on: (ev, fn) => (ev === 'change' ? ws.on(name, fn) : ev === 'settings' && typeof fn === 'function' && wsSettingsFns.push({ ws: name, fn })),
+    // 'change': the plans or agents changed; 'settings': one of its settings; 'shown': switched to it
+    on: (ev, fn) => (ev === 'change' ? ws.on(name, fn) : ev === 'shown' ? typeof fn === 'function' && ws.onShown(name, fn) : ev === 'settings' && typeof fn === 'function' && wsSettingsFns.push({ ws: name, fn })),
     // its own settings (workspace.json "settings"): a project's for `scope: project` ones; secrets only true / false (set or not)
     settings: (root) => api(`ws-settings?${q({ name, ...(root ? { root } : {}) })}`).then((r) => r.settings),
     // act: the cockpit's own ways
@@ -676,12 +685,14 @@ const ws = createWorkspaces({
     // its own server routes (server.mjs): /api/ws/<name>/<route>
     fetch: (route, body) => api(`ws/${name}/${route}`, body),
     // a shell in a project's folder (`dir`: in the project), shown in the terminal panel
-    newShell: async (root, dir = '') => {
-      const p = openPlans().find((x) => x.root === root);
-      const r = await api('shell', { root, plan: p?.id, dir }).catch((e) => ({ ok: false, message: e.message }));
-      if (!r.ok) return toast(r.message || r.error || 'could not open a shell', true);
+    // ({show: false}: not shown in the panel; its {id, name, cwd} either way, null if it failed)
+    newShell: async (root, dir = '', { show = true } = {}) => {
+      const p = root ? openPlans().find((x) => x.root === root) : null;
+      const r = await api('shell', { ...(root ? { root, plan: p?.id } : {}), dir }).catch((e) => ({ ok: false, message: e.message }));
+      if (!r.ok) return toast(r.message || r.error || 'could not open a shell', true), null;
       await freshLoad();
-      showTerminal(r.id, true);
+      if (show) showTerminal(r.id, true);
+      return { id: r.id, name: r.name, cwd: r.cwd };
     },
     // your editor on a file of the project, at a line, in the terminal panel (it has the keys): its session id
     edit: async (root, file, line = 1) => {
@@ -707,8 +718,8 @@ const ws = createWorkspaces({
     },
     // a message to the coordinator of the plan in view, typed into its terminal (shown, so its
     // answer is seen): true if sent
-    askCoordinator: (text) => {
-      const p = currentPlan();
+    askCoordinator: (text, { plan } = {}) => {
+      const p = plan ? planByKey(plan) : currentPlan();
       if (!p) return toast('no open plan', true), false;
       const c = coordState(p);
       if (!c.ca) return toast(`${planTitle(p)}: ${c.tip}`, true), false;
@@ -720,8 +731,8 @@ const ws = createWorkspaces({
       return true;
     },
     // the frame's g: the coordinator of the plan in view
-    goCoordinator: () => {
-      const p = currentPlan();
+    goCoordinator: (plan) => {
+      const p = plan ? planByKey(plan) : currentPlan();
       return p ? openCoordinator(p) : toast('no open plan', true);
     },
     // a panel of its own on the rail (hidden and shown by the workspace: toggle()), alt+shift+1…
@@ -731,8 +742,55 @@ const ws = createWorkspaces({
       if (typeof key !== 'string' || key.length !== 1 || FRAME_KEYS.has(key) || typeof run !== 'function') return console.warn(`atf: workspace ${name}: the key ${JSON.stringify(key)} is not one it can take`);
       wsKeys.push({ ws: name, key, label: String(label || key), run });
     },
+    // ---- terminals in the workspace's own area (docs/shells-design.md §5)
+    // the terminals the panel lists, grouped as it groups them
+    terminals: () => terminalsForWs(),
+    // show terminal `id` in element `el` (moved there from wherever it shows in this window);
+    // null empties `el`. `soft`: not taken from where it is on screen now (false then)
+    terminal: (id, el, { focus = false, soft = false } = {}) => {
+      if (!el) return false;
+      if (!id) return terms.clear(el), true;
+      const ok = terms.place(id, el, { focus, soft });
+      if (ok && focus) requestAnimationFrame(() => terms.focus(id));
+      if (ok) sawTerminal(id);
+      return ok;
+    },
+    // whether terminal `id` is on screen somewhere else than `el` (the panel, another pane)
+    terminalElsewhere: (id, el) => terms.elsewhere(id, el),
+    focusTerminal: (id) => terms.focus(id),
+    // end a shell: asked first while a command runs in it (ask: false, never). true if ended
+    // (quiet: no message when it is gone already, e.g. another window removed it)
+    closeShell: async (id, { ask = true, quiet = false } = {}) => {
+      const sh = shells().find((x) => x.id === id);
+      if (!sh) return false;
+      if (ask && !sh.exited && sh.fg && !confirm(`End ${sh.name} (${shortPath(sh.cwd)})? ${sh.fg} runs in it and stops.`)) return false;
+      const r = await api('shell/close', { id }).catch((e) => ({ ok: false, message: e.message }));
+      if (!r.ok) return quiet || toast(r.message || 'could not end the shell', true), false;
+      await freshLoad();
+      return true;
+    },
+    // every key while it is shown (in its terminals, and on the page outside fields), before
+    // anything else: fn(e) returns true to take it (a prefix key, as herdr's)
+    onKey: (fn) => typeof fn === 'function' && wsKeyHooks.set(name, fn),
+    // a window of its own (docs/shells-design.md §6): this page is one (its name), or not (null)
+    window: () => ws.solo(),
+    // a popup window (no tabs, bookmarks or toolbar: what a page can ask for), this window's
+    // size, a little offset; atf-web installed as an app opens it as an app window (no bars at all)
+    openWindow: () => window.open(`/?ws=${encodeURIComponent(name)}&window=${encodeURIComponent(name)}`, `atf-ws-${name}`, `popup,width=${Math.round(outerWidth * 0.9)},height=${Math.round(outerHeight * 0.9)},left=${screenX + 40},top=${screenY + 40}`),
+    // one of its own settings, changed (as in the settings dialog: kept in your config, at once)
+    setSetting: async (key, value) => {
+      const r = await api('settings', { scope: 'user', changes: [{ path: ['web', 'workspaces', name, key], value }] }).catch((e) => ({ ok: false, message: e.message }));
+      if (r?.ok === false || r?.error) return toast(r.message || r.error || 'could not save the setting', true), false;
+      for (const x of wsSettingsFns.filter((y) => y.ws === name)) {
+        try {
+          x.fn();
+        } catch {}
+      }
+      return true;
+    },
   }),
 });
+if (ws.solo()) document.body.classList.add('solo'); // (before anything draws: no rail, no panel)
 
 // ---------------------------------------------------------------- actions
 const agentOf = (p, actor) => (actor ? (p.agents || []).find((a) => !a.exited && (a.actor === actor || a.name === actor)) : null);
@@ -899,8 +957,15 @@ const terms = createTerms({
   gpu: () => look().gpu !== false,
   pointerX: () => Number(look().pointerX) || 0,
   onLeave: () => document.activeElement?.blur(),
+  // a key in a terminal of a workspace that took the keys (atf.onKey: Shells' prefix)
+  onKey: (e, id) => {
+    const w = terms.hostOf(id)?.closest?.('#ws-host > .ws')?.dataset.ws;
+    const fn = w && wsKeyHooks.get(w);
+    return !!fn && fn(e, id) === true;
+  },
   onFocus: (id) => {
     if (!id) return;
+    if (terms.hostOf(id)?.closest?.('#ws-host')) return; // a workspace's pane: it shows which has the keys
     const a = allAgents().find((x) => x.handle === id);
     toast(`typing into ${a?.name ?? 'the terminal'} · ctrl+] back to the page`);
   },
@@ -947,6 +1012,36 @@ function termGroups() {
 }
 /** What a terminal is, in words: the coordinator, the task its agent works on, or a shell and its folder. */
 const termLabel = (x, p) => (x.unit && (!x.a || x.a.role === 'coordinator') ? 'Coordinator' : x.draft ? `New plan · ${x.draft.dir.split('/').pop()}` : x.sh ? `${x.sh.name[0].toUpperCase()}${x.sh.name.slice(1)} · ${p ? x.sh.cwd.split('/').pop() : shortPath(x.sh.cwd)}` : x.a?.role === 'coordinator' && x.a.focus ? `Coordinator · ${x.a.focus} ${p?.st.tasks[x.a.focus]?.title ?? ''}` : !x.a || x.a.role === 'coordinator' ? 'Coordinator' : x.a.task ? `${x.a.task} ${p.st.tasks[x.a.task]?.title ?? ''}` : x.a.name);
+/**
+ * The terminals for a workspace (atf.terminals(), Shells): the panel's groups, each
+ * {plan: {key, title, colour, project, needs} | null, kind: 'plan' | 'drafts' | 'shells', items}, an
+ * item {id, kind: coordinator | agent | shell | draft, label, name, status, since, exited,
+ * cwd?, fg?, task?, herdr?}. A plan without a running terminal is left out.
+ */
+function terminalsForWs() {
+  return termGroups()
+    .map((g) => ({
+      plan: g.p ? { key: g.p.key, title: planTitle(g.p), colour: colourOf(g.p), project: g.p.project?.name ?? '', root: g.p.root, dir: g.p.project?.dir ?? null, needs: !!needsOf(g.p) } : null,
+      kind: g.p ? 'plan' : g.drafts ? 'drafts' : 'shells',
+      items: g.items
+        .filter((x) => x.a)
+        .map((x) => ({
+          id: x.id,
+          kind: x.sh ? 'shell' : x.draft ? 'draft' : x.a.role === 'coordinator' ? 'coordinator' : 'agent',
+          label: termLabel(x, g.p),
+          name: x.a.name,
+          status: x.a.status ?? 'off',
+          since: x.a.since ?? null,
+          exited: !!x.a.exited,
+          ...(x.sh ? { cwd: x.sh.cwd, fg: x.sh.fg ?? null, state: shellState(x.sh) } : {}),
+          ...(x.draft ? { cwd: x.draft.dir } : {}),
+          ...(x.a.task ? { task: x.a.task } : {}),
+          ...(x.a.kind && !x.sh ? { harness: x.a.kind } : {}),
+          ...(x.a.herdr ? { herdr: true } : {}),
+        })),
+    }))
+    .filter((g) => g.items.length || g.kind === 'shells');
+}
 /** A new shell on this machine: in the plan's project folder, or home. */
 async function newShell(p = null) {
   const r = await api('shell', p ? { root: p.root, plan: p.id } : {}).catch((e) => ({ ok: false, message: e.message }));
@@ -1039,7 +1134,7 @@ function renderTerminals() {
   if (x.draft) {
     setTermPlan(null);
     head.replaceChildren(h('b', {}, 'New plan'), h('span', { class: 'mono path', title: x.draft.dir }, `  ${shortPath(x.draft.dir)}`), h('span', { class: 'dim' }, `   ${x.a.name}${x.a.kind ? ` · ${x.a.kind}` : ''} · `), h('span', { class: `dot ${x.a.status}` }), h('span', { class: 'dim' }, ` ${x.a.status} · the plan shows once it is created`));
-    return terms.place(x.id, body);
+    return placeInPanel(x.id, body);
   }
   if (x.sh) {
     head.replaceChildren(
@@ -1050,7 +1145,7 @@ function renderTerminals() {
       h('span', { class: `dot ${x.sh.status}` }),
       h('span', { class: 'dim' }, ` ${shellState(x.sh)}`),
     );
-    return terms.place(x.id, body);
+    return placeInPanel(x.id, body);
   }
   head.replaceChildren(
     h('span', { class: 'pchip click', title: `the plan ${planTitle(x.p)} · ${x.p.project?.name ?? ''} · open it`, onclick: () => openPlan(x.p) }, planTitle(x.p)),
@@ -1061,18 +1156,37 @@ function renderTerminals() {
     h('span', { class: `dot ${x.a.status}` }),
     h('span', { class: 'dim' }, ` ${x.a.status} ${ago(x.a.since)}`),
   );
-  terms.place(x.id, body);
+  placeInPanel(x.id, body);
+}
+/**
+ * The panel's terminal: placed, unless a workspace shows it on screen now (Shells' pane) and
+ * this is a redraw; showTerminal takes it (S.steal). Else a line saying where it is.
+ */
+function placeInPanel(id, body) {
+  const steal = S.steal === id;
+  S.steal = null;
+  let ph = body.querySelector(':scope > .term-elsewhere');
+  if (terms.place(id, body, { soft: !steal })) return ph?.remove();
+  terms.clear(body);
+  if (!ph) body.append((ph = h('div', { class: 'term-elsewhere' })));
+  ph.replaceChildren(h('div', {}, 'This terminal shows in a workspace now.'), h('div', {}, h('button', { class: 'btn', onclick: () => showTerminal(id, true, { here: true }) }, 'Show it here')));
 }
 /** The plan of the terminal shown: its colour on the terminal's left edge (as on its boxes and the details). */
 function setTermPlan(p) {
   const el = $('#term-main');
   p ? el.style.setProperty('--pl', colourOf(p)) : el.style.removeProperty('--pl');
 }
-/** Show a terminal in the panel. */
-function showTerminal(id, focus = false) {
+/**
+ * Show a terminal in the panel; in a workspace that shows terminals itself ("terminals":
+ * true, Shells: no panel there), in that workspace.
+ */
+function showTerminal(id, focus = false, { here = false } = {}) {
   if (!id) return toast('no terminal for this', true);
+  const own = !here && !id.startsWith('ph#') && ws.shower(ws.current());
+  if (own) return void Promise.resolve(own(id)).catch((e) => toast(e.message, true));
   if (document.body.classList.contains('terms-hidden')) toggleTerminals(true);
   S.pane = id;
+  S.steal = id;
   renderTerminals();
   // a coordinator's terminal: its plan looked at
   sawTerminal(id);
@@ -1087,12 +1201,29 @@ function sawTerminal(id) {
 $('#terminals').addEventListener('pointerdown', (e) => e.target.closest?.('.xterm') && sawTerminal(S.pane), true);
 // typing in it, too (you were in it already when the news came)
 $('#terminals').addEventListener('keydown', (e) => e.target.closest?.('.xterm') && sawTerminal(S.pane), true);
-function toggleTerminals(show = document.body.classList.contains('terms-hidden')) {
+/**
+ * The terminal panel shown or hidden, remembered per workspace (docs/shells-design.md §1); a
+ * workspace that shows terminals itself starts without it. `save: false`: not remembered.
+ */
+function toggleTerminals(show = document.body.classList.contains('terms-hidden'), { save = true } = {}) {
+  if (ws.solo() || ownTerminals()) show = false; // a workspace in a window of its own, or one that shows terminals itself: no panel
+  if (ownTerminals()) save = false;
   document.body.classList.toggle('terms-hidden', !show);
   document.body.classList.remove('terms-max');
-  store.set('terms', show ? '' : 'hidden');
+  if (save && !ws.solo()) store.set('termsWs', { ...store.get('termsWs', {}), [ws.current()]: show ? 'shown' : 'hidden' });
   if ($('#rail')) renderRail();
+  if (show && S.ov) renderTerminals(); // what it shows now (a workspace may have shown its terminal meanwhile)
   requestAnimationFrame(() => terms.refit());
+}
+
+/** A workspace that shows terminals itself ("terminals": true, Shells): the frame's terminal panel is not there. */
+const ownTerminals = (name = ws.current()) => !!ws.list().find((x) => x.name === name)?.terminals;
+/** The terminal panel as it was left in workspace `name`; none where the workspace shows terminals itself. */
+function termsFor(name) {
+  const m = store.get('termsWs', {});
+  const pref = m[name] ?? (store.get('terms', '') === 'hidden' ? 'hidden' : 'shown');
+  const show = pref !== 'hidden' && !ws.solo() && !ownTerminals(name);
+  if (show === document.body.classList.contains('terms-hidden')) toggleTerminals(show, { save: false });
 }
 
 // ---------------------------------------------------------------- the panels
@@ -1110,7 +1241,7 @@ function render() {
   renderSummary();
   notifyCheck();
   ws.changed();
-  if (ws.needsOpen() && !openPlans().filter(inFocus).some((p) => actOf(p).length + orphansOf(p).length)) ws.toggleNeeds(false);
+  if (ws.needsOpen() && !openPlans().filter(inFocus).some(needsOf)) ws.toggleNeeds(false);
 }
 /**
  * The top bar: what needs you (in front, in colour), what is in progress, the plans; in focus
@@ -1207,9 +1338,9 @@ addEventListener('click', (e) => {
 function renderSummary() {
   trackTurns(); // (also redrawn on its own, e.g. as a reply comes in: the news checked first, you may be there)
   const all = openPlans();
-  const needsOf = (p) => actOf(p).length + orphansOf(p).length; // (replies: apart, below)
   const n = all.reduce((a, p) => a + needsOf(p), 0);
-  document.title = n ? `(${n}) ATF` : 'ATF';
+  const what = ws.solo() ? `${ws.list().find((w) => w.name === ws.solo())?.title ?? ws.solo()} · ATF` : 'ATF';
+  document.title = n ? `(${n}) ${what}` : what;
   const fp = S.focus ? all.find((p) => p.id === S.focus) ?? null : null;
   const vis = all.filter(inFocus);
   // focused on a task you coordinate: what is its, here; the rest of the plan's, elsewhere
@@ -1433,6 +1564,7 @@ function actionsOfNeed(it, p, { inDetails = false } = {}) {
 /** What a Needs-you item opens: the item itself in the details, or the waiting agent's terminal. */
 function openItem(it, p, { float = false } = {}) {
   if (it.kind === 'coordinator' || it.kind === 'prompt') return showTerminal(it.pane, true);
+  sawTodo(it);
   const { st, root, plan, key, ...snap } = it; // a copy, shown greyed once it no longer needs you
   // outside the cockpit: over the workspace, beside Needs you (or on its own: float, a reply from the top bar)
   const over = ws.current() !== 'cockpit' && (ws.needsOpen() || float);
@@ -1518,6 +1650,8 @@ function needPage(v, el) {
     if (it.kind === 'your-task') {
       if (t.description && t.description !== t.title) out.push(sec('Description', prose(t.description)));
       if (t.acceptance?.length) out.push(sec('Done when', h('ul', {}, t.acceptance.map((a) => h('li', {}, a)))));
+      // what others added to it (more information, asked for or not): newest first
+      if (it.notes?.length) out.push(sec('Notes', h('div', { class: 'rows' }, [...it.notes].reverse().map((n) => h('div', { class: 'note' }, h('p', { class: 'meta' }, `${n.actor ?? '?'} · ${ago(n.ts)} ago`), prose(n.message))))));
       const waiting = p.st.order.filter((x) => p.st.tasks[x].waiting_on?.includes(t.id));
       if (waiting.length) out.push(sec('Waiting on it', h('div', { class: 'rows' }, waiting.map((x) => h('div', { class: 'r click', onclick: () => openTask(p, x) }, h('span', { class: 'mono' }, x), h('span', { class: 'm' }, p.st.tasks[x].title), h('span', { class: 'dim' }, p.st.tasks[x].owner ?? ''))))));
     }
@@ -1535,10 +1669,10 @@ function needItem(it, p) {
   const c = S.compose?.nkey === it.nkey && !drawer.shows(`need#${it.nkey}`) && !peek.shows(`need#${it.nkey}`) ? S.compose : null;
   return h(
     'div',
-    { class: 'item', dataset: target ? { open: target } : {}, title: NEED[it.kind]?.[1], onclick: (e) => !e.target.closest('.icompose') && openItem(it, p) },
+    { class: `item${isNewTodo(it) ? ' new' : ''}`, dataset: target ? { open: target } : {}, title: NEED[it.kind]?.[1], onclick: (e) => !e.target.closest('.icompose') && openItem(it, p) },
     h('span', { class: `ic k-${it.kind}` }, NEED[it.kind]?.[0] ?? '·'),
     h('span', { class: 't' }, needLabel(it, p)),
-    h('span', { class: 'side' }, ago(it.ts)),
+    h('span', { class: 'side' }, isNewTodo(it) ? h('span', { class: 'new-tag' }, `${todoNews(it)} `) : '', ago(todoNews(it) === 'updated' ? it.changed : it.ts)),
     msg ? h('span', { class: `sub${['question', 'coordinator-question', 'plan-question'].includes(it.kind) ? ' q ask' : ''}`, title: msg }, msg) : '',
     c ? '' : h('span', { class: 'act' }, actionsOfNeed(it, p)),
     c ? composerFor(it, c) : '',
@@ -1616,6 +1750,8 @@ const needsShown = (p) => {
   return items.filter((it) => itemUnit(p, it, fs) === S.focusTask);
 };
 const repliesOf = (p) => p.attention.mine.filter(isInfo);
+/** How many need you in a plan: the one count for the list, the top bar and the rail. */
+const needsOf = (p) => actOf(p).length + orphansOf(p).length;
 function renderNeeds() {
   const kids = [];
   const plans = planOrder();
@@ -1735,6 +1871,39 @@ function otherItem(it, p) {
     c ? composerFor(it, c) : '',
   );
 }
+/**
+ * Your tasks that came, or were changed by others (more information: a note, its description),
+ * since you last looked (in this browser): marked "new" / "updated" in their place (nothing
+ * moves), counted in the panel's header and on the rail. One is seen once you open it; "all
+ * seen" in the header for the rest. The first visit counts everything as seen.
+ */
+const todoSeen = store.get('todoSeen', null) ?? { since: Date.now(), opened: {} };
+if (!store.get('todoSeen', null)) store.set('todoSeen', todoSeen);
+const openedTodos = new Map(Array.isArray(todoSeen.opened) ? [] : Object.entries(todoSeen.opened ?? {})); // nkey -> when you opened it (ms)
+const saveTodoSeen = () => store.set('todoSeen', { since: todoSeen.since, opened: Object.fromEntries(openedTodos) });
+/** 'new', 'updated' or null: what is unseen of a task of yours. */
+function todoNews(it) {
+  if (it.kind !== 'your-task') return null;
+  const seen = Math.max(todoSeen.since, openedTodos.get(it.nkey) ?? 0);
+  if (Date.parse(it.ts) > seen) return 'new';
+  return it.changed && Date.parse(it.changed) > seen ? 'updated' : null;
+}
+const isNewTodo = (it) => !!todoNews(it);
+const newTodos = (plans) => plans.flatMap((p) => p.attention.todos.filter(isNewTodo));
+function sawTodo(it) {
+  if (!isNewTodo(it)) return;
+  openedTodos.set(it.nkey, Date.now());
+  saveTodoSeen();
+  renderTodos();
+  renderRail();
+}
+function sawAllTodos() {
+  todoSeen.since = Date.now();
+  openedTodos.clear();
+  saveTodoSeen();
+  renderTodos();
+  renderRail();
+}
 /** Your tasks: what you will have to do eventually (Needs you: what needs you now). */
 function renderTodos() {
   const whole = S.lens === 'plan';
@@ -1742,6 +1911,17 @@ function renderTodos() {
   const plans = planOrder().filter((p) => p.attention.todos.length || (whole && othersTasks(p).length));
   const n = plans.reduce((a, p) => a + p.attention.todos.length, 0);
   $('#todos-n').textContent = n || '';
+  // what came since you last looked: the chip shows the next new one; "all seen" clears them
+  const fresh = newTodos(plans);
+  for (const k of openedTodos.keys()) if (!plans.some((p) => p.attention.todos.some((it) => it.nkey === k))) openedTodos.delete(k); // done or gone
+  $('#todos-new').replaceChildren(
+    ...(fresh.length
+      ? [
+          h('span', { class: 'chip-new', title: 'came or changed since you last looked: show the next one', onclick: () => $('#todos .item.new')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }) }, `● ${[['new', fresh.filter((it) => todoNews(it) === 'new').length], ['updated', fresh.filter((it) => todoNews(it) === 'updated').length]].filter(([, n]) => n).map(([w, n]) => `${n} ${w}`).join(', ')}`),
+          h('button', { class: 'linkish', title: 'mark them all as seen', onclick: sawAllTodos }, 'all seen'),
+        ]
+      : []),
+  );
   // what nobody has taken up yet, in the open plans: in the header (Mine; V: the whole plan)
   const nobody = planOrder().flatMap((p) => othersTasks(p).filter((x) => !x.whose).map((x) => ({ ...x, p })));
   $('#todos-nobody').replaceChildren(whole ? '' : nobodyChip(nobody, (x) => `${x.task}: ${x.p.st.tasks[x.task]?.title ?? ''}${planOrder().length > 1 ? ` (${planTitle(x.p)})` : ''}`) || '');
@@ -1944,9 +2124,10 @@ function renderRail() {
   const plans = S.ov ? openPlans().filter(inFocus) : [];
   const needs = plans.reduce((a, p) => a + needsShown(p).length, 0);
   const todos = plans.reduce((a, p) => a + p.attention.todos.length, 0);
+  const freshTodos = newTodos(plans).length;
   const waiting = plans.some((p) => p.attention.mine.some((it) => it.kind === 'coordinator' || it.kind === 'prompt'));
-  const badge = { needs: needs ? h('span', { class: 'badge hot' }, String(needs)) : '', todos: todos ? h('span', { class: 'badge todo' }, String(todos)) : '', terms: waiting ? h('span', { class: 'badge dot', title: 'a coordinator or agent waits for you' }) : '' };
-  const tip = { needs: needs ? ` · ${needs} need${needs === 1 ? 's' : ''} you` : '', todos: todos ? ` · ${todos}` : '', terms: waiting ? ' · one waits for you' : '' };
+  const badge = { needs: needs ? h('span', { class: 'badge hot' }, String(needs)) : '', todos: todos ? h('span', { class: `badge todo${freshTodos ? ' new' : ''}`, title: freshTodos ? `${freshTodos} new` : '' }, String(todos)) : '', terms: waiting ? h('span', { class: 'badge dot', title: 'a coordinator or agent waits for you' }) : '' };
+  const tip = { needs: needs ? ` · ${needs} need${needs === 1 ? 's' : ''} you` : '', todos: todos ? ` · ${todos}${freshTodos ? ` (${freshTodos} new)` : ''}` : '', terms: waiting ? ' · one waits for you' : '' };
   if (ws.current() !== 'cockpit') {
     // another workspace: its own panels, then Needs you (the slide-in), the terminal
     const mine = wsPanels.filter((p) => p.ws === ws.current());
@@ -1958,8 +2139,8 @@ function renderRail() {
         const b = p.badge?.();
         return h('button', { 'aria-pressed': String(on), title: `${on ? 'hide' : 'show'} ${p.label}${i < 4 ? ` (alt+shift+${i + 1})` : ''}`, onclick: () => (p.toggle(), renderRail()) }, icon(p), b ? h('span', { class: 'badge' }, String(b)) : '');
       }),
-      h('span', { class: 'sep' }),
-      h('button', { 'aria-pressed': String(shown('terms')), title: `${shown('terms') ? 'hide' : 'show'} the terminal${tip.terms} (ctrl+\`)`, onclick: () => togglePanel('terms') }, railIcon(PANELS[3]), badge.terms),
+      // (a workspace that shows terminals itself has no terminal panel)
+      ...(ownTerminals() ? [] : [h('span', { class: 'sep' }), h('button', { 'aria-pressed': String(shown('terms')), title: `${shown('terms') ? 'hide' : 'show'} the terminal${tip.terms} (ctrl+\`)`, onclick: () => togglePanel('terms') }, railIcon(PANELS[3]), badge.terms)]),
     );
     return;
   }
@@ -2013,10 +2194,10 @@ const yoursToo = (p, t) => !teamPlan(p) || (personOfTask(p, t) ?? p.team.me) ===
 /** The work in progress the lens shows: Mine, yours (your coordinator's and agents'); the whole plan, all of it. */
 const workOf = (p) => currentWork(p.st).filter((t) => S.lens === 'plan' || yoursToo(p, t));
 const othersWork = (p) => currentWork(p.st).filter((t) => !yoursToo(p, t));
-function idleReason(st, of = null) {
+function idleReason(st, of = null, coord = null) {
   const leaves = of ?? st.order.map((id) => st.tasks[id]).filter((t) => !t.children.length);
   if (!leaves.length) return 'no tasks yet';
-  if (leaves.every((t) => ['done', 'failed', 'cancelled'].includes(t.status))) return st.open_team_questions?.length ? `all tasks finished · ${st.open_team_questions.length} open question${st.open_team_questions.length === 1 ? '' : 's'}` : 'all tasks finished';
+  if (leaves.every((t) => ['done', 'failed', 'cancelled'].includes(t.status))) return st.open_team_questions?.length ? `all tasks finished · ${st.open_team_questions.length} open question${st.open_team_questions.length === 1 ? '' : 's'}` : `all tasks finished${st.status === 'active' && coord === 'working' ? ': the coordinator is at work on what comes next' : ''}`;
   if (st.status === 'paused') return 'paused';
   const n = (f) => leaves.filter(f).length;
   const bits = [];
@@ -2220,7 +2401,7 @@ function renderFlight() {
         ),
         partsOf(p) ?? '',
         st.checkpoint?.message ? h('div', { class: 'stand', title: `${st.checkpoint.message}\n— ${st.checkpoint.actor}, ${ago(st.checkpoint.ts)} ago` }, h('span', { class: 'lbl' }, 'Where it stands'), first(mdPlain(st.checkpoint.message), 240)) : '',
-        work.length ? flightWork(p, work) : h('div', { class: 'why' }, S.lens !== 'plan' && othersWork(p).length ? `Nothing of yours in progress: ${othersWork(p).length} of others’ (the whole plan, V)` : idleReason(st)),
+        work.length ? flightWork(p, work) : h('div', { class: 'why' }, S.lens !== 'plan' && othersWork(p).length ? `Nothing of yours in progress: ${othersWork(p).length} of others’ (the whole plan, V)` : idleReason(st, null, ca?.status)),
       ),
     );
   }
@@ -2744,7 +2925,7 @@ bell();
   const plansPref = panels.plans ?? store.get('plansPanel', null); // (plansPanel: before the rail)
   if (plansPref === 'hidden' || (plansPref == null && innerWidth < 1700)) document.body.classList.add('hide-plans');
   for (const id of ['needs', 'todos']) if (panels[id] === 'hidden') document.body.classList.add(`hide-${id}`);
-  if (store.get('terms', '') === 'hidden') toggleTerminals(false);
+  if (store.get('terms', '') === 'hidden') toggleTerminals(false, { save: false });
   else if (store.get('termsMax', false)) document.body.classList.add('terms-max');
   // the terminal taller (⤢, a double click on its edge): kept, whoever toggles it
   new MutationObserver(() => {
@@ -2875,9 +3056,19 @@ addEventListener(
   true,
 );
 document.addEventListener('keydown', (e) => {
+  // the workspace shown takes its keys first (atf.onKey: Shells' prefix), outside fields and
+  // terminals (in its terminals, terms.js asked it already)
+  const hook = wsKeyHooks.get(ws.current());
+  if (hook && ws.current() !== 'cockpit' && !e.target.closest?.('.xterm, dialog, #palette, #drawer, #needs-slide, #needs-peek') && !['TEXTAREA', 'INPUT', 'SELECT'].includes(e.target.tagName) && $('#palette').hidden) {
+    try {
+      if (hook(e, null) === true) return e.preventDefault(), e.stopPropagation();
+    } catch (err) {
+      console.warn('atf: a workspace key hook failed', err);
+    }
+  }
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') return e.preventDefault(), palette();
   if (e.ctrlKey && e.shiftKey && e.code === 'Backquote') return e.preventDefault(), newShell(drawer.current() ? planByKey(drawer.current().pk) : null);
-  if (e.ctrlKey && (e.key === '`' || e.code === 'Backquote')) return e.preventDefault(), toggleTerminals();
+  if (e.ctrlKey && (e.key === '`' || e.code === 'Backquote')) return e.preventDefault(), ws.solo() || toggleTerminals();
   if (e.altKey && e.shiftKey && /^Digit[1-4]$/.test(e.code)) {
     e.preventDefault();
     const n = Number(e.code.slice(5)) - 1;
@@ -3038,6 +3229,10 @@ Promise.all([document.fonts.load("13px 'JetBrains Mono'"), document.fonts.load("
     stream();
     await load();
     await ws.load();
+    if (ws.solo()) {
+      $('#top .brand').dataset.solo = ws.list().find((w) => w.name === ws.solo())?.title ?? ws.solo();
+    }
+    termsFor(ws.current());
     if (store.get('needsOpen', false) && ws.current() !== 'cockpit') ws.toggleNeeds(true); // the Needs you slide-in, as left
     // what the details showed: if its plan still exists
     drawer.restore((v) => v.kind === 'settings' || v.kind === 'newplan' || !!allPlans().find((p) => p.key === v.pk));

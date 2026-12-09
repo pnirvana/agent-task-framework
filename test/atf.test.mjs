@@ -20,7 +20,7 @@ function sandbox({ outline = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-test-'));
   // ATF_SESSIOND_SOCKET: never the user's own session daemon (a running one would make
   // `atf spawn` start real agents); the tests that need one start their own
-  const env = { ...process.env, ATF_DIR: '', ATF_PLAN: '', ATF_AGENT_KIND: '', ATF_FOCUS: '', ATF_ACTOR: 'lead', ATF_ROLE: 'coordinator', NO_COLOR: '1', ATF_REGISTRY: path.join(dir, 'registry.json'), HERDR_PLUGIN_CONFIG_DIR: path.join(dir, 'herdr-config'), XDG_CONFIG_HOME: path.join(dir, 'xdg-config'), ATF_SESSIOND_SOCKET: path.join(dir, 'no-sessiond.sock'), ATF_SESSIONS_STATE_DIR: path.join(dir, 'sessions-state'), ATF_SECRET_SCAN: 'patterns' };
+  const env = { ...process.env, ATF_DIR: '', ATF_PLAN: '', ATF_AGENT_KIND: '', ATF_FOCUS: '', ATF_ACTOR: 'lead', ATF_ROLE: 'coordinator', NO_COLOR: '1', ATF_REGISTRY: path.join(dir, 'registry.json'), HERDR_PLUGIN_CONFIG_DIR: path.join(dir, 'herdr-config'), XDG_CONFIG_HOME: path.join(dir, 'xdg-config'), XDG_STATE_HOME: path.join(dir, 'xdg-state'), ATF_SESSIOND_SOCKET: path.join(dir, 'no-sessiond.sock'), ATF_SESSIONS_STATE_DIR: path.join(dir, 'sessions-state'), ATF_SECRET_SCAN: 'patterns' };
   delete env.ATF_VI_MODE; // the user's own board settings stay out of the tests
   delete env.ATF_DIFF_TOOL; // and their diff viewer (~/.config/atf/config.json, via XDG_CONFIG_HOME above)
   // nor the user's herdr (atf-web mirrors herdr's panes): tests that need one fake it
@@ -595,6 +595,17 @@ test('tasks for the human: theirs to do, apart from what needs them now; a misfi
   let inbox = run(['inbox', '--for', 'human']);
   assert.deepEqual(inbox.map((i) => [i.task, i.kind]), [['T3', 'your-task']], 'no question any more: a task for the human');
   assert.deepEqual(inbox[0].waiting, ['T1', 'T2']);
+  assert.equal(inbox[0].changed, null, 'nothing added since it came');
+  // the human asks for more; the coordinator adds it: the task shows it changed
+  run(['note', 'T3', 'who is the contact there?'], me);
+  assert.equal(run(['inbox', '--for', 'human'])[0].changed, null, 'the human\'s own note is no news to them');
+  run(['note', 'T3', 'Ana runs the ledger: ana@example.org']);
+  inbox = run(['inbox', '--for', 'human']);
+  assert.ok(inbox[0].changed > inbox[0].ts);
+  assert.deepEqual(inbox[0].notes.map((n) => n.message), ['Ana runs the ledger: ana@example.org']);
+  const noted = inbox[0].changed;
+  run(['edit', 'T3', '--desc', 'they own the ledger; ask Ana to check last week\'s refunds']);
+  assert.ok(run(['inbox', '--for', 'human'])[0].changed > noted, 'a changed description counts too');
   // nobody starts an agent for it
   const w1 = wait();
   assert.ok(!(w1.attention ?? []).some((a) => a.task === 'T3'), JSON.stringify(w1.attention));
@@ -1023,8 +1034,10 @@ test('herdr notifications: once per item that needs the human; terminal toast, b
     run(['done', 'T1', '-m', 'approved'], { ATF_ACTOR: 'human', ATF_ROLE: 'human' });
     run(['done', 'T2', '-m', 'ok']);
     fs.writeFileSync(tty, '');
-    r = tick();
-    assert.deepEqual(r.items.map((i) => i.text), ['all tasks finished: close the plan']);
+    assert.deepEqual(tick().items, [], 'the coordinator works: it may add the next tasks');
+    fs.writeFileSync(tty, '');
+    r = tick(idx()); // none runs: nobody adds any
+    assert.deepEqual(r.items.map((i) => i.text), ['all tasks finished: more work, or close the plan?']);
     assert.match(fs.readFileSync(tty, 'utf8'), /777;notify;ATF · Test plan;all tasks finished/);
     run(['plan', 'status', 'completed', '-m', 'done', '--relay', 'close it']);
     fs.writeFileSync(tty, '');
@@ -1213,7 +1226,7 @@ test('e2e findings: review permissions, answered questions, fresh is one-shot, p
   run(['done', 'T2', '-m', 'approved']);
   // closing the plan is the human's decision: the coordinator asks, then records their words
   const w = run(['wait', '--timeout', '200']);
-  assert.match(w.note, /all tasks are finished: ask the human whether to close the plan/);
+  assert.match(w.note, /all tasks are finished: .*add the next tasks now; .*ask the human whether to close the plan/);
   assert.match(runFail(['plan', 'status', 'completed']).error, /closing the plan is the human's decision: ask them/);
   assert.equal(run(['status']).status, 'active');
   run(['plan', 'status', 'completed', '--relay', 'yes, close it']);
@@ -2169,6 +2182,136 @@ test('§14 live: opencode plugin (bash parts, exit code, child sessions)', async
   assert.deepEqual(runs.map((a) => [a.kind, a.exit, typeof a.duration_ms]), [['tests', 1, 'number']]);
 });
 
+test('opencode 2: its events for the plugin: live view, background commands, permissions, questions, subagents', async () => {
+  const { translator, default: plugin } = await import('../adapters/opencode/index.mjs');
+  assert.deepEqual([plugin.id, typeof plugin.setup, typeof plugin.server], ['atf.opencode', 'function', 'function'], 'opencode 2 and 1 from one export');
+  const { run, dir, env } = sandbox();
+  run(['add', 'Tests']);
+  run(['dispatch', 'T1', '--name', 'oc2']);
+  run(['start', 'T1', '--as', 'oc2']);
+  const root = path.join(dir, '.atf');
+  const plan = fs.readdirSync(path.join(root, 'plans'))[0];
+  const L = await import('../src/live.mjs');
+  const status = () => L.readAgentStatus(root, plan, 'oc2')?.status ?? null;
+  const out = path.join(dir, 'sh_1.out');
+  await withEnv({ ATF_DIR: root, ATF_PLAN: plan, ATF_ACTOR: 'oc2', ATF_ROLE: 'subagent', ATF_REGISTRY: env.ATF_REGISTRY, ATF_OPENCODE_AGENT: 'careful' }, async () => {
+    // the plugin as opencode 2 sets it up: a stream of events, the server's methods
+    const queue = [];
+    let wakeUp = () => {};
+    const calls = [];
+    const hooks = {};
+    const context = () => ({
+      event: {
+        async *subscribe({ signal }) {
+          for (;;) {
+            while (queue.length) yield queue.shift();
+            if (signal.aborted) return;
+            await new Promise((r) => ((wakeUp = r), signal.addEventListener('abort', r)));
+          }
+        },
+      },
+      session: { prompt: async (x) => calls.push(['prompt', x]), hook: async (n, f) => (hooks[n] = f), switchAgent: async (x) => calls.push(['agent', x]), switchModel: async (x) => calls.push(['model', x]) },
+      agent: { get: async () => ({ model: { providerID: 'p', id: 'm' } }) },
+      permission: { reply: async (x) => calls.push(['reply', x]) },
+    });
+    const send = async (type, data) => (queue.push({ type, data }), wakeUp(), await new Promise((r) => setTimeout(r, 60)));
+    const argv = process.argv;
+    process.argv = ['bun', 'opencode', 'serve', '--service'];
+    assert.equal(await plugin.setup(context()), undefined, 'the server all opencodes share: nothing');
+    process.argv = argv;
+    const dispose = await plugin.setup(context());
+    const dispose2 = await plugin.setup(context()); // another folder: the events are not read twice
+    // the agent definition: before the first prompt, with its model, once
+    await hooks.prompt({ sessionID: 'ses_1' });
+    await hooks.prompt({ sessionID: 'ses_1' });
+    assert.deepEqual(calls.splice(0), [['agent', { sessionID: 'ses_1', agent: 'careful' }], ['model', { sessionID: 'ses_1', model: { providerID: 'p', id: 'm' } }]]);
+
+    await send('session.execution.started', { sessionID: 'ses_1' });
+    assert.equal(status(), 'working');
+    await send('session.tool.input.started', { sessionID: 'ses_1', id: 'c1', name: 'shell' });
+    await send('session.tool.called', { sessionID: 'ses_1', id: 'c1', input: { command: 'npm test' } });
+    assert.deepEqual(L.activeRuns(root, plan).map((r) => [r.kind, r.actor]), [['tests', 'oc2']]);
+    // it asks first: through ATF too; answered there, opencode gets the reply with the reason
+    await send('permission.asked', { id: 'per_1', sessionID: 'ses_1', action: 'shell', resources: ['npm test'], save: ['npm *', 'npm *'], source: { type: 'tool', messageID: 'm', id: 'c1' } });
+    assert.equal(status(), 'blocked');
+    const [req] = Object.values((await import('../src/store.mjs')).loadPlan(root, plan).permissions);
+    assert.deepEqual([req.text, req.session], ['$ npm test', 'npm *']);
+    const { answerPermission } = await import('../src/permissions.mjs');
+    answerPermission(root, plan, req.id, 'allow', { by: { id: 'human', role: 'human' } });
+    for (let i = 0; i < 50 && !calls.length; i++) await new Promise((r) => setTimeout(r, 100));
+    assert.deepEqual(calls.splice(0), [['reply', { sessionID: 'ses_1', requestID: 'per_1', decision: 'once' }]]);
+    await send('permission.replied', { sessionID: 'ses_1', requestID: 'per_1', reply: 'once' });
+    assert.equal(status(), 'working');
+    // it runs, and goes on in the background: the turn ends, the agent still works
+    fs.writeFileSync(out, '# tests 3\n# fail 1\n');
+    await send('shell.created', { info: { id: 'sh_1', file: out, metadata: { sessionID: 'ses_1', callID: 'c1' } } });
+    await send('session.tool.success', { sessionID: 'ses_1', id: 'c1' });
+    await send('session.execution.succeeded', { sessionID: 'ses_1' });
+    assert.equal(status(), 'working');
+    assert.equal(L.activeRuns(root, plan).length, 1);
+    await dispose(); // set up anew (a file of it changed): the other one reads on
+    await send('shell.exited', { id: 'sh_1', exit: 1, status: 'exited' });
+    assert.equal(L.activeRuns(root, plan).length, 0);
+    // opencode tells the agent; a question to the human in its terminal
+    await send('session.execution.started', { sessionID: 'ses_1' });
+    await send('form.created', { form: { id: 'frm_1', sessionID: 'ses_1' } });
+    assert.equal(status(), 'blocked');
+    await send('form.replied', { id: 'frm_1', sessionID: 'ses_1' });
+    await send('session.execution.succeeded', { sessionID: 'ses_1' });
+    assert.equal(status(), 'idle', 'nothing runs: it stopped');
+    await dispose2();
+  });
+  assert.deepEqual(run(['show', 'T1']).artifacts.filter((a) => a.cmd).map((a) => [a.kind, a.exit]), [['tests', 1]]);
+
+  // a refused command ends; a coordinator idles whatever runs (that is when it is woken); subagents' turns are not its own
+  const seen = [];
+  const t = translator((type, p) => seen.push(p.status ? `${p.sessionID} ${p.status.type}` : p.part ? `${p.part.tool} ${p.part.state.status}` : type), { subagent: false });
+  const feed = (type, data) => t({ type, data });
+  feed('session.execution.started', { sessionID: 'a' });
+  feed('session.tool.input.started', { sessionID: 'a', id: 'x', name: 'shell' });
+  feed('session.tool.called', { sessionID: 'a', id: 'x', input: { command: 'rm x' } });
+  feed('session.tool.failed', { sessionID: 'a', id: 'x' });
+  feed('session.created', { sessionID: 'kid', parentID: 'a' });
+  feed('session.execution.started', { sessionID: 'kid' });
+  feed('session.execution.succeeded', { sessionID: 'a' });
+  assert.deepEqual(seen, ['a busy', 'bash running', 'bash error', 'session.created', 'a idle']);
+});
+
+test('opencode: started as the installed version takes it (2: its own server, a session id, the model in its config; 1: its flags)', async () => {
+  const { dir, run } = sandbox();
+  run(['add', 'api']);
+  const root = path.join(dir, '.atf');
+  const planId = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  const { launchAgent } = await import('../src/launch.mjs');
+  const bin = path.join(dir, 'bin');
+  fs.mkdirSync(bin);
+  const version = (v) => fs.writeFileSync(path.join(bin, 'opencode'), `#!/bin/sh\necho "${v}"\n`, { mode: 0o755 });
+  const opened = [];
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-oc-'));
+  const cfg = { opencode: { agent: { model: 'openai/m#low' } } };
+  const backend = { name: 'fake', config: () => cfg, stateDir: () => state, socket: () => null, agents: () => new Map(), local: () => true, find: () => null, nameTaken: () => false, sessionRef: () => null, begin: () => true, prompt: () => true, close: () => {}, interrupt: () => {}, open: (o) => (opened.push(o), { handle: `h${opened.length}` }) };
+  // started by an opencode coordinator: its own config env (with its model) is not the agent's; yours is
+  const mine = JSON.stringify({ plugins: ['./x'], share: 'disabled' });
+  await withEnv({ ATF_ACTOR: 'lead', ATF_ROLE: 'coordinator', ATF_AGENT_KIND: '', PATH: `${bin}:${process.env.PATH}`, OPENCODE_CONFIG_CONTENT: '{"model":"coordinator/s"}', ATF_OPENCODE_CONFIG: mine }, async () => {
+    version('opencode v2.4.6');
+    launchAgent({ backend, root, planId, taskId: 'T1', name: 'be', kind: 'opencode', agent: 'careful' });
+    let o = opened.at(-1);
+    assert.deepEqual(o.args.slice(0, 2), ['--standalone', '--session']);
+    assert.match(o.args[2], /^ses_[0-9a-f]{32}$/);
+    assert.equal(o.args.length, 3, 'no flags for the model and the agent');
+    const c = JSON.parse(o.env.OPENCODE_CONFIG_CONTENT);
+    assert.deepEqual([c.model, c.share, c.plugins.length, c.plugins[0], c.experimental.location_idle_timeout], ['openai/m#low', 'disabled', 2, './x', false]);
+    assert.ok(fs.existsSync(path.join(c.plugins[1], 'index.mjs')), 'a directory opencode 2 loads');
+    assert.deepEqual([o.env.ATF_OPENCODE_AGENT, o.env.ATF_OPENCODE_CONFIG], ['careful', mine]);
+    assert.equal(Object.values(run(['show', 'T1']).sessions)[0].ref, o.args[2], 'recorded: can be resumed');
+    version('1.19.6');
+    launchAgent({ backend, root, planId, taskId: 'T1', name: 'be1', kind: 'opencode', agent: 'careful' });
+    o = opened.at(-1);
+    assert.deepEqual(o.args, ['--model', 'openai/m#low', '--agent', 'careful']);
+    assert.match(JSON.parse(o.env.OPENCODE_CONFIG_CONTENT).plugin[0], /^file:.*\/atf\.mjs$/);
+  });
+});
+
 test('§14 live: background files get their command\'s kind (plugins too), shell -c scripts, glab ci get', async () => {
   const L = await import('../src/live.mjs');
   // a plugin kind for ansible (as a work plugin would add)
@@ -2253,6 +2396,18 @@ test('coordinator name: $ATF_ACTOR, else [coordinator] name in your settings, el
   const { checkChange } = await import('../src/settings.mjs');
   assert.equal(checkChange('user', { path: ['coordinator', 'name'], value: 'murdock' }), 'murdock');
   assert.throws(() => checkChange('user', { path: ['coordinator', 'name'], value: 'B.A.' }), /a name/);
+});
+
+test('your task "updated": by agents, and in a shared plan by another person (each writes as human); your own changes are no news', async () => {
+  const { personTasks } = await import('../src/core.mjs');
+  const task = (extra) => ({ id: 'T1', title: 'Ask finance', children: [], owner: 'human', owner_person: 'lea@x', status: 'todo', created_at: '2026-01-01T00:00:00Z', history: [{ type: 'assigned', ts: '2026-01-01T00:00:00Z' }], notes: [], artifacts: [], ...extra });
+  const changed = (t) => personTasks({ order: ['T1'], tasks: { T1: t } })[0].changed;
+  const note = (actor, person, ts) => ({ actor, person, kind: 'info', ts, message: 'more' });
+  assert.equal(changed(task({ notes: [note('human', 'lea@x', '2026-01-02T00:00:00Z')] })), null, 'her own note');
+  assert.equal(changed(task({ notes: [note('human', 'greg@x', '2026-01-02T00:00:00Z')] })), '2026-01-02T00:00:00Z', "Greg's note: news for Lea");
+  assert.equal(changed(task({ notes: [note('w1', null, '2026-01-03T00:00:00Z')] })), '2026-01-03T00:00:00Z', "an agent's");
+  assert.equal(changed(task({ edited_by: { 'lea@x': '2026-01-04T00:00:00Z' } })), null, 'her own edit');
+  assert.equal(changed(task({ edited_by: { 'lea@x': '2026-01-04T00:00:00Z', 'greg@x': '2026-01-05T00:00:00Z' } })), '2026-01-05T00:00:00Z', "Greg's edit");
 });
 
 test('settings: the team (shared plans): its Postgres, the login command, the secret scan, the team\'s own patterns; atf team check says it all', async () => {
@@ -2795,6 +2950,32 @@ test('attention: what needs the human, from any liveness source (src/attention.m
   assert.deepEqual(kinds(a).filter((k) => k.startsWith('no-')), []);
 });
 
+test('attention: a plan whose tasks are all finished is asked about only once its coordinator adds no more', async () => {
+  const { attentionOf, NO_LIVENESS, CLOSE_MS } = await import('../src/attention.mjs');
+  const root = path.join(os.tmpdir(), 'atf-attention-nowhere', '.atf');
+  const lead = { id: 'lead', role: 'coordinator' };
+  // the last task was finished `age` ms ago; then `more` events
+  const plan = (age, ...more) => {
+    const evs = [['plan.created', undefined, { title: 'P', coordinator: 'lead' }], ['task.created', 'T1', { title: 'spike' }], ['task.status', 'T1', { status: 'done' }], ...more];
+    const st = fold(evs.map(([type, task, data, actor = lead], i) => ({ v: 1, seq: i + 1, ts: new Date(Date.now() - age + i).toISOString(), plan: 'p', type, task, actor, data })));
+    st.root = root;
+    return { root, id: 'p', st, key: 'k' };
+  };
+  const lv = (status, age, local = true) => ({ known: true, local: () => local, agent: () => (status ? { status, since: Date.now() - age, handle: 's' } : null) });
+  const asks = (l, p) => attentionOf(l, p).mine.some((x) => x.kind === 'finished');
+  const long = CLOSE_MS + 5000;
+  assert.equal(asks(lv('working', long), plan(long)), false, 'it works: it may add the next tasks');
+  assert.equal(asks(lv('idle', long), plan(0)), false, 'idle, about to be woken by the result');
+  assert.equal(asks(lv('idle', 0), plan(long)), false, 'its turn ended just now');
+  assert.equal(asks(lv('idle', long), plan(long)), true, 'it added nothing');
+  assert.equal(asks(lv('idle', long), plan(long, ['plan.note', undefined, { kind: 'question', for: 'human', message: 'A or B next?' }])), false, 'its question comes first');
+  assert.equal(asks(lv('idle', long), plan(long, ['task.created', 'T2', { title: 'next' }])), false, 'more work');
+  assert.equal(asks(lv(null), plan(0)), true, 'no coordinator runs');
+  assert.equal(asks(NO_LIVENESS, plan(0)), true);
+  assert.equal(asks(lv(null, 0, false), plan(0)), false, 'a coordinator elsewhere: only once the plan is quiet');
+  assert.equal(asks(lv(null, 0, false), plan(long)), true);
+});
+
 test('atf spawn / coordinate: started by the backend that runs agents here, arguments as given', () => {
   const { dir, env, run } = sandbox();
   run(['add', 'api']);
@@ -2839,6 +3020,29 @@ test('harness settings: the plan’s harness and its model / thinking, else the 
     o = opened.at(-1);
     assert.equal(o.kind, 'copilot');
     assert.ok(o.args.join(' ').includes('--model gpt-5-mini --reasoning-effort low'), 'the plan’s model, the config’s thinking (copilot’s)');
+    // Copilot's mode is always passed (its own default may be autopilot, which opens with a question)
+    assert.ok(o.args.join(' ').includes('--mode interactive') && !o.args.includes('--allow-all'), o.args.join(' '));
+    cfg = { copilot: { agent: { mode: 'autopilot', allow_all: true } } };
+    launchAgent({ backend, root, planId, taskId: 'T1', name: 'be' });
+    assert.ok(opened.at(-1).args.join(' ').includes('--mode autopilot --allow-all'), opened.at(-1).args.join(' '));
+    launchCoordinator({ backend, root, planId });
+    assert.ok(opened.at(-1).args.join(' ').includes('--mode interactive') && !opened.at(-1).args.includes('--allow-all'), 'the agents’ setting is not the coordinator’s');
+    const { modeArgs } = await import('../src/launch.mjs');
+    const said = [];
+    assert.deepEqual(modeArgs(AGENT_KINDS.copilot, 'copilot', { mode: 'autopilot' }, (m) => said.push(m)), ['--mode', 'interactive'], 'autopilot without allow_all would ask');
+    assert.match(said[0], /needs allow_all/);
+    assert.deepEqual(modeArgs(AGENT_KINDS.pi, 'pi', { mode: 'autopilot', allow_all: true }), []);
+    // a project's file does not switch approvals off
+    cfg = {};
+    fs.writeFileSync(path.join(root, 'config.toml'), '[harness.copilot]\nagent = { mode = "autopilot", allow_all = true }\n');
+    launchAgent({ backend, root, planId, taskId: 'T1', name: 'be' });
+    assert.ok(opened.at(-1).args.join(' ').includes('--mode interactive') && !opened.at(-1).args.includes('--allow-all'), opened.at(-1).args.join(' '));
+    fs.rmSync(path.join(root, 'config.toml'));
+    const { checkChange } = await import('../src/settings.mjs');
+    assert.equal(checkChange('user', { path: ['sessions', 'copilot', 'agent', 'allow_all'], value: true }), true);
+    assert.throws(() => checkChange('user', { path: ['sessions', 'copilot', 'agent', 'mode'], value: 'plan' }), /one of interactive, autopilot/);
+    assert.throws(() => checkChange('project', { path: ['harness', 'copilot', 'agent', 'allow_all'], value: true }), /not a setting/);
+    cfg = { agent_kind: 'pi', pi: { coordinator: { model: 'anthropic/claude-opus-5.5' } }, copilot: { agent: { thinking: 'low' } } };
     // no plan harness: the launcher's default kind and its config; never another harness's ids
     run(['plan', 'update', '--harness', '-']);
     launchAgent({ backend, root, planId, taskId: 'T1', name: 'be2' });
@@ -2848,7 +3052,7 @@ test('harness settings: the plan’s harness and its model / thinking, else the 
     // a level the harness does not take is refused; a harness without a flag gets a note
     assert.throws(() => harnessArgs(AGENT_KINDS.pi, 'pi', { thinking: 'none' }), /not one pi takes/);
     const notes = [];
-    assert.deepEqual(harnessArgs(AGENT_KINDS.opencode, 'opencode', { model: 'm', thinking: 'high' }, (m) => notes.push(m)), ['--model', 'm']);
+    assert.deepEqual(harnessArgs(AGENT_KINDS.opencode, 'opencode', { model: 'm', thinking: 'high' }, (m) => notes.push(m)), [], 'opencode 2: the model goes in its config');
     assert.match(notes[0], /opencode takes no thinking level/);
   } finally {
     process.env = saved;
@@ -3102,6 +3306,25 @@ process.stdin.on('data', (d) => process.stdout.write('got ' + JSON.stringify(Str
     call({ op: 'remove', id });
     assert.throws(() => call({ op: 'input', id, data: 'x' }), /no session/);
 
+    // a program asking for the terminal's colours while nobody watches: the cockpit's theme answers
+    const { answerColors } = await import('../src/termcolors.mjs');
+    const cut = answerColors('x\x1b]11;');
+    assert.deepEqual(cut, { answer: '', rest: '\x1b]11;' }, 'a question cut off waits for its end');
+    const pal = { background: '112233', red: 'aabbcc' };
+    assert.equal(answerColors(`${cut.rest}?\x07\x1b]4;1;?;99;?\x1b\\`, () => pal).answer, '\x1b]11;rgb:1111/2222/3333\x07\x1b]4;1;rgb:aaaa/bbbb/cccc\x1b\\');
+    const cfgDir = path.join(process.env.XDG_CONFIG_HOME || env.XDG_CONFIG_HOME, 'atf');
+    assert.ok(cfgDir.startsWith(dir), 'never the real config');
+    const cfgFile = path.join(cfgDir, 'config.toml');
+    const cfgWas = fs.existsSync(cfgFile) ? fs.readFileSync(cfgFile, 'utf8') : null;
+    fs.mkdirSync(cfgDir, { recursive: true });
+    fs.writeFileSync(cfgFile, '[web]\ntheme = "latte"\n');
+    const asked = path.join(dir, 'asked.txt');
+    const q = call({ op: 'create', name: 'ask', argv: ['/bin/sh', '-c', `stty -echo -icanon min 1; printf '\\033]11;?\\007'; dd bs=1 count=24 of='${asked}' 2>/dev/null`], cwd: dir, env: process.env });
+    assert.ok(await until(() => call({ op: 'list' }).list.find((x) => x.id === q.id)?.exited), 'it got an answer');
+    assert.equal(fs.readFileSync(asked, 'utf8'), '\x1b]11;rgb:efef/f1f1/f5f5\x07');
+    call({ op: 'remove', id: q.id });
+    cfgWas == null ? fs.rmSync(cfgFile) : fs.writeFileSync(cfgFile, cfgWas);
+
     // atf spawn: with the daemon running and no herdr, the sessions backend starts the agent
     assert.match(atf(['spawn', 'T1', '--dry-run']), /T1 → w-t1 \(fake\): fresh/);
     assert.match(atf(['spawn', 'T1']), /T1 → w-t1 \(fake, fresh\) in session/);
@@ -3144,6 +3367,25 @@ process.stdin.on('data', (d) => process.stdout.write('got ' + JSON.stringify(Str
     assert.ok(actions.includes('closed w-t1 (finished its assignment)'), actions.join('; '));
     assert.ok(await until(() => !B.agents(root).has('w-t1')));
     assert.ok(B.agents(root).has('lead'), 'the coordinator stays');
+
+    // an agent idle without having begun (a question its harness opens with): not closed, needs you
+    const { attentionOf } = await import('../src/attention.mjs');
+    run(['add', 'stuck', '--assign', 'st']);
+    const tid = Object.values(loadPlan(root, planId).tasks).find((t) => t.title === 'stuck').id;
+    const { id: sid } = call({ op: 'create', name: 'st', argv: ['/bin/sh', '-c', 'printf "\\033]7501;state=idle:app=copilot\\007"; sleep 60'], cwd: dir, env: process.env, meta: { root, plan: planId, name: 'st', actor: 'st', role: 'subagent', task: tid } });
+    updateRegistry(B, (reg) => (reg[regKey(root, 'st')] = { name: 'st', kind: 'fake', root, plan: planId, task: tid, pane: sid, socket: sock, launchedAt: Date.now(), idleSince: Date.now() - 60_000 }));
+    assert.ok(await until(() => B.agents(root).get('st')?.status === 'idle'));
+    assert.ok(!superviseOnce(B, seen).actions.some((a) => /closed st/.test(a)));
+    assert.ok(B.agents(root).has('st'), 'still there, to be answered');
+    const needs = (ago) => {
+      const st = loadPlan(root, planId);
+      const lv = { known: true, local: () => true, agent: (_, who) => (who === 'st' ? { ...B.agents(root).get('st'), since: Date.now() - ago } : null) };
+      return attentionOf(lv, { root, id: planId, st, key: 'k' }).mine.filter((x) => x.kind === 'prompt').map((x) => [x.actor, x.task, x.pane]);
+    };
+    assert.deepEqual(needs(1000), [], 'it may be starting');
+    assert.deepEqual(needs(60_000), [['st', tid, sid]]);
+    run(['start', tid], { ATF_ACTOR: 'st', ATF_ROLE: 'subagent' });
+    assert.deepEqual(needs(60_000), [], 'it began');
   } finally {
     try {
       call({ op: 'shutdown' });
@@ -3394,6 +3636,11 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     assert.equal(typeof st1.mtime, 'number');
     const img = await fetch(`${base}/api/ws/files/image?root=${encodeURIComponent(plan.root)}&path=pic.png`, { headers: H });
     assert.deepEqual([img.status, img.headers.get('content-type'), img.headers.get('content-disposition')?.split(';')[0]], [200, 'image/png', 'inline']);
+    fs.writeFileSync(path.join(dir, 'icon.ico'), Buffer.from([0, 0, 1, 0]));
+    const ico = await fetch(`${base}/api/ws/files/image?root=${encodeURIComponent(plan.root)}&path=icon.ico`, { headers: H });
+    assert.deepEqual([ico.status, ico.headers.get('content-type')], [200, 'image/x-icon'], 'the file viewer previews the other raster formats too');
+    const bin = await get(`/api/file?root=${encodeURIComponent(plan.root)}&path=icon.ico`);
+    assert.deepEqual([bin.binary, typeof bin.mtime], [true, 'number'], 'a binary image: its time, by which the preview is loaded again');
     assert.equal((await fetch(`${base}/api/ws/files/image?root=${encodeURIComponent(plan.root)}&path=pic.svg`, { headers: H })).status, 415, 'no SVG (it could run script)');
     assert.equal((await fetch(`${base}/api/ws/files/image?root=${encodeURIComponent(plan.root)}&path=../x.png`, { headers: H })).status, 403);
     // a folder outside projects (browse_anywhere, on by default): the same routes by absolute path
@@ -3428,6 +3675,24 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     } else assert.ok(withIgn.files.includes('build/out.js'), 'no git: a walk finds it');
     assert.ok(!withIgn.files.some((f) => f.startsWith('.atf/') || f.startsWith('.git/')), 'never .atf, .git');
     assert.ok(wsl.workspaces.find((w) => w.name === 'files').search, 'Files adds to the search');
+    // Shells (built in, docs/shells-design.md): shows terminals itself; your layout kept per
+    // user in atf-web's state folder, a save on an older version refused with the newer one
+    assert.equal(wsl.workspaces.find((w) => w.name === 'shells')?.terminals, true, 'Shells shows terminals itself');
+    assert.ok(!wsl.workspaces.find((w) => w.name === 'files').terminals);
+    // Kubernetes (built in, docs/k8s-design.md): adds to the search; keeps the terminal panel
+    const k8s = wsl.workspaces.find((w) => w.name === 'k8s');
+    assert.ok(k8s?.search && !k8s.terminals, 'Kubernetes: in the search, the terminal panel stays');
+    assert.ok(k8s.settings.some((x) => x.key === 'confirm_name' && x.default === '*prod*'));
+    assert.deepEqual(await get('/api/ws/shells/layout'), { layout: { v: 1, seq: 0, spaces: [], agents: { ratio: {} } }, rev: 0 });
+    const lay = { v: 1, seq: 3, spaces: [{ id: 's1', name: 'Work', tabs: [{ id: 't2', name: '', root: { id: 'p3', term: 'sh-abc123' } }] }], agents: { ratio: { 'x#p': 0.6 } } };
+    const saved1 = await (await post('/api/ws/shells/layout', { layout: lay, rev: 0 })).json();
+    assert.equal(saved1.ok, true);
+    assert.equal(saved1.rev, 1);
+    const stale = await (await post('/api/ws/shells/layout', { layout: { ...lay, spaces: [] }, rev: 0 })).json();
+    assert.deepEqual([stale.ok, stale.conflict, stale.rev, stale.layout.spaces[0].name], [false, true, 1, 'Work'], 'another window saved first: the newer layout back');
+    assert.equal((await post('/api/ws/shells/layout', { layout: { v: 1, spaces: [{ id: 's1', tabs: [{ id: 't1', root: { id: 'p1', dir: 'up' } }] }] }, rev: 1 })).status, 400, 'not a layout');
+    assert.ok(fs.existsSync(path.join(dir, 'xdg-state', 'atf', 'web', 'ws', 'shells', 'human.json')), 'kept per user, in the state folder');
+    assert.equal((await get('/api/ws/shells/layout')).layout.spaces[0].tabs[0].root.term, 'sh-abc123');
     // the guide's template (examples/workspaces/template) works as one of yours; switched off
     // (Settings › Workspaces: [web] workspaces_off), it and its routes are gone
     fs.cpSync(fileURLToPath(new URL('../examples/workspaces/template', import.meta.url)), path.join(wsDir, 'template'), { recursive: true });
@@ -3488,6 +3753,13 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     assert.equal((await post('/api/ws/sess/input', { id: inShellId, text: 'x' })).status, 404, 'only into its own sessions');
     assert.notEqual((await post('/api/ws/sess/start', { root: plan.root, argv: ['sh'], dir: '../..' })).status, 200, 'not outside the project');
     assert.notEqual((await post('/api/ws/sess/start', { root: plan.root, argv: 'sh -c x' })).status, 200, 'argv: a list');
+    // of no project (Kubernetes' logs and shells): in the home folder, not outside it
+    const home = await (await post('/api/ws/sess/start', { root: null, name: 'homeless', argv: ['/bin/sh', '-c', 'sleep 30'] })).json();
+    assert.match(home.id ?? '', /^ws-/, JSON.stringify(home));
+    assert.equal((await get(`/api/ws/sess/get?id=${home.id}`)).cwd, os.homedir());
+    assert.equal((await get('/api/overview')).shells.find((x) => x.id === home.id)?.name, 'homeless', 'listed with the shells');
+    assert.equal((await post('/api/ws/sess/start', { root: null, argv: ['sh'], dir: '..' })).status, 403, 'not outside the home folder');
+    await post('/api/ws/sess/remove', { id: home.id });
     await post('/api/ws/sess/remove', { id: st.id });
     assert.equal((await get(`/api/ws/sess/get?id=${st.id}`)).none, true);
     await post('/api/shell/close', { id: inShellId });
@@ -5209,4 +5481,112 @@ test("a task's parts wait on its dependencies: ready once they are done", async 
   st = loadPlan(root, id);
   assert.ok(st.tasks['T2.1.1'].ready);
   assert.deepEqual(st.tasks['T2.2'].waiting_on, ['T2.1'], 'its own, inside T2, stays');
+});
+
+test('Shells (adapters/web/workspaces/shells): the layout of spaces, tabs and panes; the prefix key', async () => {
+  const Lx = await import('../adapters/web/workspaces/shells/layout.mjs');
+  const L = Lx.emptyLayout();
+  const sp = Lx.addSpace(L, { name: 'Work', term: 'a' });
+  const tab = sp.tabs[0];
+  const p1 = tab.root.id;
+  const p2 = Lx.split(L, tab, p1, 'right', 'b');
+  const p3 = Lx.split(L, tab, p2, 'down', 'c');
+  assert.deepEqual(Lx.panes(tab.root).map((p) => p.term), ['a', 'b', 'c'], 'reading order');
+  const R = Lx.rects(tab.root);
+  assert.deepEqual(R.panes.get(p1), { x: 0, y: 0, w: 0.5, h: 1 });
+  assert.deepEqual(R.panes.get(p3), { x: 0.5, y: 0.5, w: 0.5, h: 0.5 });
+  assert.equal(R.borders.length, 2);
+  // moving by place
+  assert.equal(Lx.neighbour(tab, p1, 'right'), p2, 'the upper one: the first that overlaps most (a tie: the first)');
+  assert.equal(Lx.neighbour(tab, p3, 'left'), p1);
+  assert.equal(Lx.neighbour(tab, p2, 'down'), p3);
+  assert.equal(Lx.neighbour(tab, p3, 'up'), p2);
+  assert.equal(Lx.neighbour(tab, p1, 'left'), null);
+  // resizing: the nearest split that runs that way
+  assert.ok(Lx.resize(tab, p3, 'left', 0.1));
+  assert.ok(Math.abs(tab.root.r - 0.4) < 1e-9, 'the vertical border moved left');
+  assert.ok(Lx.resize(tab, p2, 'down', 0.25));
+  assert.ok(Math.abs(tab.root.b.r - 0.75) < 1e-9, 'the inner split, by its own height');
+  for (let i = 0; i < 40; i++) Lx.resize(tab, p1, 'left', 0.1);
+  assert.ok(tab.root.r >= 0.08, 'never past its limit');
+  // closing: the sibling takes the place
+  assert.deepEqual(Lx.closePane(tab, p2), { empty: false, focus: p3 });
+  assert.deepEqual(Lx.panes(tab.root).map((p) => p.term), ['a', 'c']);
+  Lx.closePane(tab, p3);
+  assert.equal(tab.root.id, p1, 'one pane left: the root');
+  assert.deepEqual(Lx.closePane(tab, p1), { empty: true, focus: null });
+  // where terminals are; a layout checked as the server checks it
+  const t2 = Lx.addTab(L, sp.id, { term: 'd' });
+  Lx.split(L, t2, t2.root.id, 'down', 'e');
+  assert.deepEqual([...Lx.termsIn(L)].sort(), ['a', 'd', 'e']);
+  assert.equal(Lx.paneOf(L, 'e').tab.id, t2.id);
+  const back = Lx.sanitize(JSON.parse(JSON.stringify(L)));
+  assert.deepEqual(back, L, 'a good layout comes back as it is');
+  assert.throws(() => Lx.sanitize({ ...L, spaces: [{ ...sp, tabs: [{ id: 't9', root: { id: 'p1', term: null } }, { id: 't10', root: { id: 'p1', term: null } }] }] }), /repeated/);
+  assert.throws(() => Lx.sanitize({ v: 2, spaces: [] }), /not a Shells layout/);
+  assert.equal(Lx.sanitize({ v: 1, spaces: [{ id: 's1', name: 'x', tabs: [{ id: 't1', root: { id: 'p1', term: 'rm -rf /' } }] }] }).spaces[0].tabs[0].root.term, null, 'a terminal id is an id');
+  // a terminal that ended: its panes close, then an empty tab, then an empty space (herdr's way)
+  const E = Lx.emptyLayout();
+  const s1 = Lx.addSpace(E, { term: 'k1' });
+  Lx.split(E, s1.tabs[0], s1.tabs[0].root.id, 'right', 'k2');
+  Lx.addTab(E, s1.id, { term: 'k2' });
+  const s2 = Lx.addSpace(E, { term: 'k3' });
+  assert.deepEqual(Lx.closeTerm(E, 'k2'), [], 'its pane, and the tab it was alone in');
+  assert.deepEqual([s1.tabs.length, Lx.panes(s1.tabs[0].root).map((p) => p.term)], [1, ['k1']]);
+  assert.deepEqual(Lx.closeTerm(E, 'k1'), [s1.id], 'the last pane of the last tab: the space closes');
+  assert.deepEqual(E.spaces.map((x) => x.id), [s2.id]);
+  assert.deepEqual(Lx.closeTerm(E, 'nope'), []);
+  assert.deepEqual(Lx.agentTabs([{ kind: 'shells', items: [{ id: 'z1', kind: 'shell', exited: true }, { id: 'z2', kind: 'shell' }] }])[0].items.map((x) => x.id), ['z2'], 'an exited shell: no pane in the Agents space');
+  // rearranging: split on any side, swap, move a pane beside another, into a tab, a space
+  const M = Lx.emptyLayout();
+  const ms = Lx.addSpace(M, { term: 'm1' });
+  const mt = ms.tabs[0];
+  const q1 = mt.root.id;
+  const q0 = Lx.split(M, mt, q1, 'left', 'm0');
+  const qu = Lx.split(M, mt, q1, 'up', 'mu');
+  assert.deepEqual(Lx.panes(mt.root).map((p) => p.term), ['m0', 'mu', 'm1'], 'left and up: the new pane first');
+  assert.ok(Lx.swap(mt, q0, q1));
+  assert.deepEqual(Lx.panes(mt.root).map((p) => p.term), ['m1', 'mu', 'm0'], 'swapped: the panes stay, the terminals change places');
+  let at2 = Lx.movePane(M, { tab: mt, pane: q0 }, { tab: mt, pane: qu, where: 'right' });
+  assert.deepEqual(Lx.panes(mt.root).map((p) => p.term), ['mu', 'm1', 'm0'], 'm1 beside mu, its old place closed');
+  assert.equal(Lx.findPane(mt, at2.pane).term, 'm1');
+  assert.equal(Lx.movePane(M, { tab: mt, pane: at2.pane }, { tab: mt, pane: at2.pane, where: 'left' }), null, 'onto itself: nothing');
+  const mt2 = Lx.addTab(M, ms.id, { term: 'n1' });
+  at2 = Lx.movePane(M, { tab: mt2, pane: mt2.root.id }, { tab: mt });
+  assert.deepEqual([ms.tabs.length, Lx.panes(mt.root).map((p) => p.term)], [1, ['mu', 'm1', 'm0', 'n1']], 'into a tab: beside everything; the tab it left (empty) closed');
+  at2 = Lx.movePane(M, { tab: mt, pane: at2.pane }, {});
+  assert.deepEqual([M.spaces.length, at2.space.tabs[0].root.term], [2, 'n1'], 'a new space');
+  at2 = Lx.movePane(M, { tab: at2.tab, pane: at2.pane }, { space: ms });
+  assert.deepEqual([M.spaces.length, ms.tabs.length, ms.tabs[1].root.term], [1, 2, 'n1'], 'a new tab in a space; the space it left (empty) closed');
+  at2 = Lx.movePane(M, { term: 'agent-7' }, { tab: mt, pane: Lx.panes(mt.root)[0].id, where: 'down' });
+  assert.equal(Lx.findPane(mt, at2.pane).term, 'agent-7', 'from the Agents space: placed');
+  assert.deepEqual(Lx.sanitize(JSON.parse(JSON.stringify(M))), M, 'still a layout');
+  // the Agents space: a tab per plan, or one; what is in a pane of yours left out
+  const groups = [
+    { kind: 'plan', plan: { key: 'r#p1', title: 'Refunds', colour: '#f00', needs: true }, items: [{ id: 'c1', kind: 'coordinator' }, { id: 'a1', kind: 'agent' }, { id: 's5', kind: 'shell' }] },
+    { kind: 'plan', plan: { key: 'r#p2', title: 'Quiet', colour: '#0f0' }, items: [{ id: 's6', kind: 'shell' }] },
+    { kind: 'shells', items: [{ id: 's7', kind: 'shell' }] },
+  ];
+  const per = Lx.agentTabs(groups, 'plan', new Set(['s6']));
+  assert.deepEqual(per.map((t) => [t.key, t.items.map((x) => x.id), t.main]), [['plan:r#p1', ['c1', 'a1', 's5'], true], ['shells', ['s7'], false]], 'a plan whose only terminal is in your pane: no tab');
+  const one = Lx.agentTabs(groups, 'one');
+  assert.deepEqual([one.length, one[0].items.map((x) => x.id), one[0].needs], [1, ['c1', 'a1', 's5', 's6', 's7'], true]);
+  // laid out: the coordinator left, the rest on the right; past what fits, overflow
+  const at = Lx.autoTiles(per[0].items, { main: true, ratio: 0.6, cap: { cols: 3, rows: 3 } });
+  assert.deepEqual(at.tiles[0], { id: 'c1', x: 0, y: 0, w: 0.6, h: 1 });
+  assert.deepEqual(at.tiles.slice(1).map((t) => [t.id, t.x, t.y, t.h]), [['a1', 0.6, 0, 0.5], ['s5', 0.6, 0.5, 0.5]]);
+  const many = Array.from({ length: 9 }, (_, i) => ({ id: `x${i}` }));
+  const small = Lx.autoTiles(many, { cap: { cols: 2, rows: 2 }, first: ['x8'] });
+  assert.deepEqual([small.tiles.map((t) => t.id), small.overflow], [['x8', 'x0', 'x1', 'x2'], ['x3', 'x4', 'x5', 'x6', 'x7']], 'one swapped in comes first');
+  // the prefix key
+  const { parseKey, keyMatches } = await import('../adapters/web/workspaces/shells/client.mjs');
+  const k = parseKey('ctrl+b');
+  assert.deepEqual(k, { ctrl: true, alt: false, shift: false, meta: false, key: 'b' });
+  assert.equal(parseKey('b'), null, 'a plain key would be typed');
+  assert.equal(parseKey('hyper+b'), null);
+  assert.ok(parseKey('alt+space'));
+  assert.ok(keyMatches({ key: 'b', code: 'KeyB', ctrlKey: true, altKey: false, metaKey: false, shiftKey: false }, k));
+  assert.ok(keyMatches({ key: '∫', code: 'KeyB', ctrlKey: true, altKey: false, metaKey: false, shiftKey: false }, k), 'by the physical key too');
+  assert.ok(!keyMatches({ key: 'b', code: 'KeyB', ctrlKey: true, altKey: false, metaKey: false, shiftKey: true }, k));
+  assert.ok(!keyMatches({ key: 'b', code: 'KeyB', ctrlKey: false, altKey: false, metaKey: true, shiftKey: false }, k));
 });

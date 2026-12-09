@@ -4,29 +4,41 @@
 and waits for (SPEC §14): builds, tests, pipeline watches, with progress, exit code and
 output. It only observes; commands and their output are not changed.
 
-## As a subagent in herdr
+## Versions
+
+Made for **opencode 2** (tried with 2.4.6); opencode 1 still works. ATF asks the installed
+`opencode --version` when it starts an agent. `index.mjs` is what opencode 2 loads: it
+translates opencode 2's events to those of `atf.mjs`, the plugin itself, which opencode 1
+loads directly.
+
+How ATF starts opencode 2:
+
+- `--standalone`: a server of its own for each agent. Normally all opencodes of a user share
+  one background server, with the environment of whoever started it; the plugin and the
+  agent's commands need this agent's (`ATF_PLAN`, `ATF_ACTOR`).
+- `--session ses_…`: ATF picks the session's id and records it, so a task or a plan can
+  resume its session (opencode 1: agents always start fresh).
+- `OPENCODE_CONFIG_CONTENT` (merged with yours, if set): the plugin, the model, and
+  `experimental.location_idle_timeout: false`. Without that, opencode unloads its plugins
+  after an hour without activity, and nothing would wake the coordinator.
+- The agent definition (`--agent` of `atf spawn`): the plugin switches to it before the first
+  prompt; opencode 2 has no flag for it.
+
+A model's variant (its thinking level) goes after a `#`: `openai/gpt-6.1-sol#high`.
+
+## As a subagent
 
 ```sh
-atf-herdr spawn T3 --kind opencode        # or "agent_kind": "opencode" in the plugin config
+atf spawn T3 --kind opencode        # or agent_kind = "opencode" in the settings
 ```
 
-`spawn` starts opencode with the ATF environment and loads the plugin through
-`OPENCODE_CONFIG_CONTENT` (merged with yours, if set); nothing to install. opencode finds
-the atf skill once it is installed (`atf skill install`). Each agent starts fresh from
-the task's checkpoint (opencode's session ids are not known at start, so ATF does not
-resume them).
+Nothing to install but the atf skill (`atf skill install`). A command that runs over two
+minutes goes on in the background in opencode 2: the agent ends its turn and goes on when the
+command ends. ATF counts it as working meanwhile, not as stopped.
 
 ## Elsewhere
 
-Add the plugin to your opencode config (`~/.config/opencode/opencode.json`):
-
-```json
-{ "plugin": ["file:///<path to the repo>/adapters/opencode/atf.mjs"] }
-```
-
-It does nothing outside an ATF plan (`ATF_DIR`, `ATF_PLAN` in the environment). In a
-coordinator session, the commands of opencode subagents (child sessions) count for the
-ATF name they use in `atf … --as NAME`; the coordinator's own commands have no task.
+The plugin is for the opencodes ATF starts. In one you start yourself it does nothing.
 
 ## As the coordinator
 
@@ -52,7 +64,13 @@ agent reads.
 opencode asks for little by default (`bash` and edits are allowed): to be asked, set what
 should ask in your opencode config, e.g.
 
-```json
+```jsonc
+// opencode 2 (the last rule that matches counts)
+{ "permissions": [
+  { "action": "shell", "resource": "*", "effect": "ask" },
+  { "action": "shell", "resource": "git status*", "effect": "allow" },
+  { "action": "edit", "resource": "*", "effect": "ask" } ] }
+// opencode 1 (opencode 2 reads it too)
 { "permission": { "bash": { "*": "ask", "git status*": "allow", "ls*": "allow" }, "edit": "ask" } }
 ```
 

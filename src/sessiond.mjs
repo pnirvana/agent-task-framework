@@ -32,6 +32,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
+import { answerColors } from './termcolors.mjs';
 
 /** The daemon's socket: $ATF_SESSIOND_SOCKET, else in $XDG_RUNTIME_DIR (or the temp dir), owner only. */
 export function socketPath() {
@@ -127,6 +128,10 @@ function out(s, text) {
   for (const m of scan.matchAll(/\x1b\]7501;state=(\w+)((?::[\w-]+=[^:\x07\x1b]*)*)/g)) st = m;
   if (st) s.appState = { state: st[1], ...Object.fromEntries([...st[2].matchAll(/:([\w-]+)=([^:]*)/g)].map((x) => [x[1], x[2]])), at: Date.now() };
   s.oscTail = scan.slice(-256);
+  // it asks for the terminal's colours and no terminal shows it: the cockpit's theme answers
+  const { answer, rest } = answerColors((s.askTail || '') + text);
+  s.askTail = rest;
+  if (answer && !s.clients.size && !s.exited) s.proc.stdin.write(answer);
   s.buf += text;
   if (s.buf.length > MAX_BUF) {
     const cut = s.buf.indexOf('\n', s.buf.length - MAX_BUF / 2);

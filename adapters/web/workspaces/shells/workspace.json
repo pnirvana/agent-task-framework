@@ -1,0 +1,32 @@
+{
+  "title": "Shells",
+  "icon": "▥",
+  "version": "1.0",
+  "api": 1,
+  "terminals": true,
+  "settings": [
+    {
+      "key": "prefix",
+      "type": "text",
+      "default": "ctrl+b",
+      "label": "Prefix key",
+      "help": "Pressed before a key of Shells (ctrl+b v splits a pane), as in herdr: ctrl, alt, shift or cmd with a key, e.g. ctrl+b, ctrl+s, alt+a. Pressed twice, the terminal gets it."
+    },
+    {
+      "key": "new_pane_folder",
+      "type": "choice",
+      "choices": ["follow", "home"],
+      "default": "follow",
+      "label": "A new pane's folder",
+      "help": "follow: the folder of the pane it comes from (a shell's, an agent's project); home: your home folder."
+    },
+    {
+      "key": "agents_tabs",
+      "type": "choice",
+      "choices": ["plan", "one"],
+      "default": "plan",
+      "label": "Agents space",
+      "help": "plan: a tab per plan (its coordinator, agents and shells); one: all of them in one tab. Also switched in the space itself (prefix t)."
+    }
+  ]
+}

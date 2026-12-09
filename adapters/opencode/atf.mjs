@@ -1,6 +1,6 @@
-// ATF for opencode: the live view of what the agent runs (SPEC §14). An opencode plugin;
-// atf-herdr loads it into the opencode agents it starts (OPENCODE_CONFIG_CONTENT), or add
-// it to your opencode config: "plugin": ["file:///<repo>/adapters/opencode/atf.mjs"].
+// ATF for opencode: the live view of what the agent runs (SPEC §14). An opencode plugin; ATF
+// loads it into the opencode agents it starts (OPENCODE_CONFIG_CONTENT). This file is opencode
+// 1's plugin; opencode 2 loads index.mjs, which translates its events to the ones here.
 //
 // It translates opencode's tool events to the shared observer (src/live-observer.mjs) and
 // never changes a command or its output:
@@ -191,6 +191,13 @@ function permissionsOf(ctx) {
   /** opencode's reply: the v2 route (with the reason), else the older one (without). */
   const reply = async (requestID, sessionID, answer, message) => {
     const c = ctx.client;
+    if (ctx.reply)
+      try {
+        await ctx.reply({ requestID, sessionID, answer, message }); // opencode 2 (index.mjs)
+        return true;
+      } catch {
+        return false;
+      }
     try {
       const r = await c?._client?.post?.({ url: '/permission/{requestID}/reply', path: { requestID }, body: { reply: answer, ...(message ? { message } : {}) }, headers: { 'Content-Type': 'application/json' } });
       if (r && !r.error) return true;
@@ -269,6 +276,9 @@ async function livePlugin(ctx) {
         if (event.type === 'session.idle' && p.sessionID && !children.has(p.sessionID)) (waiting = 0), status('idle');
         if (event.type === 'permission.asked') waiting++, status('blocked');
         if (event.type === 'permission.replied') (waiting = Math.max(0, waiting - 1)), status('working');
+        // opencode 2: the agent asks you something in its terminal (its question tool)
+        if (event.type === 'form.created') waiting++, status('blocked');
+        if (event.type === 'form.replied' || event.type === 'form.cancelled') (waiting = Math.max(0, waiting - 1)), status('working');
         // opencode asks the human before a command runs: the board shows it as waiting for them
         if (event.type === 'permission.asked' && p.tool?.callID) {
           asked.set(p.id, p.tool.callID);
@@ -289,7 +299,8 @@ async function livePlugin(ctx) {
               seen.add(id);
               await obs.start({ id, cmd: st.input?.command, cwd: st.input?.workdir || dir, agent });
             }
-            obs.output({ id, text: String(st.metadata?.output ?? '') });
+            // opencode 2 writes the output to a file as it comes
+            obs.output(st.metadata?.outputPath ? { id, file: st.metadata.outputPath } : { id, text: String(st.metadata?.output ?? '') });
           } else if ((st.status === 'completed' || st.status === 'error') && seen.has(id)) {
             seen.delete(id);
             const m = st.metadata ?? {};

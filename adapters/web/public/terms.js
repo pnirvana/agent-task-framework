@@ -55,13 +55,19 @@ function pasteInto(term) {
   );
 }
 
+/** On screen: in the document, shown, not hidden by a parent (the panel hidden keeps its place, invisible). */
+const onScreen = (el) => el.isConnected && el.classList.contains('on') && (el.checkVisibility ? el.checkVisibility({ visibilityProperty: true }) : !!el.offsetParent);
 const css = getComputedStyle(document.documentElement);
 const v = (n) => css.getPropertyValue(`--term-${n}`).trim();
 const THEME_KEYS = ['background', 'foreground', 'cursor', 'selection', 'black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white', 'brightBlack', 'brightRed', 'brightGreen', 'brightYellow', 'brightBlue', 'brightMagenta', 'brightCyan', 'brightWhite'];
 const theme = () => Object.fromEntries(THEME_KEYS.map((k) => [k === 'selection' ? 'selectionBackground' : k, v(k)]));
 
-/** `onLeave()`: ctrl+] left a terminal. `onState(up)`: the connection. `onFocus(id|null)`. */
-export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = () => {}, gpu = () => true, pointerX = () => 0 } = {}) {
+/**
+ * `onLeave()`: ctrl+] left a terminal. `onState(up)`: the connection. `onFocus(id|null)`.
+ * `onKey(e, id)`: a key pressed in terminal `id`, before it: true takes it (the terminal does
+ * not get it; a workspace's prefix key, docs/shells-design.md).
+ */
+export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = () => {}, onKey = () => false, gpu = () => true, pointerX = () => 0 } = {}) {
   let ws = null;
   const open = new Map(); // session id -> {term, fit, el, attached, size}
   const send = (m) => (m.op !== 'input' && m.op !== 'list' && note(m.op, m.id, m.cols ? `${m.cols}x${m.rows}` : ''), ws?.readyState === 1 && ws.send(JSON.stringify(m)));
@@ -121,7 +127,7 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
       });
       if (m.exited) t.term.write(`\r\n\x1b[2m[session ended: exit ${m.code}]\x1b[0m\r\n`);
     } else if (m.ev === 'out') t.term.write(m.data);
-    else if (m.ev === 'size') t.remote = `${m.cols}x${m.rows}`; // another browser resized it
+    else if (m.ev === 'size') (t.remote = `${m.cols}x${m.rows}`), (t.yielded = true); // another view resized it: its size, until you use it here
     else if (m.ev === 'exit') t.term.write(`\r\n\x1b[2m[session ended: exit ${m.code}]\x1b[0m\r\n`);
   }
 
@@ -168,7 +174,17 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
     const t = { term, fit: fitAddon, el, attached: false, size: '', opened: false };
     open.set(id, t);
     // ctrl+] leaves the terminal (as atf-sessions attach detaches): the page has the keys again
+    let eaten = false; // the last keydown was taken (onKey): its keypress is not typed either
     term.attachCustomKeyEventHandler((e) => {
+      if (e.type === 'keydown') {
+        eaten = false;
+        try {
+          eaten = !!onKey(e, id);
+        } catch (err) {
+          console.warn('atf: a key hook failed', err);
+        }
+        if (eaten) return e.preventDefault(), false;
+      } else if (eaten) return false;
       if (e.type === 'keydown' && e.ctrlKey && (e.key === ']' || e.code === 'BracketRight')) {
         term.blur();
         onLeave(id);
@@ -242,7 +258,7 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
     } catch (e) {
       console.warn('atf: WebGL renderer unavailable, using the DOM renderer', e);
     }
-    t.term.textarea?.addEventListener('focus', () => onFocus(id));
+    t.term.textarea?.addEventListener('focus', () => (onFocus(id), claim(id, t))); // clicked into here: this view's size
     t.term.textarea?.addEventListener('blur', () => onFocus(null));
     // a terminal opened before the font arrived measured and drew a fallback font: once it is
     // loaded, set the font again (xterm measures anew, the renderer redraws its glyphs)
@@ -283,7 +299,9 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
       const d = t.fit.proposeDimensions();
       const want = d && `${d.cols}x${d.rows}`;
       if (want && want !== `${t.term.cols}x${t.term.rows}`) note('heal', id, `${t.term.cols}x${t.term.rows} → ${want}`), fit(id, true, 'check: terminal');
-      else if (t.size && t.remote && t.size !== t.remote) note('heal', id, `session ${t.remote} → ${t.size}`), (t.remote = null), fit(id, true, 'check: session');
+      // (not one another view resized since you last used it here: two windows showing one
+      // terminal at two widths would resize it in turns, its program redrawing each time)
+      else if (!t.yielded && t.size && t.remote && t.size !== t.remote) note('heal', id, `session ${t.remote} → ${t.size}`), (t.remote = null), fit(id, true, 'check: session');
     }
     send({ op: 'list' });
   }, 3000);
@@ -293,6 +311,7 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
    * again. Only then: two browsers showing one agent no longer resize it in turns.
    */
   function claim(id, t) {
+    t.yielded = false;
     if (t.mirror || !t.attached || t.size === t.remote || !t.size) return;
     const [cols, rows] = t.size.split('x').map(Number);
     t.remote = t.size;
@@ -301,9 +320,14 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
 
   return {
     connect,
-    /** Show session `id` in `host` (the panel, or an editor tab's page): moved there if it was elsewhere. */
-    place(id, host, { focus = false } = {}) {
+    /**
+     * Show session `id` in `host` (the panel, a pane of Shells): moved there if it was elsewhere.
+     * `soft`: not taken from another place where it is on screen now (a redraw must not steal
+     * it from where the user looks at it): then false, and nothing changes.
+     */
+    place(id, host, { focus = false, soft = false } = {}) {
       const t = ensure(id);
+      if (soft && t.el.parentNode && t.el.parentNode !== host && onScreen(t.el)) return false;
       if (t.el.parentNode !== host) host.append(t.el);
       for (const el of host.querySelectorAll(':scope > .term')) el.classList.toggle('on', el === t.el);
       realize(t, id);
@@ -315,6 +339,12 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
         t.term.refresh(0, t.term.rows - 1);
         if (focus) t.term.focus();
       });
+      return true;
+    },
+    /** Whether session `id` is on screen in a host other than `host`. */
+    elsewhere(id, host) {
+      const t = open.get(id);
+      return !!t && t.el.parentNode !== host && onScreen(t.el);
     },
     /** Hide whatever shows in `host`. */
     clear(host) {

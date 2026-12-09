@@ -152,28 +152,87 @@ shown and the terminal.
   herdr's, and a project's (its harness). A change applies at once; the file keeps its comments.
 - **Themes:** Catppuccin (four flavours), IntelliJ IDEA's (Dark, Light, Darcula, classic Light),
   Dracula, One Dark, Nord, Gruvbox, Solarized; Settings › Yours › Theme, or `>theme` in the search.
+  An agent that asks its terminal for its colours when it starts (opencode) gets the theme's, also
+  when nobody has its terminal open.
 - **The details, wider** (`f` or ⤢): over all the panels; the terminal stays.
 
-## Workspaces: Files, and your own
+## Workspaces: Files, Shells, Kubernetes, and your own
 
 Next to the cockpit, the top bar has **workspaces**, each a view of its own (`ctrl+alt+1…9`,
 or `?ws=<name>` in the URL); the top bar, the rail on the left, Needs you, the details and
-the terminal panel stay the same in each.
+the terminal panel stay the same in each (Shells has no terminal panel: it is all terminals).
+The terminal panel is shown or hidden per workspace (the rail's button, `ctrl+\``): as you
+leave it in each.
 
 - **Files:** a project's files as a tree (`/` find a file by name, `e` the tree, `j k h l`;
   hidden files and folders shown or not: the `.hidden` switch; a file or a folder deleted with
-  🗑 or `Delete`, after a question that says how many files and what git can bring back),
+  🗑 or `Delete`, after a question that says how many files and what git can bring back;
+  the full path of either copied with ⧉ or `y`),
   the file with a line cursor (`j k`, `gg G`; in rendered Markdown it moves over paragraphs,
   headings, items); what tasks changed it marked; `a` asks the plan's coordinator about the
   part of the file you point at: what you selected, else the lines or blocks marked (`J K`,
   shift+↓ ↑, shift+click; `esc` ends the range), else the cursor line. It is told the lines
   (numbered, the marked ones with `>`), in rendered Markdown the text, its section and the
   line in the source. `E` edits it in your `$EDITOR` in the terminal panel, `g` its plan's
-  coordinator.
-  Two modes: **Projects** (the plans' projects) and **Folders** (any folder: a path to click
+  coordinator. Images (png, jpg, gif, webp, avif, bmp, ico) are shown as a picture, fitted to
+  the view on a checkerboard, with their size in pixels; a click shows one at its own size.
+  Two modes: **Projects** (those with an active plan; the list's
+  switch, or `a` in it, adds the ones whose plans are all paused or closed) and **Folders** (any folder: a path to click
   up or type with ✎; it starts in your start folder, then where you left it; Settings ›
   Workspace: Files): the same tree, viewer, download, upload, delete, editor and shells,
   without the plans' marks and the coordinator.
+- **Shells:** terminals arranged as in herdr ([docs/shells-design.md](../../docs/shells-design.md)):
+  spaces on the left, tabs along the top, panes in a tab, a terminal in each. The **Agents**
+  space comes first and stays: the cockpit's terminals laid out for you, a tab per plan (its
+  coordinator left, its agents and shells on the right) or all in one tab (prefix `t`, or
+  Settings › Workspace: Shells); the shells of no plan, and any shell not in a pane of yours,
+  in its Shells tab. Your own spaces after it: a new tab or split opens a shell in the folder
+  of the pane it comes from; closing a pane ends its shell (asked first while a command
+  runs). Keys: the **prefix** `ctrl+b` (as in herdr; changeable in Settings), then `c` new
+  tab, `v` / `-` split right / down, `x` close, `z` zoom, `h j k l` move, `n p 1…9` tabs,
+  `shift+N` new space, `w` pick a space, `a` Agents, `r` resize, `shift+H J K L` and `{ }` change
+  places with a neighbour, `m` move the pane (to a tab, a space, Agents), `o` its own window, `?` all
+  of them; the prefix twice sends it to the terminal. Shells has no terminal panel: a
+  terminal you show (Needs you, `g`, the search) goes to its pane instead. **Its own window** (`⧉`, prefix `o`):
+  a popup window on the same address and sign-in (`/?ws=shells&window=shells`), so it works
+  through the SSH tunnel; meanwhile the main window's Shells tab says so, with "Bring back
+  here". A browser leaves a thin address line on it; installed as an app (the browser's
+  Install), atf-web's windows have no bars at all, and the app's menu (its dock or taskbar
+  icon) opens Shells in its own window directly. A pane dragged by its header goes beside another (its edge), changes places with it (its
+  middle), or into a tab, a space, a new tab or space, or back to Agents. A shell that exits closes its pane; the
+  last pane closes the tab, the last tab the space (as in herdr). Your
+  spaces are kept on the server, per user (`$XDG_STATE_HOME/atf/web/ws/shells/`): the same
+  from every browser.
+- **Kubernetes:** a cluster's resources as k9s shows them ([docs/k8s-design.md](../../docs/k8s-design.md)),
+  through atf-web's server (it runs `kubectl` with your kubeconfig: nothing but the one
+  tunnel port). The trail on top: context › namespace › what you drilled through › the kind
+  (each a menu or a link back). **Live tables**: watched, not polled; a row keeps its place
+  when it changes, a new one slides into its sorted place without moving what you read, a
+  deleted one stays a moment struck through. Keys (in the table): `:` a kind (`:pods`,
+  `:deploy kube-system`, `:svc`, `:ev`, `:ctx`, `:ns kube-system` straight into it, any kind or CRD;
+  Tab completes the kind, then its namespace or the context; `-A` all
+  namespaces), `/` a filter (`!text` without, `-l a=b` a label selector, `failing`), `⏎`
+  drill down (deployment › pods › containers › logs), `esc` up the trail, `[` / `]` back /
+  forward through what was shown (as k9s), `d` describe, `y` YAML (`m`
+  managedFields, `x` a secret decoded), `l` / `p` logs / the previous run's, `s` a shell (pods)
+  or scale (deployments), `r` restart, `e` edit, `ctrl+d` delete (`space` marks several),
+  `shift`+letter sort, `0` / `1…9` all or a recent namespace, `a` ask a coordinator (of the plan you choose: the workspace belongs to none), `t` a
+  note on a task, `?` all of them; the mouse works too (right click: a row's actions).
+  **Logs, shells, edits are terminals** of the session daemon: shown here, listed in the
+  terminal panel, `→ Shells` / `→ panel` to move one there. **Asked first**: delete, scale,
+  restart, edit say the context and the command; in contexts matching Settings › Kubernetes ›
+  "Type the name to confirm in" (`*prod*`) you type the name; "Read-only contexts" never
+  change; what your role does not allow (`kubectl auth can-i`) is dimmed. Switching context
+  here never changes your kubeconfig. **Several contexts at once**: tabs, one per context
+  (`:tab <context>`, `+`, the context menu; `{ }` previous / next, `:close`), each with its
+  own views, sign-in and failing pods (the workspace's badge: their sum), kept per user; or
+  side by side, a window of its own on one context (the context menu, `/?ws=k8s&ctx=<name>`).
+  **Signing in** (AKS with kubelogin, other exec plugins): kubelogin's device code shows in
+  a bar (open the link on your laptop, enter the code); `azurecli` mode works after one `az
+  login --use-device-code` (**Sign in in a terminal** runs it); `interactive` mode cannot
+  work over SSH and the context says so. Settings › Kubernetes › "Folders for kubectl's
+  helpers" when atf-web's PATH lacks kubelogin or az. Where you were (context, namespace,
+  kind) is kept on the server, per user.
 - **Yours:** a folder in `~/.config/atf/workspaces/`; how to write one (an agent can, from
   the guide alone): [docs/workspaces.md](../../docs/workspaces.md). Settings › Yours ›
   Workspaces lists them, with a switch each; a workspace's own settings (a URL, a token, …)

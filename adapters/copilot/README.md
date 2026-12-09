@@ -70,6 +70,29 @@ it was dispatched under (`atf dispatch --name`). Commands Copilot moves to the b
 stay "running" until they finish; a command waiting for your approval shows as
 "⧖ waiting for your approval".
 
+## Mode and allow all
+
+ATF starts Copilot with `--mode interactive`, whatever `defaultMode` your Copilot settings
+have: autopilot opens with a question (which permission policy?), which nobody answers for
+an agent. To change it, for the coordinator and the agents apart, in Settings › Yours ›
+Harness settings › copilot, or in `~/.config/atf/config.toml` (herdr: its plugin config,
+`[copilot]`):
+
+```toml
+[sessions.copilot]
+agent = { mode = "autopilot", allow_all = true }
+```
+
+- `allow_all = true` (off by default): `--allow-all`. Copilot runs every command, changes any
+  file and opens any URL without asking; no permission requests come.
+- `mode = "autopilot"` needs `allow_all`; without it ATF uses `interactive` and says so.
+- Only your own settings count, not a project's `.atf/config.toml`: a repository cannot
+  switch approvals off.
+
+`atf-copilot` in your own terminal passes neither: your Copilot settings apply (or `-- --mode …`).
+An agent that idles without having begun its task is not closed as finished: it is listed
+under Needs you, with its terminal.
+
 ## Permission requests
 
 When Copilot asks whether an agent may run a command (write a file, open a URL), the

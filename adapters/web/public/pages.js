@@ -172,6 +172,10 @@ function focusFact(p, t) {
 }
 
 function taskPage(tab, p) {
+  // long lists show their newest first; "show all N" shows the rest (kept while the page is open)
+  tab.all ??= {};
+  const shown = (list, key, n) => (tab.all[key] ? list : list.slice(0, n));
+  const more = (total, key, n) => (total > n && !tab.all[key] ? h('p', { class: 'meta' }, h('a', { onclick: () => ((tab.all[key] = true), ctx.refreshTab(tab)) }, `show all ${total}`)) : '');
   const st = p.st;
   const t = ctx.taskFull(p, tab.task); // with its history, notes, artifacts
   if (!t) return h('div', { class: 'page' }, h('h1', {}, tab.task), h('p', { class: 'meta' }, 'This task is gone from the plan.'));
@@ -240,20 +244,22 @@ function taskPage(tab, p) {
     out.push(
       sec(
         'Artifacts',
-        h('div', { class: 'rows' }, [...arts].reverse().slice(0, 12).map((a) => {
+        h('div', { class: 'rows' }, shown([...arts].reverse(), 'arts', 12).map((a) => {
           const rel = ['file', 'log'].includes(a.kind) ? inProject(a.git?.path ?? a.ref) : null;
           const link = a.kind === 'url' || a.kind === 'pr' ? h('a', { href: a.ref, target: '_blank', rel: 'noopener' }, a.ref) : rel ? h('a', { onclick: () => ctx.openFile(p, rel) }, a.ref) : a.ref;
           return h('div', { class: 'r' }, h('span', { class: 'dim' }, a.kind), h('span', { class: 'm' }, link, a.description ? h('span', { class: 'dim' }, ` — ${first(a.description, 100)}`) : ''), h('span', { class: 'dim' }, ago(a.ts)));
         })),
+        more(arts.length, 'arts', 12),
       ),
     );
   if (t.notes?.length) out.push(sec('Notes', ...notes(p, t.notes)));
-  const hist = [...(t.history ?? [])].reverse().slice(0, 15);
+  const hist = shown([...(t.history ?? [])].reverse(), 'hist', 15);
   if (hist.length)
     out.push(
       sec(
         'History',
         h('div', { class: 'rows' }, hist.map((x) => h('div', { class: 'r' }, h('span', { class: 'dim mono' }, new Date(x.ts).toLocaleTimeString()), h('span', { class: 'm' }, h('b', {}, ctx.whoOf(p, x.actor, x.person)), ' ', x.type === 'status' ? h('span', { class: `s-${x.to}` }, `→ ${String(x.to).replace('_', ' ')}`) : x.type, x.message ? h('span', { class: 'dim' }, `  ${first(x.message, 140)}`) : x.percent != null ? h('span', { class: 'dim' }, `  ${x.percent}%`) : x.assignee ? h('span', { class: 'dim' }, `  ${x.assignee}`) : ''), h('span', { class: 'dim' }, `${ago(x.ts)} ago`)))),
+        more(t.history?.length ?? 0, 'hist', 15),
       ),
     );
   return h('div', { class: 'page' }, out);
@@ -283,7 +289,7 @@ function planPage(tab, p) {
   for (const it of p.attention?.mine ?? []) {
     if (it.kind === 'coordinator-question') out.push(h('div', { class: 'card ask' }, h('h3', {}, 'Question for you'), prose(it.message), h('p', { class: 'meta' }, `${ctx.whoOf(p, it.actor)} · ${ago(it.ts)} ago`), h('div', { class: 'toolbar' }, btn({ label: 'Answer', primary: true, run: () => compose(tab, it.question ? 'answer-question' : 'plan-note', p, null, 'Your answer, for the coordinator', { button: 'Send answer', id: it.question }) }), it.question ? btn({ label: 'Drop', run: () => compose(tab, 'drop-question', p, null, 'Drop it: why does it no longer need an answer? (for the coordinator)', { button: 'Drop', id: it.question }) }) : '')));
     if (it.kind === 'plan-reply') out.push(h('div', { class: 'card review' }, h('h3', {}, 'The coordinator answered'), prose(it.message), h('p', { class: 'meta' }, `${ctx.whoOf(p, it.actor)} · ${ago(it.ts)} ago`), h('div', { class: 'toolbar' }, btn({ label: 'Seen', primary: true, run: () => ctx.act('plan-seen', p).then((ok) => ok && ctx.refreshTab(tab)) }), btn({ label: 'Reply', run: () => compose(tab, 'plan-note', p, null, 'Your message, for the coordinator', { button: 'Send' }) }))));
-    if (it.kind === 'finished') out.push(h('div', { class: 'card review' }, h('h3', {}, 'All tasks finished'), h('p', {}, 'Every task is done, failed or cancelled. Close the plan when you are satisfied.')));
+    if (it.kind === 'finished') out.push(h('div', { class: 'card review' }, h('h3', {}, 'All tasks finished'), h('p', {}, 'Every task is done, failed or cancelled. Close the plan when you are satisfied, or ask its coordinator for more.')));
     if (it.kind === 'no-coordinator') out.push(h('div', { class: 'card fail' }, h('h3', {}, 'No coordinator runs'), h('p', {}, 'Nobody decides or starts anything for this plan. Start its coordinator: it resumes its last session, or starts fresh from the plan checkpoint.')));
   }
   if (p.open)

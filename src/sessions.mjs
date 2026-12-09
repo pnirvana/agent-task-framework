@@ -160,6 +160,9 @@ export function sessionStatus(x) {
   if (x.exited) return { status: 'done', since: x.lastOutput };
   const m = x.meta || {};
   const reported = m.root && m.plan && m.actor ? readAgentStatus(m.root, m.plan, m.actor) : null;
+  // opencode 2 writes its state too, but idle while a command of the agent runs in the
+  // background (it goes on when that ends): ATF's plugin, when it reports, knows better
+  if (reported && x.appState?.app === 'opencode') return { status: reported.status, since: Date.parse(reported.since) };
   const said = [reported && { status: reported.status, since: Date.parse(reported.since) }, x.appState && STATES[x.appState.state] && { status: STATES[x.appState.state], since: x.appState.at }].filter(Boolean);
   if (said.length) return said.sort((a, b) => b.since - a.since)[0];
   const quiet = Date.now() - x.lastOutput;
@@ -167,7 +170,7 @@ export function sessionStatus(x) {
 }
 
 /** A session as the launcher's agent: {name, actor, handle, role, task, plan, kind, status, since}. */
-export const sessionAgent = (x) => ({ name: x.meta?.name || x.name, actor: x.meta?.actor || x.meta?.name || x.name, handle: x.id, workspace: null, role: x.meta?.role || null, task: x.meta?.task || null, focus: x.meta?.focus || null, plan: x.meta?.plan || null, kind: x.meta?.kind || null, model: x.meta?.model || null, thinking: x.meta?.thinking || null, exited: !!x.exited, code: x.code ?? null, ...sessionStatus(x) });
+export const sessionAgent = (x) => ({ name: x.meta?.name || x.name, actor: x.meta?.actor || x.meta?.name || x.name, handle: x.id, workspace: null, role: x.meta?.role || null, task: x.meta?.task || null, focus: x.meta?.focus || null, plan: x.meta?.plan || null, kind: x.meta?.kind || null, model: x.meta?.model || null, thinking: x.meta?.thinking || null, exited: !!x.exited, code: x.code ?? null, started: x.started ?? null, ...sessionStatus(x) });
 
 /**
  * The daemon's sessions as a liveness source of src/attention.mjs, from a session list

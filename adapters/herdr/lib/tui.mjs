@@ -1144,7 +1144,7 @@ function runMain({ root: initialRoot, popup = false, targetPane = null, spawnCmd
       const last = tail && [...tail].reverse().find((l) => l.trim());
       return last ? last.trim() : it.kind === 'prompt' ? 'waits at a prompt in its terminal' : 'finished its turn and waits for your input';
     }
-    if (it.kind === 'finished') return it.st.status_message || 'all tasks are finished: close the plan (c)';
+    if (it.kind === 'finished') return it.st.status_message || 'all tasks are finished: give it more work (r), or close the plan (c)';
     if (it.kind === 'coordinator-question' || it.kind === 'plan-reply') return it.message;
     if (it.kind === 'no-coordinator') return `nothing gets decided or started: s resumes the coordinator${it.st.session ? ' (its last session)' : ''}, S starts a fresh one`;
     if (it.kind === 'stale') return it.message;
@@ -1197,7 +1197,8 @@ function runMain({ root: initialRoot, popup = false, targetPane = null, spawnCmd
     const inputs = p.st.order.filter((id) => p.st.tasks[id].human_input?.length).length + (p.st.human_input?.length ? 1 : 0);
     const qtext = W >= 100 ? [...q].map(([k, n]) => `${n} ${{ review: 'review', question: 'question', failed: 'failed', stale: 'stalled', 'your-review': 'review' }[k] ?? k}${n > 1 && k !== 'failed' ? 's' : ''}`).join(', ') : qn ? String(qn) : '';
     const finished = p.st.order.every((id) => p.st.tasks[id].children.length || TERMINAL.has(p.st.tasks[id].status));
-    const [cs, cc] = finished ? ['', ''] : coordState(a);
+    // (finished, but its coordinator works: it may be adding the next tasks)
+    const [cs, cc] = finished && a.coord.live?.agent_status !== 'working' ? ['', ''] : coordState(a);
     // the agents with open work (not the coordinator): working / idle / not running
     const ag = { working: 0, blocked: 0, idle: 0, off: 0 };
     for (const who of sum.agents) {
@@ -1306,7 +1307,7 @@ function runMain({ root: initialRoot, popup = false, targetPane = null, spawnCmd
     const st = p.st;
     const leaves = st.order.map((id) => st.tasks[id]).filter((t) => !t.children.length);
     if (!leaves.length) return 'no tasks yet';
-    if (leaves.every((t) => TERMINAL.has(t.status))) return 'all tasks finished';
+    if (leaves.every((t) => TERMINAL.has(t.status))) return `all tasks finished${st.status === 'active' && a.coord.live?.agent_status === 'working' ? ': the coordinator is at work on what comes next' : ''}`;
     if (st.status === 'paused') return 'paused';
     const n = (f) => leaves.filter(f).length;
     const bits = [];
@@ -1352,9 +1353,11 @@ function runMain({ root: initialRoot, popup = false, targetPane = null, spawnCmd
       sec = 'todos';
       // folded by default to one line; what arrived since the human last looked shows there
       const seen = todosSeen();
-      const newer = (it) => !seen || (it.ts || '') > seen;
-      const fresh = todos.filter(newer).sort((x, y) => (y.ts || '').localeCompare(x.ts || ''));
-      const isNew = (it) => !ui.todos.since || (it.ts || '') > ui.todos.since;
+      // (new, or changed by others since: more information on it counts as news too)
+      const at = (it) => it.changed || it.ts || '';
+      const newer = (it) => !seen || at(it) > seen;
+      const fresh = todos.filter(newer).sort((x, y) => at(y).localeCompare(at(x)));
+      const isNew = (it) => !ui.todos.since || at(it) > ui.todos.since;
       L.push([]);
       add({ type: 'section', sec: 'todos', items: todos, fresh, k: 'todos#header' }, (sel) => todosHeader(todos, fresh, W, sel));
       if (ui.todos.open) for (const it of todos) {
@@ -1641,7 +1644,7 @@ function runMain({ root: initialRoot, popup = false, targetPane = null, spawnCmd
       lab('? plan', 'red bold', 'the coordinator asks you about the whole plan (r answers)'),
       lab('◎ review', 'magenta bold', 'a task asks you to review it (a approve, x change request)'),
       lab('? input', 'yellow bold', 'a coordinator waits in its prompt (not shown for one its harness wakes: pi, Copilot)'),
-      lab('● finished', 'green', 'all tasks of a plan are finished (c closes the plan)'),
+      lab('● finished', 'green', 'all tasks of a plan are finished and its coordinator adds no more (c closes the plan)'),
       T('Questions, failed or stalled tasks and the coordinator’s reviews are listed here only'),
       T('when no coordinator is running for the plan; otherwise the plan row says "N queued".'),
       T('YOUR TASKS: things only you can do (tell a team, request access), with what waits on'),

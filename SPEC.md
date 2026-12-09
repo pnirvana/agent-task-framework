@@ -391,6 +391,10 @@ agent): tasks in `review`, question-blocks (blocked without `on` and not yet ans
 whose tasks are all finished. Each item says `for` whom (`human`, `coordinator`, or a
 named reviewer); frontends show the human's, and the coordinator's too while no
 coordinator runs. Oldest first. Frontends may add harness signals (e.g. stalled agents).
+The finished plan is held back while its coordinator may still add tasks (the next ones
+often depend on the last result): while it works, for 15 s after it went idle or the plan
+changed, and while a question to the human or the human's input is open (`closeDue` in
+`src/attention.mjs`). Without a running coordinator it shows at once.
 `planSummary(plan)` gives the per-plan row for overviews. CLI: `atf plans [--all]`,
 `atf inbox [--all]`, `atf projects`.
 
@@ -646,7 +650,8 @@ atf plan status completed --relay "yes, close it" -m "<summary>"   # closing the
 
 Closing a plan (`completed`, `failed`, `cancelled`) is the human's decision: an agent
 (the coordinator) is refused without `--relay` and asks instead; `atf wait` reports a
-plan whose tasks are all finished as "ask the human whether to close the plan". The
+plan whose tasks are all finished as "add the next tasks if the results call for more,
+else ask the human whether to close the plan". The
 human closes it directly too (board `c`, or the CLI as `human`).
 
 - The event's actor stays the coordinator (it wrote it); `data.relayed = {from: "human",
@@ -835,9 +840,10 @@ without asking the agent and without spending its tokens.
      (`tool.execution_start`, `tool.shell_output`, `tool.execution_complete`; a command
      moved to the background ends with its `shell_completed` notification or a
      `read_bash` result);
-   - opencode: the plugin `adapters/opencode/atf.mjs` (`message.part.updated` tool parts:
-     `metadata.output` while running, `metadata.exit` and `outputPath` at the end), loaded
-     into the opencode agents atf-herdr starts through `OPENCODE_CONFIG_CONTENT`.
+   - opencode: the plugin `adapters/opencode/`, loaded into the opencode agents ATF starts
+     through `OPENCODE_CONFIG_CONTENT`. opencode 2: `session.tool.called`, `shell.created`
+     (its output file) and `shell.exited`, also for commands in the background; opencode 1:
+     `message.part.updated` tool parts (`metadata.output`, `metadata.exit`, `outputPath`).
 
    Subagents inside one agent process (Copilot's background subagents, opencode's child
    sessions) are attributed by the ATF name they use: Copilot's subagent display name
@@ -942,7 +948,7 @@ GitLab server for trying it).
 ### 14.7 Not yet
 
 - Hooks for claude and codex (their own hook mechanisms; the same observer).
-- An opencode coordinator adapter (wake, peek); opencode works as a subagent kind today.
+- A peek at what waits for you next to opencode's chat (its wake exists).
 - Retention: run outputs stay under `<plan>/live/runs/` until the plan directory is removed.
 - More built-in kinds (gradle test reports, coverage).
 

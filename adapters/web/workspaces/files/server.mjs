@@ -80,14 +80,15 @@ export default function routes(atf) {
       }
     },
     /**
-     * GET image?root|folder&path: an image of the project, to show in a rendered document.
-     * Raster images only (an SVG opened on its own could run script in the page).
+     * GET image?root|folder&path: an image of the project, shown in a rendered document and
+     * as the preview of an image file. Raster images only (an SVG opened on its own could run
+     * script in the page).
      */
     'GET image': (q) => {
       const { dir: proj } = place(q);
       const real = inside(proj, q.path);
-      const type = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' }[path.extname(real).slice(1).toLowerCase()];
-      if (!type) throw Object.assign(new Error('not an image (png, jpg, gif, webp)'), { status: 415 });
+      const type = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif', bmp: 'image/bmp', ico: 'image/x-icon' }[path.extname(real).slice(1).toLowerCase()];
+      if (!type) throw Object.assign(new Error('not an image (png, jpg, gif, webp, avif, bmp, ico)'), { status: 415 });
       if (!fs.statSync(real, { throwIfNoEntry: false })?.isFile()) throw Object.assign(new Error(`no file ${q.path}`), { status: 404 });
       return { $file: real, name: path.basename(real), type, inline: true };
     },

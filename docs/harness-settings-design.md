@@ -37,6 +37,11 @@ in pi, `sonnet` in Claude Code): every model setting belongs to one harness.
   Code `--effort`, codex `-c model_reasoning_effort=…`; opencode has none (ignored, with a
   note). Levels are checked against the harness's list. Applied on fresh starts and resumes.
 
+- **Mode and allow all** (Copilot: `mode`, `allow_all`, per role; `modeArgs`): from the
+  launcher's config only, not the project's or the plan's. `--mode interactive` is always
+  passed unless set otherwise: with autopilot as Copilot's own default an agent stopped at
+  its opening question, idle, and was closed as finished.
+
 - A recorded session of another harness is not resumed: the agent starts fresh (from the
   checkpoint), as for a harness that cannot resume.
 

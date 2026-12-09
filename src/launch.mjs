@@ -31,8 +31,10 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { TERMINAL, HUMAN, attentionFor, launchPlan, focusesOf, holdWithParts, partsSaid } from './core.mjs';
+import { notBegun } from './attention.mjs';
 import { listPlanIds, loadPlan, transact, skillInstalled, resolveActor, hasLiveWaiter } from './store.mjs';
 import { resolveAgentDef, piArgsForAgent } from './agents.mjs';
 import { SKILL_DIR, buildPrompt, coordinatorPrompt } from './prompts.mjs';
@@ -62,22 +64,37 @@ export const ATF_BIN = path.resolve(HERE, '../bin');
 export { SKILL_DIR, buildPrompt, coordinatorPrompt };
 const WAKE_EXT = path.resolve(HERE, '../adapters/pi/atf.ts');
 const LIVE_EXT = path.resolve(HERE, '../adapters/pi/atf-live.ts');
-const OPENCODE_PLUGIN = path.resolve(HERE, '../adapters/opencode/atf.mjs');
+const OPENCODE_DIR = path.resolve(HERE, '../adapters/opencode');
 
 /**
- * opencode's extra config for agents ATF starts: the ATF plugin (live view, SPEC §14),
- * merged into an OPENCODE_CONFIG_CONTENT the user may already have.
+ * Your own OPENCODE_CONFIG_CONTENT, as text ('' for none). An opencode coordinator starts its
+ * agents from its own environment, where that variable is the one ATF made for it (with its
+ * model): yours is kept beside it, in ATF_OPENCODE_CONFIG.
  */
-function opencodeConfig() {
+const ownOpencodeConfig = () => process.env.ATF_OPENCODE_CONFIG ?? process.env.OPENCODE_CONFIG_CONTENT ?? '';
+/**
+ * opencode's extra config for agents ATF starts, merged into your own: the ATF plugin (live
+ * view, SPEC §14; the wake). opencode 2: also the model (it has no --model), and its plugins
+ * stay loaded however long it idles (after an hour it would unload them, and nothing would
+ * wake the coordinator).
+ */
+function opencodeConfig(v1, { model } = {}) {
   let cfg = {};
   try {
-    cfg = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}') || {};
+    cfg = JSON.parse(ownOpencodeConfig() || '{}') || {};
   } catch {}
-  const plugin = `file://${OPENCODE_PLUGIN}`;
-  return JSON.stringify({ ...cfg, plugin: [...new Set([...(Array.isArray(cfg.plugin) ? cfg.plugin : []), plugin])] });
+  const add = (list, x) => [...new Set([...(Array.isArray(list) ? list : []), x])];
+  if (v1) return JSON.stringify({ ...cfg, plugin: add(cfg.plugin, `file://${OPENCODE_DIR}/atf.mjs`) });
+  return JSON.stringify({ ...cfg, plugins: add(cfg.plugins, OPENCODE_DIR), experimental: { ...(cfg.experimental || {}), location_idle_timeout: false }, ...(model ? { model } : {}) });
 }
-/** A kind's extra environment (`env` in its config), placeholders filled in. */
-export const kindEnv = (kindCfg) => Object.fromEntries(Object.entries(kindCfg.env || {}).map(([k, v]) => [k, String(v).replace('{opencodeConfig}', () => opencodeConfig())]));
+/** A kind's extra environment (`env` in its config), placeholders filled in; `run`: {model, agent}. */
+export const kindEnv = (kindCfg, run = {}) =>
+  Object.fromEntries(
+    Object.entries(kindCfg.env || {}).map(([k, v]) => [
+      k,
+      String(v).replace(/\{(opencodeConfig|opencode1Config|ownOpencodeConfig|agent)\}/g, (_, x) => (x === 'agent' ? run.agent || '' : x === 'ownOpencodeConfig' ? ownOpencodeConfig() : opencodeConfig(x === 'opencode1Config', run))),
+    ]),
+  );
 
 /**
  * Per agent kind: extra args to start fresh, args to resume a session, and whether the
@@ -101,16 +118,33 @@ export const AGENT_KINDS = {
   // GitHub Copilot CLI: ATF picks the session id ({newsession}) and records it. The
   // coordinator is woken by the ATF Copilot extension (atf-copilot install), which reads
   // ATF_WAKE from the environment (wakeEnv): an extension cannot set the agent's env.
-  copilot: { agentDef: ['--agent', '{agent}'], start: ['--experimental', '--session-id', '{newsession}'], resume: ['--experimental', '--resume', '{session}'], prompt: ['-i', '{prompt}'], wakeEnv: true, nativeSkill: true, model: ['--model', '{model}'], thinking: ['--reasoning-effort', '{thinking}'], levels: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] },
+  // mode / modes (the first is the default) and allowAll: modeArgs below.
+  copilot: { agentDef: ['--agent', '{agent}'], start: ['--experimental', '--session-id', '{newsession}'], resume: ['--experimental', '--resume', '{session}'], prompt: ['-i', '{prompt}'], wakeEnv: true, nativeSkill: true, mode: ['--mode', '{mode}'], modes: ['interactive', 'autopilot'], allowAll: ['--allow-all'], model: ['--model', '{model}'], thinking: ['--reasoning-effort', '{thinking}'], levels: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] },
   codex: { start: [], resume: ['resume', '{session}'], prompt: ['{prompt}'], model: ['-m', '{model}'], thinking: ['-c', 'model_reasoning_effort={thinking}'], levels: ['minimal', 'low', 'medium', 'high'] },
-  // opencode: the ATF plugin (live view; the coordinator's wake, which reads ATF_WAKE from
-  // the environment: wakeEnv) through its config env; sessions are opencode's own ids (not
-  // known at start): agents start fresh from the task's checkpoint
-  opencode: { agentDef: ['--agent', '{agent}'], start: [], env: { OPENCODE_CONFIG_CONTENT: '{opencodeConfig}' }, prompt: ['--prompt', '{prompt}'], wakeEnv: true, nativeSkill: true, model: ['--model', '{model}'] },
+  // opencode 2: a server of its own (--standalone), so that the ATF plugin and the agent's
+  // commands have this agent's environment, not the one of the server all opencodes share. The
+  // plugin (live view; the coordinator's wake, which reads ATF_WAKE: wakeEnv) and the model come
+  // through its config env, the agent definition through the plugin (ATF_OPENCODE_AGENT): no
+  // flags for them. ATF picks the session id (sessionPrefix), as for Copilot. opencode 1: below.
+  opencode: { agentDef: [], start: ['--standalone', '--session', '{newsession}'], resume: ['--standalone', '--session', '{session}'], sessionPrefix: 'ses_', env: { OPENCODE_CONFIG_CONTENT: '{opencodeConfig}', ATF_OPENCODE_CONFIG: '{ownOpencodeConfig}', ATF_OPENCODE_AGENT: '{agent}' }, prompt: ['--prompt', '{prompt}'], wakeEnv: true, nativeSkill: true, model: [] },
 };
+
+// opencode 1 (until 1.19): its own flags for the agent and the model, its own plugin format;
+// session ids are its own, not known at start: agents start fresh from the task's checkpoint
+const OPENCODE_1 = { agentDef: ['--agent', '{agent}'], start: [], env: { OPENCODE_CONFIG_CONTENT: '{opencode1Config}', ATF_OPENCODE_CONFIG: '{ownOpencodeConfig}' }, prompt: ['--prompt', '{prompt}'], wakeEnv: true, nativeSkill: true, model: ['--model', '{model}'] };
+/** Is the installed opencode a version 1? (`1.19.6`; version 2 says `opencode v2.4.6`) */
+function opencode1() {
+  const r = spawnSync('opencode', ['--version'], { encoding: 'utf8', timeout: 5000 });
+  return /^(?:opencode )?v?1\./m.test(r.stdout || '');
+}
 
 export function agentKinds(backend) {
   return { ...AGENT_KINDS, ...(backend.config().agents || {}) };
+}
+/** How to start `kind`: your config's, else ATF's (for the opencode installed); undefined: unknown. */
+export function kindConfig(backend, kind) {
+  const own = backend.config().agents?.[kind];
+  return own || (kind === 'opencode' && opencode1() ? OPENCODE_1 : AGENT_KINDS[kind]);
 }
 const defaultKind = (backend, root = null) => process.env.ATF_AGENT_KIND || launcherConfig(backend, root).agent_kind || 'pi';
 
@@ -164,6 +198,28 @@ export function harnessArgs(kindCfg, kind, { model, thinking }, say = (m) => pro
     if (kindCfg.thinking) out.push(...kindCfg.thinking.map((a) => a.replace('{thinking}', thinking)));
     else say(`${kind} takes no thinking level: "${thinking}" is not passed`);
   }
+  return out;
+}
+
+/**
+ * A harness's arguments for the mode it runs in and for allowing everything (Copilot), from
+ * your config's [sessions.<kind>] (herdr: [<kind>]) coordinator / agent: {mode, allow_all}.
+ * The mode is always passed: the harness's own default may be one that opens with a
+ * question (Copilot's autopilot asks for the permission policy, and reports idle meanwhile),
+ * which nobody answers for an agent. Autopilot therefore needs allow_all. `cfg` is the
+ * launcher's own, never the project's: a repository must not switch approvals off.
+ */
+export function modeArgs(kindCfg, kind, { mode, allow_all } = {}, say = (m) => process.stderr.write(`atf: note: ${m}\n`)) {
+  const out = [];
+  const all = allow_all === true && !!kindCfg.allowAll;
+  if (kindCfg.mode) {
+    const dflt = kindCfg.modes[0];
+    let m = mode || dflt;
+    if (!kindCfg.modes.includes(m)) say(`${kind}: unknown mode "${m}" (${kindCfg.modes.join(', ')}): ${dflt}`), (m = dflt);
+    if (m === 'autopilot' && !all) say(`${kind}: autopilot needs allow_all = true (it would stop at a question first): ${dflt}`), (m = dflt);
+    out.push(...kindCfg.mode.map((a) => a.replace('{mode}', m)));
+  }
+  if (all) out.push(...kindCfg.allowAll);
   return out;
 }
 
@@ -286,8 +342,12 @@ function runArgs(backend, s, kind, kindCfg, role, agent, cwd, over = {}, root = 
     }
     if (def?.model && !taskModel) set.model = null; // the definition's own model decides
   }
-  return { args: [...harnessArgs(kindCfg, kind, set), ...defArgs], model: set.model, thinking: set.thinking };
+  const own = backend.config()?.[kind]?.[role];
+  return { args: [...modeArgs(kindCfg, kind, own), ...harnessArgs(kindCfg, kind, set), ...defArgs], model: set.model, thinking: set.thinking };
 }
+
+/** A session id ATF picks: a UUID, or what the kind takes (`sessionPrefix`: opencode's ses_…). */
+const newSessionId = (kindCfg) => (kindCfg.sessionPrefix ? kindCfg.sessionPrefix + crypto.randomUUID().replaceAll('-', '') : crypto.randomUUID());
 
 /** Fill a kind's placeholders. */
 const fill = (list, vals) => list.map((a) => a.replace(/\{(skill|session|newsession|wake|live)\}/g, (_, k) => vals[k] ?? ''));
@@ -347,7 +407,7 @@ export function launchAgent({ backend, root, planId, taskId, name, kind, agent, 
   const running = backend.agents(root).get(name);
   if (running) throw new Error(`agent "${name}" is still running (${running.handle}, ${running.status}); wait until it ends, or pass another --name`);
   kind = kind || planKind(s) || defaultKind(backend, root);
-  const kindCfg = agentKinds(backend)[kind] || { start: [] };
+  const kindCfg = kindConfig(backend, kind) || { start: [] };
   const isPackage = target.children.length > 0;
   // the leaf the agent starts on: the task itself, or the next ready leaf of the package
   const leaf = isPackage
@@ -381,8 +441,8 @@ export function launchAgent({ backend, root, planId, taskId, name, kind, agent, 
   else if (s.task_dirs) note(`${target.id} has no task directory: its agent starts in the project folder. If it changes code: atf workspace ${target.id} --repo <repository>`);
   const run = runArgs(backend, s, kind, kindCfg, 'agent', agent, cwd, over, root);
 
-  const env = agentEnv(backend, root, { ATF_PLAN: planId, ATF_ACTOR: name, ATF_ROLE: 'subagent', ATF_LIFECYCLE: lifecycle(backend), ...kindEnv(kindCfg) });
-  const newSession = crypto.randomUUID();
+  const env = agentEnv(backend, root, { ATF_PLAN: planId, ATF_ACTOR: name, ATF_ROLE: 'subagent', ATF_LIFECYCLE: lifecycle(backend), ...kindEnv(kindCfg, { model: run.model, agent }) });
+  const newSession = newSessionId(kindCfg);
   const kindArgs = [...withoutSkill(mode === 'resume' ? kindCfg.resume : kindCfg.start || []), ...(kindCfg.agent || [])];
   const known = mode === 'resume' ? session : kindArgs.includes('{newsession}') ? newSession : null;
   const args = [...fill(kindArgs, { skill: SKILL_DIR, session, newsession: newSession, live: LIVE_EXT }), ...run.args, ...extraArgs];
@@ -448,7 +508,7 @@ export function launchCoordinator({ backend, root, planId, fresh = false, kind, 
   kind = kind || planKind(s) || (prev?.plan === planId && prev?.kind) || defaultKind(backend, root);
   // the agent definition it ran with last time, unless another is asked for (none: '')
   agent = agent ?? (prev?.plan === planId ? prev.agent : null) ?? null;
-  const kindCfg = agentKinds(backend)[kind] || { start: [] };
+  const kindCfg = kindConfig(backend, kind) || { start: [] };
   let running = runningCoordinator(backend, root, s, name);
   // the backend decides where it goes (herdr: the plan's workspace, a pane left over)
   const where = backend.coordinatorPlace ? backend.coordinatorPlace({ root, planId, s, name, prev, running, place }) : { running };
@@ -476,12 +536,12 @@ export function launchCoordinator({ backend, root, planId, fresh = false, kind, 
     sleepMs(2000); // let it end its turn
     backend.close(running.handle);
   }
-  const env = agentEnv(backend, root, { ATF_PLAN: planId, ATF_ACTOR: name, ATF_ROLE: 'coordinator', ATF_AGENT_KIND: kind, ...(ft ? { ATF_FOCUS: ft.id } : {}), ...kindEnv(kindCfg) }); // its agents: in its harness when the plan names none
+  const env = agentEnv(backend, root, { ATF_PLAN: planId, ATF_ACTOR: name, ATF_ROLE: 'coordinator', ATF_AGENT_KIND: kind, ...(ft ? { ATF_FOCUS: ft.id } : {}), ...kindEnv(kindCfg, { model: run.model, agent }) }); // its agents: in its harness when the plan names none
   // a harness whose wake extension cannot set the agent's env (Copilot): the arm file is set here
   if (kindCfg.wakeEnv) env.ATF_WAKE = path.join(backend.stateDir(), `wake-${planId}.json`);
   // agent names are unique per backend instance: another project may have a "coordinator"
   const hname = backend.nameTaken(name) ? `${name}-${s.id.slice(-4)}` : name;
-  const newSession = crypto.randomUUID();
+  const newSession = newSessionId(kindCfg);
   const kindArgs = [...withoutSkill(mode === 'resume' ? kindCfg.resume : kindCfg.start || []), ...(kindCfg.coordinator || [])];
   const args = [...fill(kindArgs, { skill: SKILL_DIR, session: mode === 'resume' ? ses.ref : '', newsession: newSession, wake: WAKE_EXT }), ...run.args];
   const opened = backend.open({ role: 'coordinator', name: hname, actor: name, label: ft ? `${ft.id}: ${ft.title}` : `plan: ${s.title}`, kind, kindCfg, model: run.model, thinking: run.thinking, args, env, cwd: path.dirname(root), root, place: where, ...(ft ? { focus: ft.id } : {}) });
@@ -525,13 +585,13 @@ function baseCoordinator(s, root) {
 export function launchNewCoordinator({ backend, root, place = {}, kind, agent, model, thinking, prompt = null }) {
   const name = coordinatorName();
   kind = kind || defaultKind(backend, root);
-  const kindCfg = agentKinds(backend)[kind] || { start: [] };
-  const newSession = crypto.randomUUID();
+  const kindCfg = kindConfig(backend, kind) || { start: [] };
+  const newSession = newSessionId(kindCfg);
   const kindArgs = withoutSkill([...(kindCfg.start || []), ...(kindCfg.coordinator || [])]);
   const run = runArgs(backend, null, kind, kindCfg, 'coordinator', agent, path.dirname(root), { model, thinking }, root);
   const args = [...fill(kindArgs, { skill: SKILL_DIR, newsession: newSession, wake: WAKE_EXT }), ...run.args];
   const hname = backend.nameTaken(name) ? `${name}-${crypto.randomUUID().slice(0, 4)}` : name;
-  const env = newCoordinatorEnv(backend, root, kind);
+  const env = newCoordinatorEnv(backend, root, kind, { model: run.model, agent });
   // as a plan's coordinator (launchCoordinator): its arm file, which its `atf wait` arms with
   // the plan it creates (a harness whose extension cannot set the agent's env: Copilot)
   if (kindCfg.wakeEnv) env.ATF_WAKE = path.join(backend.stateDir(), `wake-new-${newSession}.json`);
@@ -547,10 +607,11 @@ export function launchNewCoordinator({ backend, root, place = {}, kind, agent, m
  * Its environment: a coordinator of whatever plan it creates in `root`. ATF_AGENT_KIND: its
  * harness, so the plan it creates is one (`atf plan new`) and its agents run in it.
  */
-export const newCoordinatorEnv = (backend, root, kind) => {
+export const newCoordinatorEnv = (backend, root, kind, run = {}) => {
   kind = kind || defaultKind(backend, root);
-  const kindCfg = agentKinds(backend)[kind] || {};
-  return agentEnv(backend, root, { ATF_ACTOR: coordinatorName(), ATF_ROLE: 'coordinator', ATF_AGENT_KIND: kind, ...kindEnv(kindCfg) });
+  run = { model: harnessSettings(backend, null, kind, 'coordinator', {}, root).model, ...run };
+  const kindCfg = kindConfig(backend, kind) || {};
+  return agentEnv(backend, root, { ATF_ACTOR: coordinatorName(), ATF_ROLE: 'coordinator', ATF_AGENT_KIND: kind, ...kindEnv(kindCfg, run) });
 };
 
 /**
@@ -699,6 +760,13 @@ function sweepLocked(backend, root, load) {
       }
       // finished, blocked or submitted: it ends; only agents ATF launched are closed
       if (!rec || lifecycle(backend) !== 'ephemeral') continue;
+      // idle without having begun: not finished, it waits for something in its terminal (a
+      // question its harness opens with); it stays, and is listed under Needs you (attention.mjs)
+      if (notBegun(s, actor.id, rec.launchedAt)) {
+        rec.idleSince = null;
+        pending = true;
+        continue;
+      }
       if (!rec.idleSince) {
         rec.idleSince = now;
         pending = true;

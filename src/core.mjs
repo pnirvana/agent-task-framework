@@ -374,6 +374,10 @@ function foldInto(plan, events) {
       case 'task.updated':
         Object.assign(t, pick(d, TASK_FIELDS));
         if ('reviewer' in d) t.reviewer_person = d.reviewer === HUMAN ? (ev.actor?.person ?? null) : null;
+        // someone else changed it (the human's own tasks show it: more information came)
+        if (entry.actor !== HUMAN) t.edited = { ts: ev.ts, actor: entry.actor };
+        // a person's change (a shared plan: news for the task's person when it is someone else)
+        else if (entry.person) (t.edited_by ??= {})[entry.person] = ev.ts;
         break;
       case 'task.assigned':
         t.assignee = d.assignee ?? null;
@@ -787,7 +791,8 @@ export function focusesOf(plan, person = null, except = null) {
  * review, question-blocks (blocked without `on`), failed tasks, open plan questions for
  * the human, and a plan whose work is all finished but which is still open. Each item
  * says `for` whom: 'human' or 'coordinator' (or a named reviewer). Oldest first.
- * Harness-specific signals (e.g. stalled agents) are added by frontends.
+ * Harness-specific signals (e.g. stalled agents) are added by frontends; they also hold
+ * `finished` back while the coordinator may still add tasks (closeDue in attention.mjs).
  */
 export function driverInbox(plan) {
   // `for`: who acts on the item. Frontends show the human's items as "needs you", and the
@@ -825,7 +830,7 @@ export function driverInbox(plan) {
   for (const r of plan.replies ?? []) items.push({ kind: 'plan-reply', for: 'human', ...(r.person ? { person: r.person } : {}), task: null, ts: r.ts, actor: r.actor, message: r.message });
   const leaves = plan.order.filter((id) => !plan.tasks[id].children.length);
   if (plan.status === 'active' && leaves.length && leaves.every((id) => TERMINAL.has(plan.tasks[id].status)) && !plan.order.some((id) => plan.tasks[id].status === 'review') && !plan.open_team_questions?.length)
-    items.push({ kind: 'finished', for: 'human', task: null, ts: plan.updated_at, actor: null, message: 'all tasks finished; close the plan' });
+    items.push({ kind: 'finished', for: 'human', task: null, ts: leaves.map((id) => plan.tasks[id].finished_at ?? '').sort().pop() || plan.updated_at, actor: null, message: 'all tasks finished: give it more work, or close the plan' });
   return items.sort((a, b) => (a.ts || '').localeCompare(b.ts || ''));
 }
 
@@ -853,7 +858,15 @@ export function personTasks(plan) {
     if (t.children.length || !(t.owner === HUMAN || person) || TERMINAL.has(t.status) || t.status === 'review') continue;
     const waiting = plan.order.filter((x) => plan.tasks[x].waiting_on?.includes(id) || (plan.tasks[x].status === 'blocked' && plan.tasks[x].blocked_on.includes(id)));
     const since = [...t.history].reverse().find((h) => h.type === 'assigned')?.ts ?? t.created_at;
-    items.push({ kind: 'your-task', for: 'human', owner: t.owner, ...(person ? { person } : {}), task: id, ts: since, actor: t.created_by, message: t.description || t.title, waiting });
+    // what others added since (more information, asked for or not): its description or
+    // criteria changed, a note, an artifact; `changed` is when the latest came
+    // others: an agent or coordinator, or another person (a shared plan: each writes as `human`)
+    const other = (x) => x.actor !== HUMAN || !!(person && x.person && x.person !== person);
+    const notes = t.notes.filter((n) => other(n) && !['seen', 'checkpoint'].includes(n.kind));
+    const byOthers = Object.entries(t.edited_by ?? {}).filter(([who]) => person && who !== person).map(([, ts]) => ts);
+    const later = [t.edited?.ts, ...byOthers, notes.at(-1)?.ts, t.artifacts.filter(other).at(-1)?.ts].filter((x) => x && x > since);
+    const changed = later.sort().pop() ?? null;
+    items.push({ kind: 'your-task', for: 'human', owner: t.owner, ...(person ? { person } : {}), task: id, ts: since, changed, actor: t.created_by, message: t.description || t.title, waiting, notes: notes.slice(-5).map((n) => ({ ts: n.ts, actor: n.actor, message: n.message })) });
   }
   return items;
 }

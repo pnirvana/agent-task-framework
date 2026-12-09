@@ -2567,7 +2567,7 @@ const commands = {
     const focus = actor.role === 'coordinator' && actor.focus && now0.tasks[actor.focus] ? actor.focus : null;
     const ALL_DONE = focus
       ? `all of ${focus}'s work is finished: check ${focus} against its goal, finish it (its review, or \`atf done ${focus}\`) and tell your person`
-      : 'all tasks are finished: ask the human whether to close the plan (closing is their decision)';
+      : 'all tasks are finished: if the results call for more work in this plan, add the next tasks now; if what comes next is the human\'s choice, ask them (atf plan ask); else ask the human whether to close the plan (closing is their decision)';
     if (onlyNew) registerWaiter(root, planId, actor.id);
     // a shared plan: this coordinator is its person's (docs/team-plans.md, One person holds a
     // task); woken for what that person holds and says, told the rest as a summary

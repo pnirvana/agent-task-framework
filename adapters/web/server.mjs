@@ -328,11 +328,11 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     for (const [tid, j] of Object.entries(now)) if (old[tid] !== j) tasks[tid] = st.tasks[tid];
     return { st: { ...st, tasks }, delta: seq, removed: Object.keys(old).filter((tid) => !(tid in now)) };
   }
-  /** One task in full, for its page: the last of its history and artifacts (runs: /api/live). */
+  /** One task in full, for its page: all its history and artifacts (runs: /api/live). */
   function fullTask(root, id, tid) {
     const t = plan(root, id).tasks[tid];
     if (!t) return null;
-    return { ...t, history: t.history.slice(-200), history_total: t.history.length, artifacts: t.artifacts.filter((a) => !a.live && !a.cmd && !RUN_KINDS.has(a.kind)).slice(-100), artifacts_total: t.artifacts.length };
+    return { ...t, history_total: t.history.length, artifacts: t.artifacts.filter((a) => !a.live && !a.cmd && !RUN_KINDS.has(a.kind)), artifacts_total: t.artifacts.length };
   }
   function repoOf(root) {
     if (!repoCache.has(root)) {
@@ -745,7 +745,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
           const settings = workspaceSettings(name, String(m.title || name).slice(0, 40), m.settings);
           decls.set(name, settings);
           if (!all && off.includes(name)) continue;
-          out.set(name, { name, dir, off: off.includes(name), search: !!m.search, opens: Array.isArray(m.opens) ? m.opens.filter((k) => k === 'file') : [], settings: settings.map(({ ws, group, path: _p, ...d }) => ({ key: _p[3], ...d })), server: fs.existsSync(path.join(dir, 'server.mjs')) ? path.join(dir, 'server.mjs') : null, title: String(m.title || name).slice(0, 40), icon: String(m.icon || '▣').slice(0, 4), version: String(m.version || ''), source: place.source, client: `/ws/${name}/client.mjs` });
+          out.set(name, { name, dir, off: off.includes(name), search: !!m.search, terminals: !!m.terminals, opens: Array.isArray(m.opens) ? m.opens.filter((k) => k === 'file') : [], settings: settings.map(({ ws, group, path: _p, ...d }) => ({ key: _p[3], ...d })), server: fs.existsSync(path.join(dir, 'server.mjs')) ? path.join(dir, 'server.mjs') : null, title: String(m.title || name).slice(0, 40), icon: String(m.icon || '▣').slice(0, 4), version: String(m.version || ''), source: place.source, client: `/ws/${name}/client.mjs` });
         } catch (e) {
           errors.push({ name, error: e.message });
         }
@@ -782,20 +782,23 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     };
     const view = (x) => ({ id: x.id, name: x.meta.name, cwd: x.cwd, started: x.started, exited: !!x.exited, code: x.code ?? null });
     return {
-      /** start({root, name, argv, dir?, env?}) → {id, name}: argv run in the project's folder (or `dir` inside it). */
+      /**
+       * start({root, name, argv, dir?, env?}) → {id, name}: argv run in the project's folder (or
+       * `dir` inside it); `root` null: of no project, in the home folder (Kubernetes' logs and shells).
+       */
       async start({ root, name, argv, dir = '', env = {}, cols = 120, rows = 32 } = {}) {
-        const r = known(root);
-        const base = path.dirname(r);
+        const r = root == null || root === '' ? null : known(root);
+        const base = r ? path.dirname(r) : os.homedir();
         if (!Array.isArray(argv) || !argv.length || argv.some((a) => typeof a !== 'string')) throw Object.assign(new Error('argv: the program and its arguments, as strings'), { status: 400 });
         const cwd = path.resolve(base, String(dir || ''));
-        if (cwd !== base && !cwd.startsWith(base + path.sep)) throw Object.assign(new Error('outside the project'), { status: 403 });
+        if (cwd !== base && !cwd.startsWith(base + path.sep)) throw Object.assign(new Error(r ? 'outside the project' : 'outside the home folder'), { status: 403 });
         if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw Object.assign(new Error(`no folder ${dir}`), { status: 404 });
         const label = String(name || argv[0]).slice(0, 60);
         const id = `ws-${crypto.randomBytes(3).toString('hex')}`;
         const extra = Object.fromEntries(Object.entries(env || {}).filter(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && typeof v === 'string'));
         const e = childEnv(extra);
         for (const k of Object.keys(e)) if (/^ATF_(PLAN|ACTOR|ROLE|DIR)$/.test(k)) delete e[k]; // not an agent of a plan
-        await daemon.request({ op: 'create', id, name: label, argv, cwd, env: e, cols, rows, meta: { role: 'shell', name: label, actor: `ws:${ws}:${id}`, ws, pk: null, project: path.basename(base) } });
+        await daemon.request({ op: 'create', id, name: label, argv, cwd, env: e, cols, rows, meta: { role: 'shell', name: label, actor: `ws:${ws}:${id}`, ws, pk: null, project: r ? path.basename(base) : null } });
         await refreshSessions();
         poll().catch(() => {});
         return { id, name: label };
@@ -842,6 +845,14 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
           ...serverApi,
           name,
           sessions: wsSessions(name),
+          // who uses atf-web (one person per server today; a hosted atf-web: the signed-in one)
+          user: () => HUMAN,
+          // a folder of its own for what it keeps (made when first asked for)
+          stateDir: () => {
+            const d = path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state'), 'atf', 'web', 'ws', name);
+            fs.mkdirSync(d, { recursive: true });
+            return d;
+          },
           // its settings, secrets resolved (env:, file:); a project's for `scope: project` ones
           settings: (root) => {
             const d = workspaces({ all: true }).decls.get(name) || [];
@@ -918,7 +929,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     if (where.message) return { ok: false, message: where.message };
     const { dir } = where;
     const kind = b.kind && AGENT_KINDS[b.kind] ? b.kind : null;
-    const clean = (v) => (typeof v === 'string' && /^[\w.:/@+-]{1,100}$/.test(v) ? v : null);
+    const clean = (v) => (typeof v === 'string' && /^[\w.:/@+#-]{1,100}$/.test(v) ? v : null);
     const levels = kind ? AGENT_KINDS[kind].levels : null;
     if (b.thinking && levels && !levels.includes(b.thinking)) return { ok: false, message: `${kind} takes no thinking level ${b.thinking}` };
     // everything checked before anything is made: a refused form leaves no folder behind
@@ -992,7 +1003,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       ...r,
       data,
       settings: [...SETTINGS.filter((s) => s.scope === scope).map((s) => ({ ...s, choices: s.choices === 'themes' ? themes : s.choices })), ...mine],
-      harness: { at: harnessAt(scope), kinds: Object.entries(AGENT_KINDS).map(([kind, k]) => ({ kind, model: !!k.model, levels: k.thinking ? k.levels || [] : [] })) },
+      harness: { at: harnessAt(scope), kinds: Object.entries(AGENT_KINDS).map(([kind, k]) => ({ kind, model: !!k.model, levels: k.thinking ? k.levels || [] : [], modes: (scope !== 'project' && k.modes) || [], allowAll: scope !== 'project' && !!k.allowAll })) },
     };
   }
   /** The settings workspaces declared, of a scope (user | project). */
@@ -1346,7 +1357,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       case 'POST /api/coordinator': {
         const b = await readBody(req);
         const root = known(b.root, b.plan);
-        const clean = (v) => (typeof v === 'string' && /^[\w.:/@+-]{1,100}$/.test(v) ? v : null);
+        const clean = (v) => (typeof v === 'string' && /^[\w.:/@+#-]{1,100}$/.test(v) ? v : null);
         for (const k of ['kind', 'model', 'thinking']) if (b[k] != null && b[k] !== '' && !clean(b[k])) return json(res, 400, { ok: false, message: `bad ${k}` });
         if (b.kind && !(b.kind in { ...AGENT_KINDS, ...(sessionsConfig().agents || {}) })) return json(res, 400, { ok: false, message: `unknown harness ${b.kind}` });
         const levels = (AGENT_KINDS[b.kind || ''] || {}).levels;

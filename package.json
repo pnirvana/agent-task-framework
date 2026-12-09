@@ -16,7 +16,8 @@
     "./schema": "./schema/event.schema.json"
   },
   "scripts": {
-    "test": "node --test test/atf.test.mjs"
+    "test": "node --test test/atf.test.mjs test/k8s.test.mjs",
+    "test:k8s": "node --test test/k8s-cluster.test.mjs"
   },
   "keywords": ["pi-package"],
   "pi": {

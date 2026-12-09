@@ -79,7 +79,7 @@ export default async function run({ joinSession }) {
     try {
       const s = loadPlan(arm.root, arm.plan);
       const me = currentPerson(arm.root);
-      const all = driverInbox(s).filter((i) => itemForMe(i, me));
+      const all = driverInbox(s).filter((i) => itemForMe(i, me) && !(i.kind === 'finished' && busy)); // (busy: it may be adding the next tasks)
       // the plan's own requests (its questions, "finished") are one entry, `plan`: one reply
       // in the chat answers all open plan questions
       // (a plan question, Q2, is an entry of its own, as a task's: /peek Q2)

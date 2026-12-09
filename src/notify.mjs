@@ -38,7 +38,7 @@ export function describe(it) {
     case 'conflict':
       return `${it.conflict}: ${firstLine(it.message)}`;
     case 'finished':
-      return 'all tasks finished: close the plan';
+      return 'all tasks finished: more work, or close the plan?';
     case 'no-coordinator':
       return 'no coordinator running: start one (board: s)';
     case 'coordinator':
