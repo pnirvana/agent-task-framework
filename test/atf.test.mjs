@@ -4179,6 +4179,18 @@ test('Shells (adapters/web/workspaces/shells): the layout of spaces, tabs and pa
   assert.throws(() => Lx.sanitize({ ...L, spaces: [{ ...sp, tabs: [{ id: 't9', root: { id: 'p1', term: null } }, { id: 't10', root: { id: 'p1', term: null } }] }] }), /repeated/);
   assert.throws(() => Lx.sanitize({ v: 2, spaces: [] }), /not a Shells layout/);
   assert.equal(Lx.sanitize({ v: 1, spaces: [{ id: 's1', name: 'x', tabs: [{ id: 't1', root: { id: 'p1', term: 'rm -rf /' } }] }] }).spaces[0].tabs[0].root.term, null, 'a terminal id is an id');
+  // a terminal that ended: its panes close, then an empty tab, then an empty space (herdr's way)
+  const E = Lx.emptyLayout();
+  const s1 = Lx.addSpace(E, { term: 'k1' });
+  Lx.split(E, s1.tabs[0], s1.tabs[0].root.id, 'right', 'k2');
+  Lx.addTab(E, s1.id, { term: 'k2' });
+  const s2 = Lx.addSpace(E, { term: 'k3' });
+  assert.deepEqual(Lx.closeTerm(E, 'k2'), [], 'its pane, and the tab it was alone in');
+  assert.deepEqual([s1.tabs.length, Lx.panes(s1.tabs[0].root).map((p) => p.term)], [1, ['k1']]);
+  assert.deepEqual(Lx.closeTerm(E, 'k1'), [s1.id], 'the last pane of the last tab: the space closes');
+  assert.deepEqual(E.spaces.map((x) => x.id), [s2.id]);
+  assert.deepEqual(Lx.closeTerm(E, 'nope'), []);
+  assert.deepEqual(Lx.agentTabs([{ kind: 'shells', items: [{ id: 'z1', kind: 'shell', exited: true }, { id: 'z2', kind: 'shell' }] }])[0].items.map((x) => x.id), ['z2'], 'an exited shell: no pane in the Agents space');
   // the Agents space: a tab per plan, or one; what is in a pane of yours left out
   const groups = [
     { kind: 'plan', plan: { key: 'r#p1', title: 'Refunds', colour: '#f00', needs: true }, items: [{ id: 'c1', kind: 'coordinator' }, { id: 'a1', kind: 'agent' }, { id: 's5', kind: 'shell' }] },

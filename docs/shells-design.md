@@ -72,6 +72,10 @@ manage it (`webui-design.md` §12c: managing tabs is work the human should not h
 - **Closing a pane ends its shell** (asked first when a command runs in it, as the
   cockpit asks). A pane showing an agent only stops showing it. Closing a tab or a space
   closes its panes the same way, after one question listing what still runs.
+- **A shell that exits closes its pane** (as in herdr): the last pane of a tab closes the
+  tab, the last tab of a space closes the space. The same for an agent shown in a pane of
+  yours once it ends, and for a terminal not listed any more for a few seconds (the session
+  daemon restarted). In the Agents space an exited shell's pane goes too.
 - Rename a space or tab (double click, or the keys); reorder by dragging.
 - Your shells are ordinary shells (`role: 'shell'`, `POST /api/shell`): the cockpit's
   terminal panel lists them too, the supervisor leaves them alone, and they keep running
@@ -138,9 +142,15 @@ The full reference: [`docs/workspaces.md`](workspaces.md#terminals-in-your-area)
 
 ## 6. In its own window
 
-- `⧉` (or prefix `o`, or the search) opens `/?ws=shells&window=shells` in a new browser
-  window: the same address, the same sign-in cookie, so it works through the one SSH
-  tunnel port. No second port, no other host.
+- `⧉` (or prefix `o`) opens `/?ws=shells&window=shells` in a **popup window**: no tabs,
+  bookmarks or toolbar, the size of the window it comes from. The same address, the same
+  sign-in cookie, so it works through the one SSH tunnel port. No second port, no other
+  host. A browser keeps a thin read-only address line on any window a page opens (it
+  shows which site it is: no page can remove it).
+- **Without any bars:** install atf-web as an app (the browser's "Install" in its address
+  bar or menu; Chrome, Edge). Its windows then have no browser bars, a window it opens is
+  an app window too, and the app's menu (right click on its icon in the dock or taskbar)
+  has **Shells**, which opens Shells in its own window directly (the manifest's shortcut).
 - That page is atf-web's own page with only Shells in it: the top bar stays (the search,
   Needs you with its slide-in, the focus, settings; the title says "· Shells"), without the
   workspace tabs, the rail and the terminal panel. Going to another workspace from it (the
@@ -162,9 +172,8 @@ The full reference: [`docs/workspaces.md`](workspaces.md#terminals-in-your-area)
   carries the version it changed; a save on an older version (another window changed it
   meanwhile) is refused, and that window takes the newer layout and applies its change
   again. Windows of one browser also tell each other at once (the `BroadcastChannel`).
-- A pane whose terminal is gone (the daemon restarted, the shell exited and was removed)
-  says so, with "new shell here". A shell in no pane of yours shows in the Agents space's
-  Shells tab.
+- A pane whose terminal ended closes (§3). A shell in no pane of yours shows in the Agents
+  space's Shells tab.
 - **Per browser** (`localStorage`, `atf.layout.shells.*`, reset by "Reset the layout"):
   only the spaces list folded or not.
 - **Settings** (`[web.workspaces.shells]`, in the settings dialog, applied at once):

@@ -338,12 +338,12 @@ export default async function mount(host, atf) {
       ...L.spaces.map((sp, i) =>
         renaming?.kind === 'space' && renaming.id === sp.id
           ? el('div', { class: 'sh-sp on' }, el('span', { class: 'ic' }, '▭'), renameInput(sp.name, (v) => change((L) => Lx.rename(Lx.findSpace(L, sp.id) || {}, v))))
-          : row(sp.id, String(i + 1), sp.name, s?.id === sp.id, {
+          : dragTo(row(sp.id, String(i + 1), sp.name, s?.id === sp.id, {
               title: `${sp.name} · ${sp.tabs.length} tab${sp.tabs.length === 1 ? '' : 's'} (double click: rename)`,
               rename: () => startRename('space', sp.id),
               menu: (e) => (e.preventDefault(), popMenu(e, [{ label: 'Rename', key: 'prefix W', run: () => startRename('space', sp.id) }, { label: 'Close the space', run: () => closeSpace(sp.id) }])),
               after: el('button', { class: 'icon x', title: 'close the space (its shells end)', onclick: (e) => (e.stopPropagation(), closeSpace(sp.id)) }, '×'),
-            }),
+            }), 'space', sp.id, (from) => change((L) => Lx.move(L.spaces, from, L.spaces.findIndex((x) => x.id === sp.id)))),
       ),
       el('button', { class: 'sh-add', title: 'a new space (prefix shift+N)', onclick: () => newSpace() }, '+', el('span', { class: 'nm' }, ' New space')),
     );
@@ -374,7 +374,7 @@ export default async function mount(host, atf) {
         kids.push(
           renaming?.kind === 'tab' && renaming.id === tb.id
             ? el('span', { class: 'sh-tab on' }, renameInput(nameOf(tb), (v) => change((L) => Lx.rename(Lx.findTab(L, tb.id)?.tab || {}, v))))
-            : el(
+            : dragTo(el(
                 'button',
                 {
                   class: `sh-tab${tb.id === t?.id ? ' on' : ''}`,
@@ -388,7 +388,7 @@ export default async function mount(host, atf) {
                 el('span', { class: 'num' }, String(i + 1)),
                 nameOf(tb),
                 el('span', { class: 'icon x', title: 'close the tab (its shells end)', onclick: (e) => (e.stopPropagation(), closeTab(tb.id)) }, '×'),
-              ),
+              ), 'tab', tb.id, (from) => change((L) => { const sp = Lx.findTab(L, tb.id)?.space; if (sp && sp.tabs.some((x) => x.id === from)) Lx.move(sp.tabs, from, sp.tabs.findIndex((x) => x.id === tb.id)); })),
         ),
       );
       kids.push(el('button', { class: 'icon sh-plus', title: 'a new tab (prefix c)', onclick: () => newTab() }, '+'), el('span', { class: 'grow' }));
@@ -399,6 +399,20 @@ export default async function mount(host, atf) {
       el('button', { class: 'icon', title: SOLO ? 'back into the main window (prefix o)' : 'Shells in a window of its own (prefix o)', onclick: () => openWindow() }, SOLO ? '⧈' : '⧉'),
     );
     tabsRow.replaceChildren(...kids);
+  }
+
+  /** A tab or space dragged onto another of its kind: `drop(itsId)` puts it there. */
+  function dragTo(node, kind, id, drop) {
+    node.draggable = true;
+    node.addEventListener('dragstart', (e) => (e.dataTransfer.setData(`text/x-atf-${kind}`, id), (e.dataTransfer.effectAllowed = 'move')));
+    node.addEventListener('dragover', (e) => e.dataTransfer.types.includes(`text/x-atf-${kind}`) && (e.preventDefault(), node.classList.add('drop')));
+    node.addEventListener('dragleave', () => node.classList.remove('drop'));
+    node.addEventListener('drop', (e) => {
+      node.classList.remove('drop');
+      const from = e.dataTransfer.getData(`text/x-atf-${kind}`);
+      if (from && from !== id) e.preventDefault(), drop(from);
+    });
+    return node;
   }
 
   /** The tab shown: its panes where they go, each with its terminal. */
@@ -943,8 +957,45 @@ export default async function mount(host, atf) {
   A.on('change', () => {
     groups = A.terminals();
     for (const [id, at] of fresh) if (info(id) || Date.now() - at > 15000) fresh.delete(id);
-    draw();
+    listed = true;
+    if (!reap()) draw();
   });
+
+  // ---- a terminal that ended closes its panes; a tab without panes, a space without tabs
+  // close with it (herdr's way). Ended: its shell exited, or it is not listed any more (an
+  // agent done, the session daemon restarted) for a few seconds, once the list has come
+  let listed = false;
+  const missing = new Map(); // term -> since when it is not listed
+  function reap() {
+    if (!listed) return false;
+    const now = Date.now();
+    const dead = [];
+    for (const term of Lx.termsIn(L)) {
+      const x = info(term);
+      if (x?.exited) dead.push(term);
+      else if (x || now - (fresh.get(term) || 0) < 15000) missing.delete(term);
+      else if (!missing.has(term)) missing.set(term, now);
+      else if (now - missing.get(term) >= 5000) dead.push(term);
+    }
+    if (!dead.length) return false;
+    for (const term of dead) {
+      missing.delete(term);
+      if (info(term)?.kind === 'shell') A.closeShell(term, { ask: false, quiet: true }); // its session goes too
+    }
+    const was = view.space;
+    change((L) => {
+      for (const term of dead) Lx.closeTerm(L, term);
+    });
+    // the space shown closed: your last space, else Agents
+    if (was !== 'agents' && !Lx.findSpace(L, was)) {
+      view.space = L.spaces.at(-1)?.id ?? 'agents';
+      saveView();
+      draw();
+    }
+    focusTerm();
+    return true;
+  }
+  setInterval(reap, 2000);
   A.on('shown', () => (draw(), focusTerm()));
   addEventListener('focus', () => !pending.length && !saving && loadLayout().then(draw));
   new ResizeObserver(() => drawArea()).observe(area);

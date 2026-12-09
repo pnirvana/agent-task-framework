@@ -193,8 +193,12 @@ leave it in each.
   `shift+N` new space, `w` pick a space, `a` Agents, `r` resize, `o` its own window, `?` all
   of them; the prefix twice sends it to the terminal. Shells has no terminal panel: a
   terminal you show (Needs you, `g`, the search) goes to its pane instead. **Its own window** (`⧉`, prefix `o`):
-  the same address and sign-in (`/?ws=shells&window=shells`), so it works through the SSH
-  tunnel; meanwhile the main window's Shells tab says so, with "Bring back here". Your
+  a popup window on the same address and sign-in (`/?ws=shells&window=shells`), so it works
+  through the SSH tunnel; meanwhile the main window's Shells tab says so, with "Bring back
+  here". A browser leaves a thin address line on it; installed as an app (the browser's
+  Install), atf-web's windows have no bars at all, and the app's menu (its dock or taskbar
+  icon) opens Shells in its own window directly. A shell that exits closes its pane; the
+  last pane closes the tab, the last tab the space (as in herdr). Your
   spaces are kept on the server, per user (`$XDG_STATE_HOME/atf/web/ws/shells/`): the same
   from every browser.
 - **Yours:** a folder in `~/.config/atf/workspaces/`; how to write one (an agent can, from

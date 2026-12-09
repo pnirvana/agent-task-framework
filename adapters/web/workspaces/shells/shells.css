@@ -89,3 +89,4 @@
 .sh-help td { padding: 2px 10px 2px 0; vertical-align: top; }
 .sh-help kbd { font-family: var(--mono); font-size: 12px; color: var(--accent); white-space: nowrap; }
 .sh-help .meta { padding: 0 12px 10px; }
+.sh-tab.drop, .sh-sp.drop { box-shadow: inset 2px 0 0 var(--yellow); }

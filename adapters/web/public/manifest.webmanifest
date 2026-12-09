@@ -7,5 +7,20 @@
   "display": "standalone",
   "background_color": "#24273a",
   "theme_color": "#181926",
-  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Shells",
+      "short_name": "Shells",
+      "description": "Shells in a window of their own",
+      "url": "/?ws=shells&window=shells"
+    }
+  ]
 }

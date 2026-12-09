@@ -689,12 +689,13 @@ const ws = createWorkspaces({
     terminalElsewhere: (id, el) => terms.elsewhere(id, el),
     focusTerminal: (id) => terms.focus(id),
     // end a shell: asked first while a command runs in it (ask: false, never). true if ended
-    closeShell: async (id, { ask = true } = {}) => {
+    // (quiet: no message when it is gone already, e.g. another window removed it)
+    closeShell: async (id, { ask = true, quiet = false } = {}) => {
       const sh = shells().find((x) => x.id === id);
       if (!sh) return false;
       if (ask && !sh.exited && sh.fg && !confirm(`End ${sh.name} (${shortPath(sh.cwd)})? ${sh.fg} runs in it and stops.`)) return false;
       const r = await api('shell/close', { id }).catch((e) => ({ ok: false, message: e.message }));
-      if (!r.ok) return toast(r.message || 'could not end the shell', true), false;
+      if (!r.ok) return quiet || toast(r.message || 'could not end the shell', true), false;
       await freshLoad();
       return true;
     },
@@ -703,7 +704,9 @@ const ws = createWorkspaces({
     onKey: (fn) => typeof fn === 'function' && wsKeyHooks.set(name, fn),
     // a window of its own (docs/shells-design.md §6): this page is one (its name), or not (null)
     window: () => ws.solo(),
-    openWindow: () => window.open(`/?ws=${encodeURIComponent(name)}&window=${encodeURIComponent(name)}`, `atf-ws-${name}`),
+    // a popup window (no tabs, bookmarks or toolbar: what a page can ask for), this window's
+    // size, a little offset; atf-web installed as an app opens it as an app window (no bars at all)
+    openWindow: () => window.open(`/?ws=${encodeURIComponent(name)}&window=${encodeURIComponent(name)}`, `atf-ws-${name}`, `popup,width=${Math.round(outerWidth * 0.9)},height=${Math.round(outerHeight * 0.9)},left=${screenX + 40},top=${screenY + 40}`),
     // one of its own settings, changed (as in the settings dialog: kept in your config, at once)
     setSetting: async (key, value) => {
       const r = await api('settings', { scope: 'user', changes: [{ path: ['web', 'workspaces', name, key], value }] }).catch((e) => ({ ok: false, message: e.message }));

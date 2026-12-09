@@ -105,6 +105,21 @@ export function rename(x, name) {
 }
 const clean = (s) => String(s ?? '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, LIMITS.name);
 
+/**
+ * Terminal `term` ended: every pane of yours showing it closes, a tab left without panes
+ * closes, a space left without tabs closes (herdr's way). → the ids of the spaces closed.
+ */
+export function closeTerm(L, term) {
+  const gone = [];
+  for (const space of [...L.spaces]) {
+    for (const tab of [...space.tabs])
+      for (const p of panes(tab.root).filter((x) => x.term === term)) {
+        if (closePane(tab, p.id).empty) space.tabs = space.tabs.filter((t) => t !== tab);
+      }
+    if (!space.tabs.length) removeSpace(L, space.id), gone.push(space.id);
+  }
+  return gone;
+}
 /** Every terminal placed in a pane of yours. */
 export function termsIn(L) {
   return new Set(L.spaces.flatMap((s) => s.tabs.flatMap((t) => panes(t.root).map((p) => p.term))).filter(Boolean));
@@ -205,7 +220,7 @@ export function findNode(node, id) {
  * yours (`placed`) are left out: each shows in one place. Shells always has a tab.
  */
 export function agentTabs(groups, mode = 'plan', placed = new Set()) {
-  const keep = (items) => items.filter((x) => !placed.has(x.id));
+  const keep = (items) => items.filter((x) => !placed.has(x.id) && !x.exited); // an ended shell: its pane goes
   const tabs = [];
   for (const g of groups) {
     const items = keep(g.items);
