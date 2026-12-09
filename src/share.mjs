@@ -3,6 +3,7 @@
 // order and is the shared plan's beginning; nothing in it is rewritten but the person on
 // events from before people were recorded (the sharer's). `human` stays `human`: it is the
 // writer's person. Others join it, choosing where it lives on their devpod.
+import { needTeam } from './team.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -51,6 +52,7 @@ export async function remoteFromArg(arg) {
 
 /** Share a private plan. Returns {copied, missing, pushed}; throws when it cannot. */
 export async function sharePlan({ root, planId, remoteCfg, actor = resolveActor() }) {
+  needTeam('not shared');
   if (remoteConfig(root, planId)) throw new Error(`${planId} is shared already (atf plan sync)`);
   const me = currentPerson(root);
   if (!me) throw new Error(NO_PERSON);
@@ -126,6 +128,7 @@ const slug = (t) =>
  * {root, dir, title, events}.
  */
 export async function joinPlan({ planId, remoteCfg, dir = null }) {
+  needTeam('not joined');
   const { remote, close } = await openRemote(remoteCfg);
   try {
     const evs = await remote.pull(planId, 0);

@@ -14,6 +14,25 @@ level, with its *parts* (subtasks); a coordinator may work on one as on a plan (
 *focus*), but it is not called a plan. *Plan level*: what belongs to the whole plan, not
 to a task (plan questions Q1, Q2; the plan's documents; team tasks, a person's to do).
 
+## Team mode: one ATF, solo or with a team
+
+One version of ATF, with a switch: `[team] enabled` in your config (`atf team on` / `off`,
+atf-web: Settings › Yours › Team; `ATF_TEAM=1` / `0` over it). **Off, the default**, ATF is
+one person's, as before: no plan is shared, joined or synced, the sync process takes no
+plan and connects to no database, nothing is scanned for secrets or held back, and atf-web
+shows nothing of teams (no Mine / Whole plan, no sharing, no "who you are", of Settings ›
+Team only the switch). `atf plan share | join | sync` and `atf sync` refuse and say how to
+turn it on. **On**: everything below. Turned off with a shared plan here, the plan stays
+usable on this devpod and says it is not synced; what is written meanwhile is pushed once
+it is on again.
+
+What is not about other people is the same in both: plan questions with a lifecycle, a
+coordinator per task (its focus), a task's parts waiting on what it waits on, where a
+plan's tasks worked (Repositories), "plan" for the top level. The agents get the skill's
+team part (`skill/atf/team.md`: people, holders, nobody's tasks, conflicts, secrets) only
+on a shared plan: its coordinator's prompt names the file; the skill itself
+(`skill/atf/SKILL.md`) is one person's.
+
 ## What makes ATF work, and must stay
 
 - **The coordinator knows everything about the plan**, including the ongoing work, and

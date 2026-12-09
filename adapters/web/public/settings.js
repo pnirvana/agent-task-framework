@@ -240,6 +240,8 @@ function fileSettings(v) {
 function settingRow(v, s) {
   if (s.type === 'places') return placesEditor(v, s);
   if (s.type === 'workspaces') return workspacesEditor(v, s);
+  // team mode off: of the Team section only its switch
+  if (s.path[0] === 'team' && s.path[1] !== 'enabled' && v.scope === 'user' && valueOf(v.rt, ['team', 'enabled']) !== true) return '';
   if (s.type === 'teamcheck') return teamCheck(v, s);
   const rt = v.rt;
   const cur = valueOf(rt, s.path);

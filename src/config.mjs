@@ -45,6 +45,8 @@ export const USER_TEMPLATE = `# ATF: your own settings (atf config shows the fil
 # greg = "greg@example.com"
 
 [team]
+# Team mode (atf team on / off): off, ATF is yours alone; nothing is shared or synced.
+# enabled = true
 # The team's Postgres, for shared plans (atf team check tries it; the sync process uses it).
 # host = "atf-team.postgres.database.azure.com"
 # database = "atf"

@@ -86,6 +86,7 @@ import { remoteFromArg } from '../../src/share.mjs';
 import { syncRunning } from '../../src/syncd.mjs';
 import { repositoriesOf, workspacesOf } from '../../src/workspace.mjs';
 import { startSync } from '../../src/syncd.mjs';
+import { teamEnabled } from '../../src/team.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(HERE, 'public');
@@ -431,7 +432,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     let shared = null;
     if (cfg) {
       const s = syncState(root, id);
-      shared = { kind: cfg.kind, where: cfg.kind === 'dir' ? cfg.path : cfg.host, by: st.shared?.person ?? null, at: st.shared?.ts ?? null, synced: s.synced ?? 0, syncedAt: s.at ?? null, error: s.error ?? null, since: s.since ?? null, pending: pendingOf(root, id).length, running: !!syncRunning() };
+      shared = { kind: cfg.kind, where: cfg.kind === 'dir' ? cfg.path : cfg.host, by: st.shared?.person ?? null, at: st.shared?.ts ?? null, synced: s.synced ?? 0, syncedAt: s.at ?? null, error: s.error ?? null, since: s.since ?? null, pending: pendingOf(root, id).length, running: !!syncRunning(), off: !teamEnabled() };
     }
     const ws = workspacesOf(st, root);
     // whose each actor is (an agent's, a coordinator's: the person it wrote as): whose work a task is
@@ -466,7 +467,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       .map((x) => ({ ...sessionAgent(x), dir: path.dirname(x.meta.root), root: real(x.meta.root) }));
     // who you are here (git's user.email / user.name, else [person] in your ATF config)
     const you = currentPerson(os.homedir());
-    return { human: HUMAN, now: Date.now(), home: os.homedir(), person: you ? { email: you.email, name: you.name ?? null } : null, projects, shells: shellsOf(), drafts, sessions: sessions.length };
+    return { human: HUMAN, now: Date.now(), home: os.homedir(), team: teamEnabled(), person: you ? { email: you.email, name: you.name ?? null } : null, projects, shells: shellsOf(), drafts, sessions: sessions.length };
   }
 
   // ---------- shells: the user's own terminals on this machine, in the daemon too ----------

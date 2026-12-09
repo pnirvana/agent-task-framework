@@ -367,14 +367,18 @@ function teamSections(p) {
       sec(
         'Shared',
         h('p', {}, `With your team${s.kind === 'dir' ? ` (a shared folder: ${s.where})` : ` (${s.where})`}${s.by ? `, by ${ctx.whoOf(p, s.by)}` : ''}${s.at ? ` on ${String(s.at).slice(0, 10)}` : ''}.`),
-        s.error
+        s.off
+          ? h('p', { class: 'c-yellow' }, 'Not synced: team mode is off (Settings › Yours › Team). You work on it here; what you write is pushed once it is on again.')
+          : s.error
           ? h('p', { class: 'c-yellow' }, `Not synced since ${String(s.since ?? '').slice(0, 16).replace('T', ' ')}: ${s.error}. You work on as before; it is pushed when the server is back.`)
           : h('p', { class: 'meta' }, `synced up to #${s.synced}${s.syncedAt ? ` ${ago(s.syncedAt)} ago` : ''}${s.pending ? ` · ${s.pending} to push` : ''}`),
-        s.running ? '' : h('p', { class: 'c-yellow' }, 'The sync process does not run: what you write stays here, what others write does not come in (atf sync, or restart atf-web).'),
+        s.running || s.off ? '' : h('p', { class: 'c-yellow' }, 'The sync process does not run: what you write stays here, what others write does not come in (atf sync, or restart atf-web).'),
         Object.keys(tm.names ?? {}).length > 1 ? h('p', { class: 'meta' }, `people: ${Object.keys(tm.names).map((e) => (e === tm.me ? `${tm.names[e]} (you)` : tm.names[e])).join(', ')}`) : '',
       ),
     );
-  else if (p.open && ctx.shareAsked(p))
+  else if (!ctx.teamOn()) {
+    // team mode off: one person's plan, nothing to share
+  } else if (p.open && ctx.shareAsked(p))
     out.push(
       h('div', { class: 'card ask' }, h('h3', {}, `Share “${ctx.planTitle(p)}” with your team?`),
         h('p', {}, 'Its log, its documents folder and the documents it lists go to the team’s server. Everyone on the team can join it and work on it with you; what you and your agents write from then on is theirs to see. Live output, terminals and sessions stay here.'),

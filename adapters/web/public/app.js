@@ -88,7 +88,10 @@ function setFocus(p, tid = null) {
  * browser tab on it; V switches.
  */
 S.lens = new URLSearchParams(location.search).get('lens') === 'plan' ? 'plan' : 'mine';
+/** Team mode (src/team.mjs): off, the cockpit is one person's: no lens, no sharing, no "who you are". */
+const teamOn = () => !!S.ov?.team;
 function setLens(l = S.lens === 'plan' ? 'mine' : 'plan') {
+  if (!teamOn()) l = 'mine';
   S.lens = l;
   const u = new URL(location.href);
   l === 'plan' ? u.searchParams.set('lens', 'plan') : u.searchParams.delete('lens');
@@ -306,7 +309,7 @@ function focusMenu(p = currentPlan(), anchor = null) {
     { key: 'F', label: focused ? 'Show all plans again' : 'Focus here: only this plan shows', run: () => setFocus(focused ? null : p) },
     { key: 't', label: 'In a new browser tab, focused', run: () => planInTab(p) },
     { key: 'w', label: 'In a new window, focused (a second screen)', run: () => planInTab(p, true) },
-    ...(p.team && !p.team.shared && p.open ? [{ key: 's', label: 'Share with your team…', run: () => askShare(p) }] : []),
+    ...(teamOn() && p.team && !p.team.shared && p.open ? [{ key: 's', label: 'Share with your team…', run: () => askShare(p) }] : []),
   ];
   const done = () => (closeMenu(), document.removeEventListener('keydown', onKey, true), removeEventListener('pointerdown', onAway, true));
   const onKey = (e) => {
@@ -1351,9 +1354,10 @@ function renderSummary() {
   const showNeeds = () => (ws.current() !== 'cockpit' ? ws.toggleNeeds(true) : (shown('needs') || togglePanel('needs', true), $('#needs .body').scrollTo({ top: 0 })));
   // who you are (what ATF records your work as)
   const you = S.ov?.person;
-  $('#me').replaceChildren(you ? h('span', { title: `you: ${you.name ? `${you.name} <${you.email}>` : you.email} · what ATF records your work as (git user.email, or [person] in your ATF config)` }, h('span', { class: 'av' }, (you.name ?? you.email)[0].toUpperCase()), you.name ?? you.email.split('@')[0]) : h('span', { class: 'c-red', title: 'ATF does not know who you are: set git user.email (and user.name), or [person] in ~/.config/atf/config.toml' }, 'who are you?'));
+  if (!teamOn() && S.lens !== 'mine') S.lens = 'mine';
+  $('#me').replaceChildren(!teamOn() ? '' : you ? h('span', { title: `you: ${you.name ? `${you.name} <${you.email}>` : you.email} · what ATF records your work as (git user.email, or [person] in your ATF config)` }, h('span', { class: 'av' }, (you.name ?? you.email)[0].toUpperCase()), you.name ?? you.email.split('@')[0]) : h('span', { class: 'c-red', title: 'ATF does not know who you are: set git user.email (and user.name), or [person] in ~/.config/atf/config.toml' }, 'who are you?'));
   // the lens: the whole view, yours or the whole plan (V)
-  $('#lens').replaceChildren(...['mine', 'plan'].map((l) => h('button', { class: S.lens === l ? 'on' : '', title: l === 'mine' ? 'Mine: what is yours (V)' : 'Whole plan: everything open on it, by whom it waits for (V)', onclick: () => S.lens !== l && setLens(l) }, l === 'mine' ? 'Mine' : 'Whole plan')));
+  $('#lens').replaceChildren(...(teamOn() ? ['mine', 'plan'] : []).map((l) => h('button', { class: S.lens === l ? 'on' : '', title: l === 'mine' ? 'Mine: what is yours (V)' : 'Whole plan: everything open on it, by whom it waits for (V)', onclick: () => S.lens !== l && setLens(l) }, l === 'mine' ? 'Mine' : 'Whole plan')));
   $('#summary').replaceChildren(
     S.focus
       ? h('span', { class: 'focus', style: fp ? `--pc:${colourOf(fp)}` : '', title: 'only this plan shows: click for the focus menu (F): all plans, a new tab, a window', onclick: (e) => fp && focusMenu(fp, e.currentTarget) }, h('span', { class: 'mk' }), h('span', { class: 'fl' }, 'Focus'), h('b', {}, fp ? planTitle(fp) : `${S.focus} (not open)`), fp && S.focusTask ? h('span', { class: 'ftask' }, ` › ${S.focusTask} ${fp.st.tasks[S.focusTask]?.title ?? ''}`) : '', h('button', { class: 'icon', title: 'show all plans (F F)', onclick: (e) => (e.stopPropagation(), setFocus(null)) }, '×'))
@@ -3213,6 +3217,7 @@ initPages({
   sharePlan,
   askShare,
   shareAsked: (p) => shareAsked === p.key,
+  teamOn,
   shareNot: (p) => ((shareAsked = null), refreshTab({ key: `plan#${p.key}` })),
   showTerminal: (handle, focus) => showTerminal(handle, focus),
   placeTerminal: () => {},

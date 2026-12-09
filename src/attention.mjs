@@ -13,6 +13,7 @@
 //
 // `blocked` means the agent waits for the human in its own terminal (a tool approval, a
 // question in its prompt); `idle`/`done` that it finished its turn.
+import { teamEnabled } from './team.mjs';
 import { TERMINAL, driverInbox, humanTasks, personTasks, pendingPermissions, HUMAN } from './core.mjs';
 import { hasLiveWaiter } from './store.mjs';
 import { currentPerson, itemForMe, isPerson } from './person.mjs';
@@ -173,7 +174,7 @@ export function attentionOf(lv, p) {
     if (k && me?.email && k.from === me.email) mine.push(at({ kind: 'taken', for: HUMAN, task: tid, ts: k.ts, actor: null, by: k.by, message: `${(k.by ?? 'someone').split('@')[0]} took over ${tid}` }));
   }
   // held back from the team here (a possible secret, no gitleaks): its person's to settle
-  if (st.shared) for (const h of heldOf(p.root, p.id)) mine.push(at({ kind: 'held', for: HUMAN, task: null, ts: h.ts, actor: null, path: h.kind === 'doc' ? h.path : h.rel ?? h.path, doc: h.kind === 'doc', reason: h.reason, message: `${h.kind === 'doc' ? `docs/${h.path}` : h.rel ?? h.path} is not shared with the team: ${heldSaid(h)}. Take the secret out (it is shared once it is clean)${h.reason === 'no-gitleaks' ? '' : ', or share it anyway if it is none'}.` }));
+  if (st.shared && teamEnabled()) for (const h of heldOf(p.root, p.id)) mine.push(at({ kind: 'held', for: HUMAN, task: null, ts: h.ts, actor: null, path: h.kind === 'doc' ? h.path : h.rel ?? h.path, doc: h.kind === 'doc', reason: h.reason, message: `${h.kind === 'doc' ? `docs/${h.path}` : h.rel ?? h.path} is not shared with the team: ${heldSaid(h)}. Take the secret out (it is shared once it is clean)${h.reason === 'no-gitleaks' ? '' : ', or share it anyway if it is none'}.` }));
   // the human's own tasks: listed apart from what needs them now (and notified once)
   const todos = humanTasks(st, me?.email).map(at);
   // the whole plan: other people's tasks, and the questions nobody has taken up yet (a

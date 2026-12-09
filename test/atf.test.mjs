@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { fold, rollupStatus, findCycles } from '../src/core.mjs';
 
@@ -15,12 +15,14 @@ const GITCONFIG = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'atf-git-')), 
 fs.writeFileSync(GITCONFIG, '[user]\n\temail = lead@example.test\n\tname = Lea Lead\n');
 process.env.GIT_CONFIG_GLOBAL = GITCONFIG;
 process.env.GIT_CONFIG_NOSYSTEM = '1';
+// team mode on for the tests in this process (the shared plans' tests); the solo test turns it off
+process.env.ATF_TEAM = '1';
 
 function sandbox({ outline = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-test-'));
   // ATF_SESSIOND_SOCKET: never the user's own session daemon (a running one would make
   // `atf spawn` start real agents); the tests that need one start their own
-  const env = { ...process.env, ATF_DIR: '', ATF_PLAN: '', ATF_AGENT_KIND: '', ATF_FOCUS: '', ATF_ACTOR: 'lead', ATF_ROLE: 'coordinator', NO_COLOR: '1', ATF_REGISTRY: path.join(dir, 'registry.json'), HERDR_PLUGIN_CONFIG_DIR: path.join(dir, 'herdr-config'), XDG_CONFIG_HOME: path.join(dir, 'xdg-config'), XDG_STATE_HOME: path.join(dir, 'xdg-state'), ATF_SESSIOND_SOCKET: path.join(dir, 'no-sessiond.sock'), ATF_SESSIONS_STATE_DIR: path.join(dir, 'sessions-state'), ATF_SECRET_SCAN: 'patterns' };
+  const env = { ...process.env, ATF_DIR: '', ATF_PLAN: '', ATF_AGENT_KIND: '', ATF_FOCUS: '', ATF_ACTOR: 'lead', ATF_ROLE: 'coordinator', NO_COLOR: '1', ATF_REGISTRY: path.join(dir, 'registry.json'), HERDR_PLUGIN_CONFIG_DIR: path.join(dir, 'herdr-config'), XDG_CONFIG_HOME: path.join(dir, 'xdg-config'), XDG_STATE_HOME: path.join(dir, 'xdg-state'), ATF_SESSIOND_SOCKET: path.join(dir, 'no-sessiond.sock'), ATF_SESSIONS_STATE_DIR: path.join(dir, 'sessions-state'), ATF_SECRET_SCAN: 'patterns', ATF_TEAM: '1' };
   delete env.ATF_VI_MODE; // the user's own board settings stay out of the tests
   delete env.ATF_DIFF_TOOL; // and their diff viewer (~/.config/atf/config.json, via XDG_CONFIG_HOME above)
   // nor the user's herdr (atf-web mirrors herdr's panes): tests that need one fake it
@@ -2410,10 +2412,64 @@ test('your task "updated": by agents, and in a shared plan by another person (ea
   assert.equal(changed(task({ edited_by: { 'lea@x': '2026-01-04T00:00:00Z', 'greg@x': '2026-01-05T00:00:00Z' } })), '2026-01-05T00:00:00Z', "Greg's edit");
 });
 
+test('team mode off (solo, the default): nothing shared, joined or synced, no connection; atf team on / off; a shared plan stays usable here', async () => {
+  const a = sandbox();
+  const solo = { ...a.env, ATF_TEAM: '' }; // as installed: [team] enabled not set
+  const root = path.join(a.dir, '.atf');
+  const plan = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  const cli = (args, env = solo) => spawnSync('node', [ATF, ...args], { cwd: a.dir, env, encoding: 'utf8' });
+  const remoteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-remote-'));
+  try {
+    a.run(['add', 'Build it']);
+    // off: sharing, joining, syncing refuse and say how to turn it on
+    for (const args of [['plan', 'share', '--to', `dir:${remoteDir}`], ['plan', 'join', plan, '--from', `dir:${remoteDir}`], ['plan', 'sync'], ['sync']]) {
+      const r = cli(args);
+      assert.notEqual(r.status, 0, args.join(' '));
+      assert.match(r.stderr + r.stdout, /team mode is off: plans are not shared, joined or synced \(atf team on/, args.join(' '));
+    }
+    assert.deepEqual(fs.readdirSync(remoteDir), [], 'nothing went out');
+    const check = JSON.parse(cli(['team', 'check', '--json']).stdout);
+    assert.match(check.steps[0].what, /team mode is off/);
+    // atf team on / off: [team] enabled in your config
+    assert.equal(JSON.parse(cli(['team', 'on', '--json']).stdout).enabled, true);
+    assert.match(fs.readFileSync(path.join(a.env.XDG_CONFIG_HOME, 'atf', 'config.toml'), 'utf8'), /\[team\]\nenabled = true/);
+    assert.equal(cli(['plan', 'share', '--to', `dir:${remoteDir}`]).status, 0, 'on: shared');
+    assert.equal(JSON.parse(cli(['team', 'off', '--json']).stdout).enabled, false);
+    // a shared plan with team mode off: worked on here, said not to sync
+    assert.equal(cli(['add', 'Test it']).status, 0);
+    assert.match(cli(['plan', 'show']).stdout, /shared · not synced: team mode is off \(atf team on\)/);
+    const pushed = () => fs.readFileSync(path.join(remoteDir, plan, 'events.jsonl'), 'utf8').includes('Test it');
+    assert.equal(pushed(), false);
+    // the sync process takes no plan while it is off (and so connects nowhere); on again: it does
+    const { startSync } = await import('../src/syncd.mjs');
+    await withEnv({ ATF_TEAM: '', XDG_CONFIG_HOME: a.env.XDG_CONFIG_HOME }, async () => {
+      const s = startSync({ lock: false, roots: () => [root] });
+      await s.ready;
+      assert.equal(s.entries.size, 0, 'no shared plan synced');
+      await s.stop();
+    });
+    cli(['team', 'on']);
+    await withEnv({ ATF_TEAM: '', XDG_CONFIG_HOME: a.env.XDG_CONFIG_HOME }, async () => {
+      const s = startSync({ lock: false, roots: () => [root] });
+      await s.ready;
+      assert.equal(s.entries.size, 1);
+      await s.syncNow(root, plan);
+      await s.stop();
+    });
+    assert.equal(pushed(), true, 'what was written meanwhile went out once it was on');
+  } finally {
+    fs.rmSync(remoteDir, { recursive: true, force: true });
+  }
+  // the settings: the switch first
+  const { SETTINGS, checkChange } = await import('../src/settings.mjs');
+  assert.deepEqual(SETTINGS.find((s) => s.path.join('.') === 'team.enabled')?.default, false);
+  assert.equal(checkChange('user', { path: ['team', 'enabled'], value: true }), true);
+});
+
 test('settings: the team (shared plans): its Postgres, the login command, the secret scan, the team\'s own patterns; atf team check says it all', async () => {
   const { checkChange, SETTINGS } = await import('../src/settings.mjs');
   const team = SETTINGS.filter((s) => s.path[0] === 'team').map((s) => s.path[1]);
-  assert.deepEqual(team, ['host', 'port', 'database', 'user', 'token_command', 'ssl', 'secret_scan', 'secret_patterns', '$check']);
+  assert.deepEqual(team, ['enabled', 'host', 'port', 'database', 'user', 'token_command', 'ssl', 'secret_scan', 'secret_patterns', '$check']);
   assert.equal(checkChange('user', { path: ['team', 'token_command'], value: 'az account get-access-token' }), 'az account get-access-token');
   assert.equal(checkChange('user', { path: ['team', 'secret_scan'], value: 'patterns' }), 'patterns');
   assert.throws(() => checkChange('user', { path: ['team', 'secret_scan'], value: 'none' }), /one of gitleaks, patterns/);
@@ -2424,7 +2480,8 @@ test('settings: the team (shared plans): its Postgres, the login command, the se
   const a = sandbox();
   const r = JSON.parse(execFileSync('node', [ATF, 'team', 'check', '--json'], { cwd: a.dir, env: { ...a.env, ATF_GITLEAKS: path.join(a.dir, 'no-gitleaks'), ATF_SECRET_SCAN: '' } }).toString());
   assert.equal(r.ok, false);
-  assert.match(r.steps[0].what, /no host/);
+  assert.match(r.steps[0].what, /team mode is on/);
+  assert.match(r.steps[1].what, /no host/);
   assert.match(r.steps.at(-1).what, /gitleaks is not installed: documents and recorded writes stay on this devpod/);
 });
 
@@ -5357,6 +5414,12 @@ test('a shared plan: one person holds a task; only their coordinator handles it;
   assert.ok(!/ask greg what they want to take on/.test(pr), 'no allocation question');
   assert.ok(!pr.includes('lead@example.test'), 'no list of the others');
   assert.ok(!coordinatorPrompt({ ...st, shared: null }, 'new', 'lead', 'lead@example.test').includes('This plan is shared'));
+  // the skill's team part: named in a shared plan's prompt only; the skill itself says nothing of people
+  assert.match(pr, /skill\/atf\/team\.md \(the atf skill's team part\)/);
+  assert.ok(!coordinatorPrompt({ ...st, shared: null }, 'new', 'lead', 'lead@example.test').includes('team.md'));
+  const skill = fs.readFileSync(path.join(path.dirname(ATF), '..', 'skill', 'atf', 'SKILL.md'), 'utf8');
+  assert.ok(!/your person|--team\b|nobody's until/.test(skill), 'the solo skill has no team wording');
+  assert.ok(fs.existsSync(path.join(path.dirname(ATF), '..', 'skill', 'atf', 'team.md')));
 });
 
 test('the whole plan leaves out another person\'s conversation with their coordinator (its plan questions, replies)', async () => {

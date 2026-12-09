@@ -117,7 +117,7 @@ function sharedPart(s, person) {
   if (!s.shared || !person) return '';
   const who = person.split('@')[0];
   return (
-    `This plan is shared: several people work on it, each with their own coordinator. You work for ${who} (${person}). Each task is held by one person; only their coordinator starts its agents, reviews, approves or ends it (ATF refuses the rest). ` +
+    `This plan is shared: several people work on it, each with their own coordinator. Read ${path.join(SKILL_DIR, 'team.md')} (the atf skill's team part) first. You work for ${who} (${person}). Each task is held by one person; only their coordinator starts its agents, reviews, approves or ends it (ATF refuses the rest). ` +
     `\`atf wait\` wakes you for what ${who} holds or says; others' work comes as an "elsewhere" summary, for your judgement. Ask ${who}, not the others. ` +
     `A new top-level task is nobody's until someone takes it. People take tasks themselves (atf-web). Never take one unless ${who} tells you to: then \`atf take <task> --relay "<their words>"\`; likewise \`atf add --for <person>\` only when ${who} said whose it is. Do not ask ${who} which part they want to take on. Parts you add to a task go to its holder; anyone may add parts to a nobody's task (planning it, grooming it), and they stay nobody's. Taking over what someone else holds is ${who}'s own decision, never yours. ` +
     `Something of yours that affects another person's task: tell ${who}, or add a note or a plan question linked to it. If the plan is already being planned or worked on by others, do not plan it again: work on what ${who} holds, and wait. `

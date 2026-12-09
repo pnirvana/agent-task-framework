@@ -77,6 +77,7 @@ import { isShared, remoteConfig, openRemote, syncPlan, syncState, pendingOf } fr
 import { startSync, syncRunning } from '../src/syncd.mjs';
 import { makeWorkspace, repositoriesOf, taskRepositories, workspaceDir, workspaceOf, workspacesOf } from '../src/workspace.mjs';
 import { sharePlan, joinPlan, remoteFromArg } from '../src/share.mjs';
+import { teamEnabled, TEAM_OFF, teamSettings } from '../src/team.mjs';
 import { syncShared, recordedBlob, heldOf, shareAnyway } from '../src/docsync.mjs';
 import { heldSaid, scanMode, gitleaksVersion, scanPatterns } from '../src/secrets.mjs';
 import { humanAction } from '../src/actions.mjs';
@@ -836,12 +837,13 @@ function renderPlan(state) {
     const s = syncState(ROOT, state.id);
     if (state.shared) L.push(dim(`shared ${state.shared.ts.slice(0, 10)} by ${shown(state.shared.actor, state.shared.person)}`));
     const waiting = pendingOf(ROOT, state.id).length;
-    L.push(
+    if (!teamEnabled()) L.push(yellow('shared · not synced: team mode is off (atf team on)'));
+    else L.push(
       s.error
         ? yellow(`shared · not synced since ${s.since?.slice(0, 16).replace('T', ' ')}: ${s.error}`)
         : dim(`shared · synced up to #${s.synced}${s.at ? ` ${ago(s.at)}` : ''}${waiting ? ` · ${waiting} to push` : ''}`),
     );
-    if (!syncRunning()) L.push(yellow('the sync process is not running: what you write stays here, what others write does not come in') + dim(' (atf sync, or atf-web / atf-sessions start)'));
+    if (teamEnabled() && !syncRunning()) L.push(yellow('the sync process is not running: what you write stays here, what others write does not come in') + dim(' (atf sync, or atf-web / atf-sessions start)'));
   }
   const dirs = renderWorkspaces(state, ROOT);
   if (state.task_dirs || dirs) L.push('', bold('task directories:') + dim(state.task_dirs ? ' (a task you implement gets one: atf workspace <task> --repo …; its agents start there)' : ' (atf plan update --task-dirs on: for every task implemented)'), dirs || dim('  none yet'));
@@ -1256,6 +1258,8 @@ const commands = {
       setCurrentPlan(root, id);
       return out({ ok: true, plan: id }, `created plan ${bold(id)} (now current)\n${dim(`export ATF_PLAN=${id}`)}`);
     }
+    // sharing, joining, syncing: team mode's (src/team.mjs)
+    if (['share', 'join', 'sync'].includes(sub) && !teamEnabled()) die(`atf plan ${sub}: ${TEAM_OFF}`);
     if (sub === 'share') {
       // a private plan made shared (docs/team-plans.md): with the team's Postgres, or dir:<path>
       if (pos[0]) FLAGS.plan = pos[0];
@@ -1594,6 +1598,7 @@ const commands = {
 
   async sync() {
     // the sync process in the foreground (atf-web and the session daemon run it themselves)
+    if (!teamEnabled()) die(`atf sync: ${TEAM_OFF}`);
     const other = syncRunning();
     if (other) return out({ ok: false, running: other }, `the sync process runs already (pid ${other})`);
     const say = (m) => process.stdout.write(`${new Date().toLocaleTimeString()} ${m}\n`);
@@ -1613,6 +1618,16 @@ const commands = {
   async team(pos) {
     // the team's Postgres (docs/team-plans.md, Storage): [team] in your config
     const sub = pos.shift() || 'check';
+    if (sub === 'on' || sub === 'off') {
+      // team mode (src/team.mjs): [team] enabled in your config
+      const r = readConfigFile(userConfigDir());
+      if (r.error) die(`${r.file}: ${r.error}`);
+      const data = r.data ?? {};
+      data.team = { ...(data.team ?? {}), enabled: sub === 'on' };
+      const file = writeConfigFile(userConfigDir(), data, 'config', r.file ? '' : "# Your settings (atf config shows the files in use)\n\n");
+      const env = process.env.ATF_TEAM ? ` (ATF_TEAM=${process.env.ATF_TEAM} in this shell is over it)` : '';
+      return out({ ok: true, enabled: sub === 'on', file }, sub === 'on' ? `team mode on (${file})${env}: shared plans sync; atf team check tries the team's server` : `team mode off (${file})${env}: nothing is shared, joined or synced; shared plans stay here as they are`);
+    }
     const pg = await import('../src/remotes/postgres.mjs');
     if (sub === 'setup') {
       // what someone allowed to create tables runs once per team (psql -f, or paste it)
@@ -1622,6 +1637,7 @@ const commands = {
       // the first contact: who the database says you are, how far it is, whether it tells of new events
       const steps = [];
       const step = (ok, what) => (steps.push({ ok, what }), process.stdout.write(FLAGS.json ? '' : `${ok ? green('✓') : red('✗')} ${what}\n`));
+      step(teamEnabled(), teamEnabled() ? 'team mode is on' : TEAM_OFF);
       let s = null;
       try {
         s = pg.pgSettings({ host: FLAGS.host, port: FLAGS.port, database: FLAGS.database, user: FLAGS.user, ssl: FLAGS.ssl });

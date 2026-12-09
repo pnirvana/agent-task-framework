@@ -5,6 +5,7 @@
 // daemon and atf-web, or alone (`atf sync`); one per machine and user (the others see the
 // lock and leave it). When it does not run, shared plans work locally and show since when
 // they are not synced.
+import { teamEnabled } from './team.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { eventsPath, knownRoots, listPlanIds, registryPath, resolveActor } from './store.mjs';
@@ -138,7 +139,9 @@ export function startSync({ log = () => {}, roots = () => knownRoots(), rescanMs
   // ---- the shared plans on this machine
   const scan = async () => {
     const seen = new Set();
-    for (const root of roots()) {
+    // team mode off (src/team.mjs): nothing synced, nothing connected; looked at again each scan
+    const on = teamEnabled();
+    for (const root of on ? roots() : []) {
       let ids = [];
       try {
         // with a log, or shared and not fetched yet (only its remote.json)
@@ -176,6 +179,13 @@ export function startSync({ log = () => {}, roots = () => knownRoots(), rescanMs
       }
     }
     for (const [key, e] of entries) if (!seen.has(key)) unwatch(e), entries.delete(key);
+    // a server no plan needs any more (team mode turned off): its connection goes
+    for (const [key, l] of links)
+      if (![...entries.values()].some((e) => e.link === l)) {
+        clearTimeout(l.timer);
+        l.conn?.close();
+        links.delete(key);
+      }
   };
   const unwatch = (e) => e.watch && fs.unwatchFile(eventsPath(e.root, e.plan), e.watch);
 
