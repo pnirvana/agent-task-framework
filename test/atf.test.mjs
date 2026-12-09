@@ -2428,6 +2428,13 @@ test('team mode off (solo, the default): nothing shared, joined or synced, no co
       assert.match(r.stderr + r.stdout, /team mode is off: plans are not shared, joined or synced \(atf team on/, args.join(' '));
     }
     assert.deepEqual(fs.readdirSync(remoteDir), [], 'nothing went out');
+    // the help: one person's (the agents read it too)
+    const help = cli(['help']).stdout;
+    for (const x of ['atf plan share', 'atf take', 'atf give', 'atf conflict', 'atf team', '[--team]', '--for PERSON', 'your person', '--allow-secret', 'in a shared']) assert.ok(!help.includes(x), `solo help: no ${x}`);
+    assert.match(help, /a question for the human \(Q4/);
+    assert.match(help, /atf plan docs \[--path\][^\n]*\n.*\n.*documents \(--path: the folder only\)\n  atf plan show/);
+    const teamHelp = cli(['help'], { ...solo, ATF_TEAM: '1' }).stdout;
+    for (const x of ['atf plan share', 'atf take', '[--team]']) assert.ok(teamHelp.includes(x), `team help: ${x}`);
     const check = JSON.parse(cli(['team', 'check', '--json']).stdout);
     assert.match(check.steps[0].what, /team mode is off/);
     // atf team on / off: [team] enabled in your config

@@ -82,6 +82,30 @@ import { syncShared, recordedBlob, heldOf, shareAnyway } from '../src/docsync.mj
 import { heldSaid, scanMode, gitleaksVersion, scanPatterns } from '../src/secrets.mjs';
 import { humanAction } from '../src/actions.mjs';
 
+/**
+ * The help with team mode off (src/team.mjs): without what only a team uses (sharing,
+ * syncing, conflicts, holders, team tasks), worded for one person, as before.
+ */
+function soloHelp(text) {
+  const TEAM = [/^  atf plan (share|join|sync)\b/, /^  atf sync\b/, /^  atf team\b/, /^  atf conflict\b/, /^  atf plan docs --share-anyway/, /^ {18}\[--(team|for PERSON)\]/, /^  atf (give|take)\b/, /^  --allow-secret\b/];
+  const out = [];
+  let skipping = false;
+  for (const line of text.split('\n')) {
+    const lead = line.length - line.trimStart().length;
+    if (skipping && lead >= 30) continue; // the dropped entry's own lines
+    skipping = TEAM.some((r) => r.test(line));
+    if (!skipping) out.push(line);
+  }
+  return out
+    .join('\n')
+    .replace('Plan questions (the team\'s, docs/team-plans.md; each answered on its own)', 'Plan questions (each answered on its own)')
+    .replace(/a question for the team: for a person, or nobody's\n {40}until someone takes it up \(Q1, Q2, …\)/, 'a question at the plan level (Q1, Q2, …)')
+    .replace(/your person/g, 'the human')
+    .replace(/ and, in a shared\n {40}plan, what is held back as a possible secret/, '')
+    .replace(' [--assignee WHO] [--team]', ' [--assignee WHO]')
+    .replace("(-: nobody's)", '(-: nobody)');
+}
+
 const HELP = `atf — Agent Task Framework
 
 Setup / plans
@@ -2851,7 +2875,7 @@ try {
   const cmd = pos.shift();
   if (commands[cmd]) onlyWhatIsHeld(cmd, pos);
   if (!cmd || flags.help || cmd === 'help') {
-    process.stdout.write(HELP);
+    process.stdout.write(teamEnabled() ? HELP : soloHelp(HELP));
     process.exit(0);
   }
   const handler = commands[cmd];
