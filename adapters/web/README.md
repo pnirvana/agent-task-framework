@@ -213,7 +213,9 @@ leave it in each.
   Tab completes the kind, then its namespace or the context; `-A` all
   namespaces), `/` a filter (`!text` without, `-l a=b` a label selector, `failing`), `⏎`
   drill down (deployment › pods › containers › logs), `esc` up the trail, `[` / `]` back /
-  forward through what was shown (as k9s), `d` describe, `y` YAML (`m`
+  forward through what was shown (as k9s), `:helm` the Helm releases (live, from their
+  secrets: `⏎` history, `d` status, `v` values, `m` manifest; `r` roll back and `ctrl+d`
+  uninstall run helm), `d` describe, `y` YAML (`m`
   managedFields, `x` a secret decoded), `l` / `p` logs / the previous run's, `s` a shell (pods)
   or scale (deployments), `r` restart, `e` edit, `ctrl+d` delete (`space` marks several),
   `shift`+letter sort, `0` / `1…9` all or a recent namespace, `a` ask a coordinator (of the plan you choose: the workspace belongs to none), `t` a

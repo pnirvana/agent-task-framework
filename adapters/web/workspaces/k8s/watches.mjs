@@ -9,7 +9,8 @@
 // since revision `since`, or waits for a change (up to `timeout`). Changes are gathered for
 // a moment (a rollout of 50 pods is not 500 answers).
 
-import { rowsOf, columnsOf, printerColumns, resKey } from './kinds.mjs';
+import { rowsOf, columnsOf, printerColumns, resKey, SECRETS } from './kinds.mjs';
+import { releaseObject } from './helm.mjs';
 
 const BUILT_IN = new Set(['Pod', 'Deployment', 'StatefulSet', 'DaemonSet', 'ReplicaSet', 'Job', 'CronJob', 'Service', 'Ingress', 'ConfigMap', 'Secret', 'Event', 'Node', 'Namespace', 'PersistentVolumeClaim', 'PersistentVolume']);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -31,6 +32,7 @@ export function createWatches({ kube, max = 8, idleMs = 60_000, coalesceMs = 200
       base: 0, // a page that has an older revision than this gets everything again (tombs dropped)
       rows: new Map(), // row uid -> {row, rev, sig}
       byObj: new Map(), // object uid -> [row uids]
+      revs: new Map(), // the Helm releases: release (ns/name) -> its revisions (secret uid -> release)
       tombs: new Map(), // row uid -> {rev, at}: when it went
       cols: null,
       crd: null,
@@ -62,21 +64,41 @@ export function createWatches({ kube, max = 8, idleMs = 60_000, coalesceMs = 200
     bump(W);
   };
   const opts = (W) => ({ allNs: !W.spec.ns && W.spec.res.namespaced, view: W.spec.view, crd: W.crd });
+  // the Helm releases: their secrets read; the releases' table has a row per release (its
+  // newest revision, as helm list), its history one per revision
+  const helm = (W) => W.spec.res.virtual === 'helm';
+  const latest = (W) => helm(W) && W.spec.view !== 'history';
   function upsert(W, o) {
+    if (helm(W)) o = releaseObject(o);
     const uid = o.metadata?.uid;
     if (!uid) return;
+    if (latest(W)) {
+      const key = `${o.metadata.namespace}/${o.metadata.name}`;
+      W.byObj.set(uid, [key]);
+      if (!W.revs.has(key)) W.revs.set(key, new Map());
+      W.revs.get(key).set(uid, o);
+      return newest(W, key);
+    }
     const rows = rowsOf(W.spec.res, o, opts(W));
     const ids = rows.map((r) => r.uid);
     for (const old of W.byObj.get(uid) || []) if (!ids.includes(old)) drop(W, old);
     W.byObj.set(uid, ids);
-    for (const r of rows) {
-      const sig = JSON.stringify(r);
-      const cur = W.rows.get(r.uid);
-      if (cur?.sig === sig) continue;
-      W.tombs.delete(r.uid);
-      W.rows.set(r.uid, { row: r, rev: W.rev + 1, sig });
-      bump(W);
-    }
+    for (const r of rows) put(W, r);
+  }
+  function put(W, r) {
+    const sig = JSON.stringify(r);
+    const cur = W.rows.get(r.uid);
+    if (cur?.sig === sig) return;
+    W.tombs.delete(r.uid);
+    W.rows.set(r.uid, { row: r, rev: W.rev + 1, sig });
+    bump(W);
+  }
+  /** A release's row: its newest revision; none left: gone. */
+  function newest(W, key) {
+    const top = [...(W.revs.get(key)?.values() || [])].sort((a, b) => b.release.rev - a.release.rev)[0];
+    if (!top) return W.revs.delete(key), drop(W, key);
+    const [r] = rowsOf(W.spec.res, top, opts(W));
+    put(W, { ...r, uid: key });
   }
   function drop(W, rowUid) {
     if (!W.rows.has(rowUid)) return;
@@ -85,8 +107,13 @@ export function createWatches({ kube, max = 8, idleMs = 60_000, coalesceMs = 200
     bump(W);
   }
   function removeObj(W, uid) {
-    for (const r of W.byObj.get(uid) || []) drop(W, r);
+    const ids = W.byObj.get(uid) || [];
     W.byObj.delete(uid);
+    if (latest(W)) {
+      for (const key of ids) W.revs.get(key)?.delete(uid), newest(W, key);
+      return;
+    }
+    for (const r of ids) drop(W, r);
   }
   /** A new list: what is in it is upserted, what is not any more goes. */
   function snapshot(W, items) {
@@ -97,7 +124,10 @@ export function createWatches({ kube, max = 8, idleMs = 60_000, coalesceMs = 200
 
   // ---- list, then watch; again
   async function run(W) {
-    const { ctx, res, ns, sel, fsel } = W.spec;
+    const { ctx, ns, fsel } = W.spec;
+    // the Helm releases: Helm's release secrets (owner=helm), with the selector asked (a release's name)
+    const res = helm(W) ? SECRETS : W.spec.res;
+    const sel = helm(W) ? ['owner=helm', W.spec.sel].filter(Boolean).join(',') : W.spec.sel;
     let rv = '';
     let tries = 0;
     // a custom resource's own columns (its definition's printer columns), once
@@ -108,7 +138,7 @@ export function createWatches({ kube, max = 8, idleMs = 60_000, coalesceMs = 200
         W.crd = printerColumns(crd, res.version);
       } catch {}
     }
-    W.cols = columnsOf(res, opts(W));
+    W.cols = columnsOf(W.spec.res, opts(W));
     while (!W.stopped) {
       let quick = false;
       try {

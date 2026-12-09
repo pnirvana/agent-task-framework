@@ -229,6 +229,19 @@ const KINDS = {
     cols: [NAME, C('image', 'IMAGE', 'text', 'I'), C('ready', 'READY', 'text', 'R'), C('state', 'STATE', 'text', 'S'), C('restarts', 'RESTARTS', 'num', 'T'), C('ports', 'PORTS', 'text', 'O'), C('init', 'INIT', 'text', 'L')],
   },
 };
+// Helm releases (`:helm`, as k9s): not a kind of the API, but Helm's release secrets read
+// (helm.mjs); a row is a release's newest revision, its history (⏎) one per revision
+const HELM_ROWS = {
+  cols: [NAME, C('rev', 'REVISION', 'num', 'R'), C('status', 'STATUS', 'text', 'S'), C('chart', 'CHART', 'text', 'C'), C('app', 'APP VERSION', 'text', 'V'), C('updated', 'UPDATED', 'age', 'U')],
+  cells: (o) => ({ cells: [o.release.rev, o.release.status, o.release.chart, o.release.app, o.release.updated], ...releaseState(o.release.status) }),
+};
+const HELM_HISTORY = {
+  noName: true,
+  cols: [C('rev', 'REVISION', 'num', 'R'), C('updated', 'UPDATED', 'age', 'U'), C('status', 'STATUS', 'text', 'S'), C('chart', 'CHART', 'text', 'C'), C('app', 'APP VERSION', 'text', 'V'), C('description', 'DESCRIPTION', 'text', 'D')],
+  cells: (o) => ({ cells: [o.release.rev, o.release.updated, o.release.status, o.release.chart, o.release.app, o.release.description], ...releaseState(o.release.status) }),
+};
+/** A release's state: failed is failing; pending-install/upgrade/rollback, uninstalling: on their way; superseded, uninstalled: past. */
+const releaseState = (st) => (st === 'failed' ? { state: 'err', failing: true } : /^pending|^uninstalling|^unknown/.test(st) ? { state: 'warn' } : st === 'superseded' || st === 'uninstalled' ? { state: 'dim' } : { state: 'ok' });
 const short = (m) => ({ ReadWriteOnce: 'RWO', ReadOnlyMany: 'ROX', ReadWriteMany: 'RWX', ReadWriteOncePod: 'RWOP' })[m] || m;
 
 /** A pod's containers as rows (the Container view): init containers first. */
@@ -282,18 +295,20 @@ export function jsonPath(o, p) {
   return vals.length ? vals.map((x) => (typeof x === 'object' ? JSON.stringify(x) : String(x))).join(',') : '';
 }
 
+/** A kind's columns and cells (the Helm releases by `virtual`: a Flux HelmRelease is a kind of its own). */
+const kindOf = (res, view = '') => (res.virtual === 'helm' ? (view === 'history' ? HELM_HISTORY : HELM_ROWS) : KINDS[res.kind]);
 /**
  * The columns of a table: the kind's own (or NAME, the CRD's printer columns, AGE), with
  * NAMESPACE first when all namespaces show. `res`: a resource from discovery ({kind,
  * namespaced}); `view`: 'containers' for a pod's containers.
  */
 export function columnsOf(res, { allNs = false, view = '', crd = null } = {}) {
-  const k = view === 'containers' ? KINDS.Container : KINDS[res.kind];
+  const k = view === 'containers' ? KINDS.Container : kindOf(res, view);
   const cols = k ? k.cols : [NAME, ...(crd || []).map((c, i) => C(`p${i}`, c.label, c.type, '')), AGE];
   return allNs && res.namespaced && view !== 'containers' ? [NS, ...cols] : cols;
 }
 /** The table's first sort: by name, events newest first. */
-export const defaultSort = (res, view = '') => (view !== 'containers' && KINDS[res.kind]?.sort) || { col: 'name', desc: false };
+export const defaultSort = (res, view = '') => (view === 'history' ? { col: 'rev', desc: true } : (view !== 'containers' && kindOf(res)?.sort) || { col: 'name', desc: false });
 
 /**
  * An object's rows (one; a pod's containers in the 'containers' view), cells in the order of
@@ -301,18 +316,19 @@ export const defaultSort = (res, view = '') => (view !== 'containers' && KINDS[r
  */
 export function rowsOf(res, o, { allNs = false, view = '', crd = null } = {}) {
   if (view === 'containers') return containerRows(o);
-  const k = KINDS[res.kind];
+  const k = kindOf(res, view);
   const md = o.metadata || {};
   let r;
   if (k?.cells) r = k.cells(o);
   else r = { cells: [...(crd || []).map((c) => (c.type === 'age' ? ts(jsonPath(o, c.path)) : jsonPath(o, c.path))), created(o)], state: md.deletionTimestamp ? 'dim' : 'ok' };
   // NAME first (an event's table has none: its object says what it is about), NAMESPACE before it
-  let cells = res.kind === 'Event' ? r.cells : [md.name, ...r.cells];
+  let cells = res.kind === 'Event' || k?.noName ? r.cells : [md.name, ...r.cells];
   if (allNs && res.namespaced) cells = [md.namespace || '', ...cells];
   if (md.deletionTimestamp && r.state !== 'err') r.state = 'dim';
   const row = { uid: md.uid || `${md.namespace}/${md.name}`, name: md.name, ns: md.namespace || '', cells, state: r.state, owners: (md.ownerReferences || []).map((x) => x.uid), labels: md.labels || {} };
   if (r.failing) row.failing = true;
-  const d = drillOf(res, o);
+  if (o.release) row.rev = o.release.rev;
+  const d = view === 'history' ? null : drillOf(res, o);
   if (d) row.drill = d;
   if (res.kind === 'Event') row.about = { kind: (o.involvedObject || o.regarding || {}).kind, name: (o.involvedObject || o.regarding || {}).name, ns: (o.involvedObject || o.regarding || {}).namespace };
   return [row];
@@ -337,6 +353,7 @@ export function drillOf(res, o) {
   if (k === 'CronJob') return { res: 'jobs.batch', owner: o.metadata?.uid, ns: o.metadata?.namespace, title: o.metadata?.name };
   if (k === 'Node') return { res: 'pods', fsel: `spec.nodeName=${o.metadata?.name}`, ns: '', title: o.metadata?.name };
   if (k === 'Namespace') return { res: 'pods', ns: o.metadata?.name, setNs: true };
+  if (res.virtual === 'helm') return { res: 'helm', view: 'history', sel: `name=${o.metadata?.name}`, ns: o.metadata?.namespace, title: o.metadata?.name };
   if (k === 'Pod') return { view: 'containers', res: 'pods', fsel: `metadata.name=${o.metadata?.name}`, ns: o.metadata?.namespace, title: o.metadata?.name };
   return null;
 }
@@ -344,6 +361,14 @@ export function drillOf(res, o) {
 // ---------------------------------------------------------------- kinds by name
 /** A resource's key: `pods`, `deployments.apps`: what the page and the routes name it by. */
 export const resKey = (r) => (r.group ? `${r.name}.${r.group}` : r.name);
+/**
+ * Helm's releases as a kind (`:helm`, `:hm`, `:charts`, as k9s), added to every context's
+ * discovery: read from the release secrets Helm keeps (type helm.sh/release.v1, label
+ * owner=helm), so listing them needs a role that may list secrets.
+ */
+export const HELM = Object.freeze({ name: 'helm', singularName: '', group: '', version: 'v1', kind: 'HelmRelease', namespaced: true, shortNames: ['hm', 'chart', 'charts', 'release', 'releases'], verbs: ['list', 'watch', 'delete'], virtual: 'helm' });
+/** Where the releases are read from. */
+export const SECRETS = Object.freeze({ name: 'secrets', singularName: 'secret', group: '', version: 'v1', kind: 'Secret', namespaced: true, shortNames: [], verbs: ['list', 'watch'] });
 const GROUP_RANK = ['', 'apps', 'batch', 'networking.k8s.io', 'autoscaling', 'policy', 'rbac.authorization.k8s.io', 'storage.k8s.io', 'apiextensions.k8s.io'];
 const rank = (g) => (GROUP_RANK.includes(g) ? GROUP_RANK.indexOf(g) : g.endsWith('.k8s.io') ? 50 : 20);
 /** k9s' and kubectl's usual names that discovery does not give. */
@@ -362,7 +387,8 @@ export function resolveKind(resources, word) {
   const exact = listable.find((r) => resKey(r).toLowerCase() === w);
   if (exact) return exact;
   const target = EXTRA[w] || w;
-  const hits = listable.filter((r) => r.name === target || r.singularName === target || r.kind.toLowerCase() === target || (r.shortNames || []).includes(target));
+  // the Helm releases by their own names only (a Flux HelmRelease stays Flux's)
+  const hits = listable.filter((r) => r.name === target || (r.shortNames || []).includes(target) || (!r.virtual && (r.singularName === target || r.kind.toLowerCase() === target)));
   hits.sort((a, b) => rank(a.group || '') - rank(b.group || ''));
   return hits[0] || null;
 }
@@ -398,6 +424,21 @@ export function cleanObject(o, { managed = false, reveal = false } = {}) {
     if (c.metadata?.annotations?.['kubectl.kubernetes.io/last-applied-configuration']) c.metadata.annotations['kubectl.kubernetes.io/last-applied-configuration'] = '•••';
   }
   return c;
+}
+
+/**
+ * Values as the values view shows them: what looks like a secret (a key with password,
+ * secret, token, key, credential, cert in its name) hidden ("•••"), unless `reveal`.
+ */
+export function maskValues(v, reveal = false) {
+  if (reveal || !v || typeof v !== 'object') return v;
+  const secretish = /pass|secret|token|key|cred|cert|auth/i;
+  const walk = (x) => {
+    if (Array.isArray(x)) return x.map(walk);
+    if (!x || typeof x !== 'object') return x;
+    return Object.fromEntries(Object.entries(x).map(([k, y]) => [k, secretish.test(k) && y != null && typeof y !== 'object' && y !== '' ? '•••' : walk(y)]));
+  };
+  return walk(v);
 }
 
 const PLAIN = /^[A-Za-z_./][\w./-]*(?: [\w./-]+)*$/;

@@ -421,12 +421,13 @@ export default function mount(host, atf) {
       V.error = r.error;
       // a text view of one of these rows: shown again when the row changed
       const t = view();
-      if (t?.type === 'text' && t.uid && r.upsert.some((x) => x.uid === t.uid)) refreshText(t);
+      const nr = t?.type === 'text' && t.uid ? r.upsert.find((x) => x.uid === t.uid) : null;
+      if (nr) (nr.rev && (t.rev = nr.rev), refreshText(t)); // a release's row: its newest revision
       if (view() === V || t?.type === 'text') drawLive();
       if (view() === V) drawTrail();
     }
   }
-  const defaultSortOf = (V) => (V.res.kind === 'Event' && !V.view ? { col: 'last', desc: false } : { col: 'name', desc: false });
+  const defaultSortOf = (V) => (V.res.kind === 'Event' && !V.view ? { col: 'last', desc: false } : V.view === 'history' ? { col: 'rev', desc: true } : { col: 'name', desc: false });
   async function loadCan(V) {
     const r = await atf.fetch(`can?${qs({ ctx: S.ctx, res: V.key, ns: V.ns })}`).catch(() => null);
     if (r) V.can = r;
@@ -521,7 +522,7 @@ export default function mount(host, atf) {
     S.stack.forEach((v, i) => {
       const last = i === S.stack.length - 1;
       let label;
-      if (v.type === 'table') label = v.view === 'containers' ? 'containers' : v.res.kind === 'Event' ? 'Events' : `${v.res.name[0].toUpperCase()}${v.res.name.slice(1)}`;
+      if (v.type === 'table') label = v.view === 'containers' ? 'containers' : v.view === 'history' ? 'history' : v.res.kind === 'Event' ? 'Events' : `${v.res.name[0].toUpperCase()}${v.res.name.slice(1)}`;
       else label = v.title;
       if (v.type === 'table' && v.title && i > 0) parts.push(el('span', { class: 'sep' }, '›'), el('span', { class: 'k8-crumb-t' }, v.title));
       const n = v.type === 'table' && last ? ` (${v.table.shown()}${v.filter ? ` of ${v.table.count()}` : ''})` : '';
@@ -533,7 +534,7 @@ export default function mount(host, atf) {
     if (document.activeElement !== cmdIn) {
       p.textContent = '';
       cmdIn.value = '';
-      cmdHint.textContent = v?.type === 'table' ? [v.filter ? `/${v.filter}` : '', v.sel ? `-l ${v.sel}` : '', v.fsel || '', `by ${v.table.sort().col}${v.table.sort().desc ? ' ▼' : ''}`].filter(Boolean).join(' · ') : '';
+      cmdHint.textContent = v?.type === 'table' ? [v.filter ? `/${v.filter}` : '', v.sel && v.view !== 'history' ? `-l ${v.sel}` : '', v.fsel || '', `by ${v.table.sort().col}${v.table.sort().desc ? ' ▼' : ''}`].filter(Boolean).join(' · ') : '';
       cmdIn.placeholder = ': a kind (pods, deploy, svc, ctx, ns) · / a filter';
     }
   }
@@ -555,7 +556,19 @@ export default function mount(host, atf) {
     if (v.type === 'table') {
       const k = v.res.kind;
       const r = v.table.row(v.table.cursor());
-      if (v.view === 'containers') {
+      if (v.res.virtual === 'helm') {
+        // Helm releases (as k9s): their history, status, values, manifest; rollback, uninstall (helm)
+        const hist = v.view === 'history';
+        if (!hist) add('⏎', 'history', enter);
+        add('d', 'status', () => text('describe'));
+        add('v', 'values', () => text('values'));
+        add('m', 'manifest', () => text('manifest'));
+        add('r', hist ? `roll back to ${r?.rev ?? 'it'}` : 'roll back', () => rollback(v), allowed(v, 'patch'), no('patch'));
+        if (!hist) add('⌃d', 'uninstall', () => uninstall(v), allowed(v, 'delete'), no('delete'));
+        if (!hist) add('␣', 'mark', () => v.table.toggleMark());
+        add('a', 'ask', () => openAsk());
+        add('t', 'to a task', () => toTask());
+      } else if (v.view === 'containers') {
         add('⏎', 'logs', () => logs(v), allowed(v, 'logs'), no('logs'));
         add('p', 'previous logs', () => logs(v, { previous: true }), allowed(v, 'logs'), no('logs'));
         add('s', 'shell', () => shell(v), allowed(v, 'exec'), no('exec'));
@@ -587,6 +600,7 @@ export default function mount(host, atf) {
       add('c', 'copy', () => (navigator.clipboard?.writeText(v.text || ''), atf.toast('copied')));
       if (v.mode === 'yaml') add('m', v.managed ? 'hide managedFields' : 'managedFields', () => ((v.managed = !v.managed), refreshText(v)));
       if (v.mode === 'yaml' && v.res.kind === 'Secret') add('x', v.reveal ? 'hide values' : 'decode values', () => ((v.reveal = !v.reveal), refreshText(v)));
+      if (v.mode === 'values') add('x', v.reveal ? 'hide secret-like values' : 'show secret-like values', () => ((v.reveal = !v.reveal), refreshText(v)));
       add('a', 'ask', () => openAsk());
       add('t', 'to a task', () => toTask());
     } else if (v.type === 'term') {
@@ -800,7 +814,9 @@ export default function mount(host, atf) {
       // a word not complete: the one picked (`:depl` deployments, `:ns kube-` kube-system)
       const typed = cmdIn.value.trim();
       const exact = picks.some((p) => p.value.toLowerCase() === typed.toLowerCase()) || (!typed.includes(' ') && (S.words.has(typed) || ['ctx', 'contexts', 'context', 'ns', 'namespaces', 'tab', 'close'].includes(typed)));
-      if (picks.length && cmdMode === ':' && !exact) cmdIn.value = picks[pick].value;
+      // (picks of as many words: typed on quickly, `:helm -A` keeps its -A while the picks are still the kind's)
+      const same = picks[pick] && picks[pick].value.split(' ').length === typed.split(/\s+/).length;
+      if (picks.length && cmdMode === ':' && !exact && same) cmdIn.value = picks[pick].value;
       runCmd();
     }
   });
@@ -908,7 +924,7 @@ export default function mount(host, atf) {
     if (v?.type !== 'table') return;
     const r = v.table.row(v.table.cursor());
     if (!r) return;
-    const T = { type: 'text', mode, res: v.res, key: v.key, ns: r.ns, name: r.name, uid: r.uid, title: `${r.name} · ${mode}`, managed: false, reveal: false, text: '' };
+    const T = { type: 'text', mode, res: v.res, key: v.key, ns: r.ns, name: r.name, uid: r.uid, rev: r.rev || 0, title: `${r.name}${v.view === 'history' ? ` (${r.rev})` : ''} · ${v.res.virtual === 'helm' && mode === 'describe' ? 'status' : mode}`, managed: false, reveal: false, text: '' };
     T.body = el('div', { class: 'k8-text', tabindex: '0' }, el('div', { class: 'k8-empty' }, 'Loading…'));
     T.el = el('div', { class: 'k8-textwrap' }, T.body);
     T.body.addEventListener('keydown', (e) => textKey(e, T));
@@ -920,12 +936,12 @@ export default function mount(host, atf) {
   async function refreshText(T) {
     clearTimeout(textT);
     textT = setTimeout(async () => {
-      const r = await atf.fetch(`text?${qs({ ctx: S.ctx, res: T.key, ns: T.ns, name: T.name, mode: T.mode, managed: T.managed, reveal: T.reveal })}`).catch((e) => ({ error: e.message }));
+      const r = await atf.fetch(`text?${qs({ ctx: S.ctx, res: T.key, ns: T.ns, name: T.name, mode: T.mode, managed: T.managed, reveal: T.reveal, rev: T.rev || '' })}`).catch((e) => ({ error: e.message }));
       if (!S.stack.includes(T)) return;
       const y = T.body.scrollTop;
       if (r.error) return T.body.replaceChildren(el('div', { class: 'k8-empty err' }, r.error));
       T.text = r.text;
-      T.body.replaceChildren(T.mode === 'yaml' ? atf.render.code(r.text, `${T.name}.yaml`) : el('pre', { class: 'k8-pre' }, r.text));
+      T.body.replaceChildren(['yaml', 'values', 'manifest'].includes(T.mode) ? atf.render.code(r.text, `${T.name}.yaml`) : el('pre', { class: 'k8-pre' }, r.text));
       T.body.scrollTop = y;
       if (view() === T) drawHints();
     }, T.text ? 600 : 0);
@@ -1154,6 +1170,46 @@ export default function mount(host, atf) {
     const res = await atf.fetch('restart', { ctx: S.ctx, res: V.key, ns: r.ns, name: r.name }).catch((e) => (atf.toast(e.message, true), null));
     if (res) atf.toast(res.message || `restarted ${r.name}`);
   }
+  /** Helm: back to a revision (the history's row; the releases' table: the one before). */
+  async function rollback(V) {
+    if (!allowed(V, 'patch')) return atf.toast(`roll back: not allowed in ${S.ctx}`, true);
+    const r = V.table.row(V.table.cursor());
+    if (!r) return;
+    const hist = V.view === 'history';
+    const rev = hist ? r.rev : 0;
+    const name = hist ? V.title || r.name : r.name;
+    if (hist && V.table.rows().every((x) => x.rev <= r.rev) && r.state === 'ok') return atf.toast(`${r.rev} is the newest revision`, true);
+    const ok = await confirmChange({
+      title: `Roll back helm release ${name}${rev ? ` to revision ${rev}` : ''}?`,
+      lines: [`namespace ${r.ns}`, hist ? `${r.cells[3] || ''}${r.cells[4] ? `, app ${r.cells[4]}` : ''}` : `now revision ${r.rev}: back to the one before`, 'a new revision, with that revision’s chart and values; its hooks run'].filter(Boolean),
+      command: `helm --kube-context=${S.ctx} rollback ${name}${rev ? ` ${rev}` : ''} -n ${r.ns}`,
+      typed: name,
+      okLabel: 'Roll back',
+    });
+    if (!ok) return;
+    const res = await atf.fetch('helm', { ctx: S.ctx, op: 'rollback', ns: r.ns, name, rev }).catch((e) => (atf.toast(e.message, true), null));
+    if (res) atf.toast(res.message || `rolled back ${name}`);
+  }
+  /** Helm: uninstall the marked releases, or the one under the cursor. */
+  async function uninstall(V) {
+    if (!allowed(V, 'delete')) return atf.toast(`uninstall: not allowed in ${S.ctx}`, true);
+    const rs = targets(V);
+    if (!rs.length) return;
+    const ns = rs[0].ns;
+    if (rs.some((r) => r.ns !== ns)) return atf.toast('marked releases in several namespaces: uninstall them per namespace', true);
+    const names = rs.map((r) => r.name);
+    const what = rs.length === 1 ? `helm release ${names[0]}` : `${rs.length} helm releases`;
+    const ok = await confirmChange({
+      title: `Uninstall ${what}?`,
+      lines: [rs.length > 1 ? names.join(', ') : null, `namespace ${ns}`, 'what the chart made is deleted, and the release’s history'].filter(Boolean),
+      command: `helm --kube-context=${S.ctx} uninstall ${names.join(' ')} -n ${ns}`,
+      typed: rs.length === 1 ? names[0] : String(rs.length),
+      okLabel: 'Uninstall',
+    });
+    if (!ok) return;
+    const r = await atf.fetch('helm', { ctx: S.ctx, op: 'uninstall', ns, names }).catch((e) => (atf.toast(e.message, true), null));
+    if (r) atf.toast(r.message || `uninstalled ${what}`), V.table.clearMarks();
+  }
   async function edit(V) {
     const r = V.table.row(V.table.cursor());
     if (!r) return;
@@ -1165,6 +1221,7 @@ export default function mount(host, atf) {
 
   // ---------------------------------------------------------------- ATF: ask the coordinator, a note on a task
   /** What is shown, as {about, excerpt}: the selection, else the resource's state and warnings (logs: its last lines). */
+  const kindWord = (res) => (res.virtual === 'helm' ? 'helm release' : res.kind.toLowerCase());
   async function excerpt() {
     const v = view();
     const sel = String(getSelection() || '').trim();
@@ -1177,14 +1234,14 @@ export default function mount(host, atf) {
         about = `container ${r.container} of pod ${r.ns}/${r.pod}`;
         q = { res: 'pods', ns: r.ns, name: r.pod, container: r.container, logs: 1 };
       } else {
-        about = `${v.res.kind.toLowerCase()} ${r.ns ? `${r.ns}/` : ''}${r.name}`;
-        q = { res: v.key, ns: r.ns, name: r.name };
+        about = `${kindWord(v.res)} ${r.ns ? `${r.ns}/` : ''}${r.name}`;
+        q = { res: v.key, ns: r.ns, name: r.name, rev: r.rev || '' };
         const cols = v.table.columns().map((c) => c.label);
         about += `\n  (${cols.map((c, i) => `${c} ${v.table.columns()[i].type === 'age' ? '' : (r.cells[i] ?? '')}`.trim()).filter((x) => !/^AGE|^LAST SEEN/.test(x)).join(', ')})`;
       }
     } else if (v?.type === 'text') {
-      about = `${v.res.kind.toLowerCase()} ${v.ns ? `${v.ns}/` : ''}${v.name} (its ${v.mode === 'yaml' ? 'YAML' : 'kubectl describe'})`;
-      if (!sel) q = { res: v.key, ns: v.ns, name: v.name };
+      about = `${kindWord(v.res)} ${v.ns ? `${v.ns}/` : ''}${v.name}${v.rev && v.res.virtual ? `, revision ${v.rev}` : ''} (its ${{ yaml: 'YAML', values: 'values', manifest: 'manifest' }[v.mode] || (v.res.virtual ? 'helm status' : 'kubectl describe')})`;
+      if (!sel) q = { res: v.key, ns: v.ns, name: v.name, rev: v.rev || '' };
     } else if (v?.type === 'term' && v.logsOf) {
       const L = v.logsOf;
       about = `the log of ${L.res === 'pods' ? 'pod' : L.res} ${L.ns}/${L.name}${L.container && !L.all ? `, container ${L.container}` : ''}`;
@@ -1348,7 +1405,7 @@ export default function mount(host, atf) {
     const k = e.key;
     const take = () => (e.preventDefault(), e.stopPropagation());
     if (e.ctrlKey) {
-      if (k === 'd') return take(), V.res.local || remove(V);
+      if (k === 'd') return take(), V.res.local || (V.res.virtual === 'helm' ? V.view !== 'history' && uninstall(V) : remove(V));
       return; // the frame's (ctrl+k, ctrl+`, …)
     }
     if (k === 'ArrowDown' || k === 'j') return take(), V.table.move(1);
@@ -1425,6 +1482,7 @@ export default function mount(host, atf) {
       ['s', 'a shell (pods, containers) · scale (deployments, statefulsets, replicasets)'],
       ['r', 'rollout restart (deployments, statefulsets, daemonsets)'],
       ['e', 'edit (kubectl edit, your editor)'],
+      [':helm', 'Helm releases (their secrets read; ⏎ the history) · d status · v values (x: what looks secret) · m manifest · r roll back · ctrl+d uninstall (helm)'],
       ['ctrl+d', 'delete (the marked rows, or the one under the cursor)'],
       ['space', 'mark'],
       ['shift + letter', 'sort by that column (N name, A age, S status, R ready, T restarts, P namespace)'],

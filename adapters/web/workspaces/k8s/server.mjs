@@ -7,7 +7,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createKube } from './kube.mjs';
 import { createWatches } from './watches.mjs';
-import { resKey, isName, matchGlobs, selectorString, cleanObject, toYaml } from './kinds.mjs';
+import { resKey, isName, matchGlobs, selectorString, cleanObject, toYaml, SECRETS } from './kinds.mjs';
+import { decodeRelease, releaseText, secretName } from './helm.mjs';
 
 const bad = (msg, status = 400) => Object.assign(new Error(msg), { status });
 
@@ -90,8 +91,21 @@ export default function routes(atf, { kube: kubeIn, watches: watchesIn } = {}) {
   const spec = async (q) => {
     const c = await context(q.ctx);
     const r = await kind(c.name, q.res);
-    return { ctx: c.name, res: r, ns: r.namespaced ? ns(q.ns) : '', sel: sel(q.sel), fsel: fsel(q.fsel), view: q.view === 'containers' ? 'containers' : '' };
+    return { ctx: c.name, res: r, ns: r.namespaced ? ns(q.ns) : '', sel: sel(q.sel), fsel: fsel(q.fsel), view: q.view === 'containers' ? 'containers' : q.view === 'history' && r.virtual === 'helm' ? 'history' : '' };
   };
+  /** A Helm release's revision (Helm's JSON), from its secret; `rev` 0: the newest. */
+  async function release(ctx, namespace, n, rev) {
+    rev = Number(rev) || 0;
+    if (!Number.isInteger(rev) || rev < 0) throw bad('not a revision');
+    if (!rev) {
+      const l = await kube.list(ctx, SECRETS, { ns: namespace, sel: `owner=helm,name=${n}` });
+      rev = Math.max(0, ...l.items.map((o) => Number(o.metadata?.labels?.version) || 0));
+      if (!rev) throw bad(`no release ${n} in ${namespace}`, 404);
+    }
+    const rel = decodeRelease(await kube.object(ctx, SECRETS, namespace, secretName(n, rev)));
+    if (!rel) throw bad(`release ${n}, revision ${rev}: not readable`, 502);
+    return rel;
+  }
 
   // ---- sessions of ours (logs, shells, edits, sign-ins): by what they show, so `s` again finds the shell
   const mine = new Map(); // key -> session id
@@ -149,6 +163,8 @@ export default function routes(atf, { kube: kubeIn, watches: watchesIn } = {}) {
       const r = await kind(c.name, q.res);
       const n = name(q.name);
       const namespace = r.namespaced ? ns(q.ns, { need: true }) : '';
+      // a Helm release: its status (d), values (v), manifest (m)
+      if (r.virtual === 'helm') return { text: releaseText(await release(c.name, namespace, n, q.rev), q.mode === 'describe' ? 'status' : q.mode, { reveal: q.reveal === '1' }) };
       if (q.mode === 'describe') return { text: await kube.describe(c.name, r, namespace, n) };
       const o = await kube.object(c.name, r, namespace, n);
       return { text: toYaml(cleanObject(o, { managed: q.managed === '1', reveal: q.reveal === '1' })) };
@@ -166,6 +182,8 @@ export default function routes(atf, { kube: kubeIn, watches: watchesIn } = {}) {
         const text = await kube.logTail(c.name, namespace, n, q.container ? name(q.container) : '', 40, q.previous === '1').catch((e) => `(no log: ${e.message})`);
         return { text: `The last lines of the log of pod ${namespace}/${n}${q.container ? `, container ${q.container}` : ''}${q.previous === '1' ? ' (its previous run)' : ''}:\n\n${text.trimEnd()}` };
       }
+      // a Helm release: its status (its notes too), not its values (they may hold secrets)
+      if (r.virtual === 'helm') return { text: releaseText(await release(c.name, namespace, n, q.rev).catch(() => null), 'status').trimEnd() };
       const o = await kube.object(c.name, r, namespace, n).catch(() => null);
       const lines = [];
       if (o?.status) {
@@ -190,7 +208,8 @@ export default function routes(atf, { kube: kubeIn, watches: watchesIn } = {}) {
       const c = await context(q.ctx);
       const r = await kind(c.name, q.res);
       const namespace = r.namespaced ? ns(q.ns) : '';
-      const res = r.group ? `${r.name}.${r.group}` : r.name;
+      // a Helm release lives in its secrets (what helm changes: their objects too)
+      const res = r.virtual === 'helm' ? 'secrets' : r.group ? `${r.name}.${r.group}` : r.name;
       const [del, patch, exec, logs] = await Promise.all([kube.can(c.name, namespace, 'delete', res), kube.can(c.name, namespace, 'patch', res), r.kind === 'Pod' ? kube.can(c.name, namespace, 'create', 'pods/exec') : null, r.kind === 'Pod' ? kube.can(c.name, namespace, 'get', 'pods/log') : null]);
       return { readOnly: c.readOnly, delete: del, patch, exec, logs };
     },
@@ -199,6 +218,7 @@ export default function routes(atf, { kube: kubeIn, watches: watchesIn } = {}) {
     'POST delete': async (q, b) => {
       const c = await context(b.ctx, { write: true });
       const r = await kind(c.name, b.res);
+      if (r.virtual) throw bad('a Helm release is uninstalled (helm), not deleted');
       const names = Array.isArray(b.names) ? b.names.map(name) : [];
       if (!names.length || names.length > 200) throw bad('delete what?');
       return kube.remove(c.name, r, r.namespaced ? ns(b.ns, { need: true }) : '', names, { force: !!b.force });
@@ -216,6 +236,23 @@ export default function routes(atf, { kube: kubeIn, watches: watchesIn } = {}) {
       const r = await kind(c.name, b.res);
       if (!['Deployment', 'StatefulSet', 'DaemonSet'].includes(r.kind)) throw bad(`a ${r.kind} does not restart`);
       return kube.restart(c.name, r, ns(b.ns, { need: true }), name(b.name));
+    },
+
+    /** A Helm release: rolled back (to `rev`; 0: the one before), uninstalled (`names`). */
+    'POST helm': async (q, b) => {
+      const c = await context(b.ctx, { write: true });
+      const namespace = ns(b.ns, { need: true });
+      if (b.op === 'rollback') {
+        const rev = Number(b.rev) || 0;
+        if (!Number.isInteger(rev) || rev < 0) throw bad('not a revision');
+        return kube.rollback(c.name, namespace, name(b.name), rev);
+      }
+      if (b.op === 'uninstall') {
+        const names = Array.isArray(b.names) ? b.names.map(name) : [];
+        if (!names.length || names.length > 50) throw bad('uninstall what?');
+        return kube.uninstall(c.name, namespace, names);
+      }
+      throw bad('rollback or uninstall?');
     },
 
     // ---- terminals: sessions of atf-web's session daemon

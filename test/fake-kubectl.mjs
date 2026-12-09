@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// A fake kubectl for the Kubernetes workspace's tests (no cluster needed). It plays the
+// A fake kubectl (and helm: rollback, uninstall) for the Kubernetes workspace's tests (no cluster needed). It plays the
 // scenario in $FAKE_K8S/scenario.json (read again on every call, so a test can change it),
 // and logs every call's arguments to $FAKE_K8S/log.jsonl.
 //
@@ -24,7 +24,7 @@ const args = process.argv.slice(2);
 fs.appendFileSync(path.join(dir, 'log.jsonl'), JSON.stringify(args) + '\n');
 const sc = JSON.parse(fs.readFileSync(path.join(dir, 'scenario.json'), 'utf8'));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const rest = args.filter((a) => !a.startsWith('--context=') && !a.startsWith('--kubeconfig=') && a !== '--request-timeout=0');
+const rest = args.filter((a) => !a.startsWith('--context=') && !a.startsWith('--kube-context=') && !a.startsWith('--kubeconfig=') && a !== '--request-timeout=0');
 
 async function main() {
   if (sc.signin && rest[0] !== 'config') {
@@ -46,7 +46,7 @@ async function main() {
   if (cmd === 'api-resources') return out({ kind: 'APIResourceList', resources: sc.resources });
   if (cmd === 'describe') return process.stdout.write(sc.describe || `Name: ${more[1]}\n`);
   if (cmd === 'auth') return process.stdout.write(`${sc.cani?.[`${more[1]} ${more[2]}`] || 'yes'}\n`);
-  if (['delete', 'scale', 'rollout'].includes(cmd)) return process.stdout.write(`${more.join(' ')}: done\n`);
+  if (['delete', 'scale', 'rollout', 'rollback', 'uninstall'].includes(cmd)) return process.stdout.write(`${more.join(' ')}: done\n`);
   if (cmd === 'get' && more[0] === '--raw') {
     const [p, q = ''] = more[1].split('?');
     const query = new URLSearchParams(q);
