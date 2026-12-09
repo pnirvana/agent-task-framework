@@ -156,11 +156,13 @@ shown and the terminal.
   when nobody has its terminal open.
 - **The details, wider** (`f` or ⤢): over all the panels; the terminal stays.
 
-## Workspaces: Files, and your own
+## Workspaces: Files, Shells, and your own
 
 Next to the cockpit, the top bar has **workspaces**, each a view of its own (`ctrl+alt+1…9`,
 or `?ws=<name>` in the URL); the top bar, the rail on the left, Needs you, the details and
-the terminal panel stay the same in each.
+the terminal panel stay the same in each (Shells has no terminal panel: it is all terminals).
+The terminal panel is shown or hidden per workspace (the rail's button, `ctrl+\``): as you
+leave it in each.
 
 - **Files:** a project's files as a tree (`/` find a file by name, `e` the tree, `j k h l`;
   hidden files and folders shown or not: the `.hidden` switch; a file or a folder deleted with
@@ -179,6 +181,22 @@ the terminal panel stay the same in each.
   up or type with ✎; it starts in your start folder, then where you left it; Settings ›
   Workspace: Files): the same tree, viewer, download, upload, delete, editor and shells,
   without the plans' marks and the coordinator.
+- **Shells:** terminals arranged as in herdr ([docs/shells-design.md](../../docs/shells-design.md)):
+  spaces on the left, tabs along the top, panes in a tab, a terminal in each. The **Agents**
+  space comes first and stays: the cockpit's terminals laid out for you, a tab per plan (its
+  coordinator left, its agents and shells on the right) or all in one tab (prefix `t`, or
+  Settings › Workspace: Shells); the shells of no plan, and any shell not in a pane of yours,
+  in its Shells tab. Your own spaces after it: a new tab or split opens a shell in the folder
+  of the pane it comes from; closing a pane ends its shell (asked first while a command
+  runs). Keys: the **prefix** `ctrl+b` (as in herdr; changeable in Settings), then `c` new
+  tab, `v` / `-` split right / down, `x` close, `z` zoom, `h j k l` move, `n p 1…9` tabs,
+  `shift+N` new space, `w` pick a space, `a` Agents, `r` resize, `o` its own window, `?` all
+  of them; the prefix twice sends it to the terminal. Shells has no terminal panel: a
+  terminal you show (Needs you, `g`, the search) goes to its pane instead. **Its own window** (`⧉`, prefix `o`):
+  the same address and sign-in (`/?ws=shells&window=shells`), so it works through the SSH
+  tunnel; meanwhile the main window's Shells tab says so, with "Bring back here". Your
+  spaces are kept on the server, per user (`$XDG_STATE_HOME/atf/web/ws/shells/`): the same
+  from every browser.
 - **Yours:** a folder in `~/.config/atf/workspaces/`; how to write one (an agent can, from
   the guide alone): [docs/workspaces.md](../../docs/workspaces.md). Settings › Yours ›
   Workspaces lists them, with a switch each; a workspace's own settings (a URL, a token, …)

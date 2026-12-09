@@ -55,13 +55,19 @@ function pasteInto(term) {
   );
 }
 
+/** On screen: in the document, shown, not hidden by a parent (the panel hidden keeps its place, invisible). */
+const onScreen = (el) => el.isConnected && el.classList.contains('on') && (el.checkVisibility ? el.checkVisibility({ visibilityProperty: true }) : !!el.offsetParent);
 const css = getComputedStyle(document.documentElement);
 const v = (n) => css.getPropertyValue(`--term-${n}`).trim();
 const THEME_KEYS = ['background', 'foreground', 'cursor', 'selection', 'black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white', 'brightBlack', 'brightRed', 'brightGreen', 'brightYellow', 'brightBlue', 'brightMagenta', 'brightCyan', 'brightWhite'];
 const theme = () => Object.fromEntries(THEME_KEYS.map((k) => [k === 'selection' ? 'selectionBackground' : k, v(k)]));
 
-/** `onLeave()`: ctrl+] left a terminal. `onState(up)`: the connection. `onFocus(id|null)`. */
-export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = () => {}, gpu = () => true, pointerX = () => 0 } = {}) {
+/**
+ * `onLeave()`: ctrl+] left a terminal. `onState(up)`: the connection. `onFocus(id|null)`.
+ * `onKey(e, id)`: a key pressed in terminal `id`, before it: true takes it (the terminal does
+ * not get it; a workspace's prefix key, docs/shells-design.md).
+ */
+export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = () => {}, onKey = () => false, gpu = () => true, pointerX = () => 0 } = {}) {
   let ws = null;
   const open = new Map(); // session id -> {term, fit, el, attached, size}
   const send = (m) => (m.op !== 'input' && m.op !== 'list' && note(m.op, m.id, m.cols ? `${m.cols}x${m.rows}` : ''), ws?.readyState === 1 && ws.send(JSON.stringify(m)));
@@ -168,7 +174,17 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
     const t = { term, fit: fitAddon, el, attached: false, size: '', opened: false };
     open.set(id, t);
     // ctrl+] leaves the terminal (as atf-sessions attach detaches): the page has the keys again
+    let eaten = false; // the last keydown was taken (onKey): its keypress is not typed either
     term.attachCustomKeyEventHandler((e) => {
+      if (e.type === 'keydown') {
+        eaten = false;
+        try {
+          eaten = !!onKey(e, id);
+        } catch (err) {
+          console.warn('atf: a key hook failed', err);
+        }
+        if (eaten) return e.preventDefault(), false;
+      } else if (eaten) return false;
       if (e.type === 'keydown' && e.ctrlKey && (e.key === ']' || e.code === 'BracketRight')) {
         term.blur();
         onLeave(id);
@@ -301,9 +317,14 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
 
   return {
     connect,
-    /** Show session `id` in `host` (the panel, or an editor tab's page): moved there if it was elsewhere. */
-    place(id, host, { focus = false } = {}) {
+    /**
+     * Show session `id` in `host` (the panel, a pane of Shells): moved there if it was elsewhere.
+     * `soft`: not taken from another place where it is on screen now (a redraw must not steal
+     * it from where the user looks at it): then false, and nothing changes.
+     */
+    place(id, host, { focus = false, soft = false } = {}) {
       const t = ensure(id);
+      if (soft && t.el.parentNode && t.el.parentNode !== host && onScreen(t.el)) return false;
       if (t.el.parentNode !== host) host.append(t.el);
       for (const el of host.querySelectorAll(':scope > .term')) el.classList.toggle('on', el === t.el);
       realize(t, id);
@@ -315,6 +336,12 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
         t.term.refresh(0, t.term.rows - 1);
         if (focus) t.term.focus();
       });
+      return true;
+    },
+    /** Whether session `id` is on screen in a host other than `host`. */
+    elsewhere(id, host) {
+      const t = open.get(id);
+      return !!t && t.el.parentNode !== host && onScreen(t.el);
     },
     /** Hide whatever shows in `host`. */
     clear(host) {

@@ -695,7 +695,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
           const settings = workspaceSettings(name, String(m.title || name).slice(0, 40), m.settings);
           decls.set(name, settings);
           if (!all && off.includes(name)) continue;
-          out.set(name, { name, dir, off: off.includes(name), search: !!m.search, opens: Array.isArray(m.opens) ? m.opens.filter((k) => k === 'file') : [], settings: settings.map(({ ws, group, path: _p, ...d }) => ({ key: _p[3], ...d })), server: fs.existsSync(path.join(dir, 'server.mjs')) ? path.join(dir, 'server.mjs') : null, title: String(m.title || name).slice(0, 40), icon: String(m.icon || '▣').slice(0, 4), version: String(m.version || ''), source: place.source, client: `/ws/${name}/client.mjs` });
+          out.set(name, { name, dir, off: off.includes(name), search: !!m.search, terminals: !!m.terminals, opens: Array.isArray(m.opens) ? m.opens.filter((k) => k === 'file') : [], settings: settings.map(({ ws, group, path: _p, ...d }) => ({ key: _p[3], ...d })), server: fs.existsSync(path.join(dir, 'server.mjs')) ? path.join(dir, 'server.mjs') : null, title: String(m.title || name).slice(0, 40), icon: String(m.icon || '▣').slice(0, 4), version: String(m.version || ''), source: place.source, client: `/ws/${name}/client.mjs` });
         } catch (e) {
           errors.push({ name, error: e.message });
         }
@@ -792,6 +792,14 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
           ...serverApi,
           name,
           sessions: wsSessions(name),
+          // who uses atf-web (one person per server today; a hosted atf-web: the signed-in one)
+          user: () => HUMAN,
+          // a folder of its own for what it keeps (made when first asked for)
+          stateDir: () => {
+            const d = path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state'), 'atf', 'web', 'ws', name);
+            fs.mkdirSync(d, { recursive: true });
+            return d;
+          },
           // its settings, secrets resolved (env:, file:); a project's for `scope: project` ones
           settings: (root) => {
             const d = workspaces({ all: true }).decls.get(name) || [];

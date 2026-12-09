@@ -44,7 +44,7 @@ you) stays the cockpit's: your workspace links to it.
 - **Yours:** `~/.config/atf/workspaces/<name>/` (or `$XDG_CONFIG_HOME/atf/workspaces/`).
   The folder can be a link to one elsewhere, e.g. a workspace you develop in a repository of
   its own: `ln -s ~/dev/my-workspace ~/.config/atf/workspaces/mine`.
-- **Built in:** `adapters/web/workspaces/<name>/` (Files).
+- **Built in:** `adapters/web/workspaces/<name>/` (Files, Shells).
 - `<name>`: lowercase letters, digits and `-`, up to 41 characters. It is the workspace's id:
   in the URL (`?ws=<name>`), its routes (`/api/ws/<name>/…`) and its files
   (`/ws/<name>/<file>`).
@@ -76,6 +76,7 @@ you) stays the cockpit's: your workspace links to it.
 | `version` | | yours, shown in Settings |
 | `search` | | `true`: `client.mjs` exports `search(atf, q)` (see [Adding to the search](#adding-to-the-search)) |
 | `settings` | | its own settings (see [Settings of its own](#settings-of-its-own)) |
+| `terminals` | | `true`: it shows terminals itself (Shells): the frame's terminal panel is not there in it (no rail button, `ctrl+\`` does nothing), and `client.mjs`'s export `showTerminal(atf, id)` shows what the frame would show in the panel (a coordinator's terminal from Needs you, `g`, the search) (see [Terminals in your area](#terminals-in-your-area)) |
 | `opens` | | `["file"]`: `client.mjs` exports `openFile(atf, root, path)`; a file shown in the details then offers "Open in <title>" (see [Opening what the cockpit shows](#opening-what-the-cockpit-shows)) |
 
 ## The page part: `client.mjs`
@@ -133,6 +134,7 @@ if (!document.getElementById('ws-mine-css'))
 | `atf.changes(key)` | the files each task of a plan changed (a promise) |
 | `atf.diff(key, task, file)` | a diff's text (unified): what `task` changed (`null`: the whole plan), in one `file` of the project or (`null`) all (a promise) |
 | `atf.on('change', fn)` | `fn()` whenever the plans or agents changed |
+| `atf.on('shown', fn)` | `fn()` each time the user switches to your workspace |
 | `atf.pressing()` | whether a mouse button is held: a redraw now would replace the element under the pointer and lose the click. A redraw of your own (polling, a timer) waits: `if (atf.pressing()) return atf.afterPress(draw);` (`change` already waits) |
 | `atf.afterPress(fn)` | `fn()` once the mouse button is released, after the click (once per `fn`) |
 | `atf.settings(root?)` | its own settings' values (a promise); with a project's `root`, that project's for `scope: "project"` ones. Secrets only as `true` / `false` (set or not) |
@@ -150,7 +152,8 @@ vi keys: with `[web] vi_mode` on, your textareas and text inputs get vi keys too
 | `atf.askCoordinator(text)` | types `text` into the coordinator of the plan in view (see `atf.context`) and shows its terminal, so its answer is seen. `true` if sent |
 | `atf.goCoordinator()` | shows that coordinator (the frame's `g`) |
 | `atf.showTerminal(handle)` | a session in the terminal panel |
-| `atf.newShell(root, dir)` | a shell in a folder of the project, in the terminal panel |
+| `atf.newShell(root, dir, {show})` | a shell in a folder of the project (`root` empty: `dir` an absolute folder, or home), in the terminal panel (`show: false`: not shown there); → `{id, name, cwd}`, or null |
+| `atf.setSetting(key, value)` | one of its own settings changed, as in the settings dialog (kept in your config at once; `on('settings')` follows) |
 | `atf.edit(root, file, line)` | the user's editor (`$VISUAL` / `$EDITOR`) on a file of the project, at a line, in the terminal panel |
 | `atf.switchTo(name)` | another workspace |
 | `atf.toast(text, isError)` | a short message at the bottom |
@@ -197,6 +200,23 @@ path.
 Return at most a few dozen items, quickly (it is called as the user types). Respect
 `atf.focus()`. To show an item in your workspace, `await atf.switchTo('<name>')` in `run`
 and then open it there (Files keeps the item until its `mount` ran).
+
+## Terminals in your area
+
+The terminal panel shows one terminal at a time; a workspace can show terminals in its own
+area (Shells: panes). A terminal is drawn once per page: shown in your element, it leaves
+the panel (or another element), and back.
+
+| Call | Does |
+|---|---|
+| `atf.terminals()` | the terminals the panel lists, grouped as there: `[{plan: {key, title, colour, project, root, dir, needs} \| null, kind: 'plan' \| 'drafts' \| 'shells', items: [{id, kind: 'coordinator' \| 'agent' \| 'shell' \| 'draft', label, name, status, since, exited, cwd?, fg?, state?, task?, harness?, herdr?}]}]` |
+| `atf.terminal(id, el, {focus, soft})` | shows terminal `id` in element `el` (give it `position: relative`); `soft`: not taken from where it is on screen now (then `false`): use it when you redraw, not when the user asked. `atf.terminal(null, el)` empties `el` |
+| `atf.terminalElsewhere(id, el)` | whether terminal `id` is on screen somewhere else in this page |
+| `atf.focusTerminal(id)` | the keyboard to it |
+| `atf.closeShell(id, {ask})` | ends a shell, asking first while a command runs in it (`ask: false`: never); `true` if it ended |
+| `atf.onKey(fn)` | `fn(e, id)` for every key while your workspace is shown: pressed in one of your terminals (`id`) or on the page outside fields (`id` null), before anything else. Return `true` to take it: the terminal does not get it, nor the frame (a prefix key, as Shells' `ctrl+b`) |
+| `atf.window()` | the workspace this page shows alone (in a window of its own), or null |
+| `atf.openWindow()` | your workspace in a window of its own: `/?ws=<name>&window=<name>`, the same address and sign-in, without the rail, the tabs and the terminal panel. The browser's window, or null if it blocked it |
 
 ## Opening what the cockpit shows
 
@@ -289,6 +309,8 @@ export default function routes(atf) {
 | `atf.settings(root?)` | its own settings' values, secrets resolved (`env:`, `file:`); with `root`, that project's for `scope: "project"` ones |
 | `atf.log(message)` | a line in atf-web's log |
 | `atf.name` | your workspace's name |
+| `atf.user()` | who uses atf-web (one person per server today; keep what is a user's under this name) |
+| `atf.stateDir()` | a folder of its own for what it keeps (`$XDG_STATE_HOME/atf/web/ws/<name>/`, made when asked for) |
 | `atf.sessions` | programs of your own in a project's folder (below) |
 
 ### Sessions of its own

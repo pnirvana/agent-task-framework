@@ -789,3 +789,11 @@ textarea.vi-normal::selection, input.vi-normal::selection { background: var(--fg
 
 /* a document's own images (Files: the project's png, jpg, gif, webp) */
 .md img { max-width: 100%; height: auto; border-radius: 6px; border: 1px solid var(--line); }
+
+/* ---------- a terminal a workspace shows (Shells): the panel says where it is ---------- */
+.term-elsewhere { position: absolute; inset: 0; display: grid; place-content: center; gap: 10px; text-align: center; color: var(--fg-dim); }
+/* ---------- a workspace in a window of its own (?window=<name>, docs/shells-design.md §6):
+   the top bar stays (search, Needs you, focus, settings); no rail, workspace tabs or panel ---------- */
+body.solo { grid-template-columns: 0 minmax(0, 1fr); grid-template-rows: 38px minmax(0, 1fr) 0 0; }
+body.solo #rail, body.solo #ws-tabs, body.solo #terminals, body.solo #term-gutter { display: none; }
+body.solo #top .brand::after { content: ' · ' attr(data-solo); color: var(--fg-dim); font-weight: 400; }

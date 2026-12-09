@@ -13,8 +13,12 @@ export function createWorkspaces(ctx) {
   const COCKPIT = { name: 'cockpit', title: 'Cockpit', icon: '◫', builtin: true };
   let list = [COCKPIT];
   const mounted = new Map(); // name -> {el, inst, badge}
-  let cur = new URLSearchParams(location.search).get('ws') || store.get('ws', 'cockpit');
+  // a workspace in a window of its own (?window=<name>, docs/shells-design.md §6): only it
+  const solo = new URLSearchParams(location.search).get('window') || null;
+  let cur = solo || new URLSearchParams(location.search).get('ws') || store.get('ws', 'cockpit');
   const listeners = new Map(); // name -> [fn] ('change')
+  const shownFns = new Map(); // name -> [fn] ('shown': switched to it)
+  const showers = new Map(); // name -> fn(id): workspaces with "terminals": true (an export showTerminal)
   const searchers = []; // [{name, title, fn(query) -> items}]: workspaces with "search": true
   const openers = []; // [{name, title, kind, fn(...)}]: workspaces with "opens": ["file"] (an export openFile)
 
@@ -22,6 +26,7 @@ export function createWorkspaces(ctx) {
     // again (Settings › Workspaces): what was switched off goes, its search too
     searchers.length = 0;
     openers.length = 0;
+    showers.clear();
     try {
       const r = await api('workspaces');
       list = [COCKPIT, ...r.workspaces.filter((w) => w.name !== 'cockpit')];
@@ -29,6 +34,7 @@ export function createWorkspaces(ctx) {
     } catch (e) {
       toast(`workspaces: ${e.message}`, true);
     }
+    if (solo && !list.some((w) => w.name === solo)) toast(`no workspace ${solo} to show in this window`, true);
     if (!list.some((w) => w.name === cur)) cur = 'cockpit';
     for (const [n, m] of mounted)
       if (!list.some((w) => w.name === n)) {
@@ -38,13 +44,15 @@ export function createWorkspaces(ctx) {
         m.el.remove();
         mounted.delete(n);
         listeners.delete(n);
+        shownFns.delete(n);
         ctx.forget?.(n);
       }
     // workspaces that add to the search: their module now (mounted only when opened)
-    for (const w of list.filter((x) => x.search || x.opens?.length))
+    for (const w of list.filter((x) => x.search || x.opens?.length || x.terminals))
       try {
         const mod = await import(w.client);
         if (w.search && typeof mod.search === 'function') searchers.push({ name: w.name, title: w.title, fn: (q) => mod.search(ctx.api(w.name), q) });
+        if (w.terminals && typeof mod.showTerminal === 'function') showers.set(w.name, (id) => mod.showTerminal(ctx.api(w.name), id));
         if (w.opens?.includes('file') && typeof mod.openFile === 'function') openers.push({ name: w.name, title: w.title, icon: w.icon, kind: 'file', fn: (root, path, opts) => mod.openFile(ctx.api(w.name), root, path, opts) });
       } catch (e) {
         toast(`workspace ${w.name}: its search did not load (${e.message})`, true);
@@ -55,7 +63,7 @@ export function createWorkspaces(ctx) {
 
   function drawTabs() {
     const tabs = document.getElementById('ws-tabs');
-    if (list.length < 2) return tabs.replaceChildren();
+    if (list.length < 2 || solo) return tabs.replaceChildren();
     tabs.replaceChildren(
       ...list.map((w, i) => {
         const b = mounted.get(w.name)?.badge;
@@ -67,8 +75,10 @@ export function createWorkspaces(ctx) {
   async function switchTo(name, { quiet = false } = {}) {
     const w = list.find((x) => x.name === name);
     if (!w) return toast(`no workspace ${name}`, true);
+    // this window shows one workspace: another one opens in atf-web's main window
+    if (solo && name !== solo) return void window.open(name === 'cockpit' ? '/' : `/?ws=${encodeURIComponent(name)}`, 'atf-main');
     cur = name;
-    store.set('ws', name);
+    if (!solo) store.set('ws', name);
     const u = new URL(location.href);
     name === 'cockpit' ? u.searchParams.delete('ws') : u.searchParams.set('ws', name);
     history.replaceState(history.state, '', u);
@@ -94,7 +104,15 @@ export function createWorkspaces(ctx) {
       }
     }
     drawTabs();
+    for (const fn of shownFns.get(name) || []) {
+      try {
+        fn();
+      } catch (e) {
+        console.warn('atf: a workspace failed on shown', e);
+      }
+    }
     if (!quiet) ctx.onSwitch(name);
+    ctx.onShown?.(name);
   }
 
   // ---- Needs you outside the cockpit: the cockpit's own panel, moved into the slide-in
@@ -115,6 +133,11 @@ export function createWorkspaces(ctx) {
 
   return {
     current: () => cur,
+    /** The workspace this window shows alone (?window=), or null. */
+    solo: () => solo,
+    /** fn(id) of a workspace that shows terminals itself ("terminals": true), or null. */
+    shower: (name) => showers.get(name) || null,
+    onShown: (name, fn) => shownFns.set(name, [...(shownFns.get(name) || []), fn]),
     searchers: () => searchers,
     /** Workspaces that open a kind of thing ('file'): [{name, title, icon, fn}]. */
     openers: (kind) => openers.filter((o) => o.kind === kind),

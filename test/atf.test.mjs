@@ -13,7 +13,7 @@ function sandbox({ outline = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-test-'));
   // ATF_SESSIOND_SOCKET: never the user's own session daemon (a running one would make
   // `atf spawn` start real agents); the tests that need one start their own
-  const env = { ...process.env, ATF_DIR: '', ATF_PLAN: '', ATF_AGENT_KIND: '', ATF_ACTOR: 'lead', ATF_ROLE: 'coordinator', NO_COLOR: '1', ATF_REGISTRY: path.join(dir, 'registry.json'), HERDR_PLUGIN_CONFIG_DIR: path.join(dir, 'herdr-config'), XDG_CONFIG_HOME: path.join(dir, 'xdg-config'), ATF_SESSIOND_SOCKET: path.join(dir, 'no-sessiond.sock'), ATF_SESSIONS_STATE_DIR: path.join(dir, 'sessions-state') };
+  const env = { ...process.env, ATF_DIR: '', ATF_PLAN: '', ATF_AGENT_KIND: '', ATF_ACTOR: 'lead', ATF_ROLE: 'coordinator', NO_COLOR: '1', ATF_REGISTRY: path.join(dir, 'registry.json'), HERDR_PLUGIN_CONFIG_DIR: path.join(dir, 'herdr-config'), XDG_CONFIG_HOME: path.join(dir, 'xdg-config'), XDG_STATE_HOME: path.join(dir, 'xdg-state'), ATF_SESSIOND_SOCKET: path.join(dir, 'no-sessiond.sock'), ATF_SESSIONS_STATE_DIR: path.join(dir, 'sessions-state') };
   delete env.ATF_VI_MODE; // the user's own board settings stay out of the tests
   delete env.ATF_DIFF_TOOL; // and their diff viewer (~/.config/atf/config.json, via XDG_CONFIG_HOME above)
   // nor the user's herdr (atf-web mirrors herdr's panes): tests that need one fake it
@@ -3627,6 +3627,20 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     } else assert.ok(withIgn.files.includes('build/out.js'), 'no git: a walk finds it');
     assert.ok(!withIgn.files.some((f) => f.startsWith('.atf/') || f.startsWith('.git/')), 'never .atf, .git');
     assert.ok(wsl.workspaces.find((w) => w.name === 'files').search, 'Files adds to the search');
+    // Shells (built in, docs/shells-design.md): shows terminals itself; your layout kept per
+    // user in atf-web's state folder, a save on an older version refused with the newer one
+    assert.equal(wsl.workspaces.find((w) => w.name === 'shells')?.terminals, true, 'Shells shows terminals itself');
+    assert.ok(!wsl.workspaces.find((w) => w.name === 'files').terminals);
+    assert.deepEqual(await get('/api/ws/shells/layout'), { layout: { v: 1, seq: 0, spaces: [], agents: { ratio: {} } }, rev: 0 });
+    const lay = { v: 1, seq: 3, spaces: [{ id: 's1', name: 'Work', tabs: [{ id: 't2', name: '', root: { id: 'p3', term: 'sh-abc123' } }] }], agents: { ratio: { 'x#p': 0.6 } } };
+    const saved1 = await (await post('/api/ws/shells/layout', { layout: lay, rev: 0 })).json();
+    assert.equal(saved1.ok, true);
+    assert.equal(saved1.rev, 1);
+    const stale = await (await post('/api/ws/shells/layout', { layout: { ...lay, spaces: [] }, rev: 0 })).json();
+    assert.deepEqual([stale.ok, stale.conflict, stale.rev, stale.layout.spaces[0].name], [false, true, 1, 'Work'], 'another window saved first: the newer layout back');
+    assert.equal((await post('/api/ws/shells/layout', { layout: { v: 1, spaces: [{ id: 's1', tabs: [{ id: 't1', root: { id: 'p1', dir: 'up' } }] }] }, rev: 1 })).status, 400, 'not a layout');
+    assert.ok(fs.existsSync(path.join(dir, 'xdg-state', 'atf', 'web', 'ws', 'shells', 'human.json')), 'kept per user, in the state folder');
+    assert.equal((await get('/api/ws/shells/layout')).layout.spaces[0].tabs[0].root.term, 'sh-abc123');
     // the guide's template (examples/workspaces/template) works as one of yours; switched off
     // (Settings › Workspaces: [web] workspaces_off), it and its routes are gone
     fs.cpSync(fileURLToPath(new URL('../examples/workspaces/template', import.meta.url)), path.join(wsDir, 'template'), { recursive: true });
@@ -4121,4 +4135,76 @@ test('permission requests from opencode: its request described; where an agent o
   run(['plan', 'new', 'Someone else\'s'], { ATF_ACTOR: 'other' });
   const mine = run(['plan', 'new', 'Mine'], { ATF_ACTOR: 'hannibal' }).plan;
   assert.deepEqual(self.where(), { root, plan: mine, actor: 'hannibal', role: 'coordinator' });
+});
+
+test('Shells (adapters/web/workspaces/shells): the layout of spaces, tabs and panes; the prefix key', async () => {
+  const Lx = await import('../adapters/web/workspaces/shells/layout.mjs');
+  const L = Lx.emptyLayout();
+  const sp = Lx.addSpace(L, { name: 'Work', term: 'a' });
+  const tab = sp.tabs[0];
+  const p1 = tab.root.id;
+  const p2 = Lx.split(L, tab, p1, 'right', 'b');
+  const p3 = Lx.split(L, tab, p2, 'down', 'c');
+  assert.deepEqual(Lx.panes(tab.root).map((p) => p.term), ['a', 'b', 'c'], 'reading order');
+  const R = Lx.rects(tab.root);
+  assert.deepEqual(R.panes.get(p1), { x: 0, y: 0, w: 0.5, h: 1 });
+  assert.deepEqual(R.panes.get(p3), { x: 0.5, y: 0.5, w: 0.5, h: 0.5 });
+  assert.equal(R.borders.length, 2);
+  // moving by place
+  assert.equal(Lx.neighbour(tab, p1, 'right'), p2, 'the upper one: the first that overlaps most (a tie: the first)');
+  assert.equal(Lx.neighbour(tab, p3, 'left'), p1);
+  assert.equal(Lx.neighbour(tab, p2, 'down'), p3);
+  assert.equal(Lx.neighbour(tab, p3, 'up'), p2);
+  assert.equal(Lx.neighbour(tab, p1, 'left'), null);
+  // resizing: the nearest split that runs that way
+  assert.ok(Lx.resize(tab, p3, 'left', 0.1));
+  assert.ok(Math.abs(tab.root.r - 0.4) < 1e-9, 'the vertical border moved left');
+  assert.ok(Lx.resize(tab, p2, 'down', 0.25));
+  assert.ok(Math.abs(tab.root.b.r - 0.75) < 1e-9, 'the inner split, by its own height');
+  for (let i = 0; i < 40; i++) Lx.resize(tab, p1, 'left', 0.1);
+  assert.ok(tab.root.r >= 0.08, 'never past its limit');
+  // closing: the sibling takes the place
+  assert.deepEqual(Lx.closePane(tab, p2), { empty: false, focus: p3 });
+  assert.deepEqual(Lx.panes(tab.root).map((p) => p.term), ['a', 'c']);
+  Lx.closePane(tab, p3);
+  assert.equal(tab.root.id, p1, 'one pane left: the root');
+  assert.deepEqual(Lx.closePane(tab, p1), { empty: true, focus: null });
+  // where terminals are; a layout checked as the server checks it
+  const t2 = Lx.addTab(L, sp.id, { term: 'd' });
+  Lx.split(L, t2, t2.root.id, 'down', 'e');
+  assert.deepEqual([...Lx.termsIn(L)].sort(), ['a', 'd', 'e']);
+  assert.equal(Lx.paneOf(L, 'e').tab.id, t2.id);
+  const back = Lx.sanitize(JSON.parse(JSON.stringify(L)));
+  assert.deepEqual(back, L, 'a good layout comes back as it is');
+  assert.throws(() => Lx.sanitize({ ...L, spaces: [{ ...sp, tabs: [{ id: 't9', root: { id: 'p1', term: null } }, { id: 't10', root: { id: 'p1', term: null } }] }] }), /repeated/);
+  assert.throws(() => Lx.sanitize({ v: 2, spaces: [] }), /not a Shells layout/);
+  assert.equal(Lx.sanitize({ v: 1, spaces: [{ id: 's1', name: 'x', tabs: [{ id: 't1', root: { id: 'p1', term: 'rm -rf /' } }] }] }).spaces[0].tabs[0].root.term, null, 'a terminal id is an id');
+  // the Agents space: a tab per plan, or one; what is in a pane of yours left out
+  const groups = [
+    { kind: 'plan', plan: { key: 'r#p1', title: 'Refunds', colour: '#f00', needs: true }, items: [{ id: 'c1', kind: 'coordinator' }, { id: 'a1', kind: 'agent' }, { id: 's5', kind: 'shell' }] },
+    { kind: 'plan', plan: { key: 'r#p2', title: 'Quiet', colour: '#0f0' }, items: [{ id: 's6', kind: 'shell' }] },
+    { kind: 'shells', items: [{ id: 's7', kind: 'shell' }] },
+  ];
+  const per = Lx.agentTabs(groups, 'plan', new Set(['s6']));
+  assert.deepEqual(per.map((t) => [t.key, t.items.map((x) => x.id), t.main]), [['plan:r#p1', ['c1', 'a1', 's5'], true], ['shells', ['s7'], false]], 'a plan whose only terminal is in your pane: no tab');
+  const one = Lx.agentTabs(groups, 'one');
+  assert.deepEqual([one.length, one[0].items.map((x) => x.id), one[0].needs], [1, ['c1', 'a1', 's5', 's6', 's7'], true]);
+  // laid out: the coordinator left, the rest on the right; past what fits, overflow
+  const at = Lx.autoTiles(per[0].items, { main: true, ratio: 0.6, cap: { cols: 3, rows: 3 } });
+  assert.deepEqual(at.tiles[0], { id: 'c1', x: 0, y: 0, w: 0.6, h: 1 });
+  assert.deepEqual(at.tiles.slice(1).map((t) => [t.id, t.x, t.y, t.h]), [['a1', 0.6, 0, 0.5], ['s5', 0.6, 0.5, 0.5]]);
+  const many = Array.from({ length: 9 }, (_, i) => ({ id: `x${i}` }));
+  const small = Lx.autoTiles(many, { cap: { cols: 2, rows: 2 }, first: ['x8'] });
+  assert.deepEqual([small.tiles.map((t) => t.id), small.overflow], [['x8', 'x0', 'x1', 'x2'], ['x3', 'x4', 'x5', 'x6', 'x7']], 'one swapped in comes first');
+  // the prefix key
+  const { parseKey, keyMatches } = await import('../adapters/web/workspaces/shells/client.mjs');
+  const k = parseKey('ctrl+b');
+  assert.deepEqual(k, { ctrl: true, alt: false, shift: false, meta: false, key: 'b' });
+  assert.equal(parseKey('b'), null, 'a plain key would be typed');
+  assert.equal(parseKey('hyper+b'), null);
+  assert.ok(parseKey('alt+space'));
+  assert.ok(keyMatches({ key: 'b', code: 'KeyB', ctrlKey: true, altKey: false, metaKey: false, shiftKey: false }, k));
+  assert.ok(keyMatches({ key: '∫', code: 'KeyB', ctrlKey: true, altKey: false, metaKey: false, shiftKey: false }, k), 'by the physical key too');
+  assert.ok(!keyMatches({ key: 'b', code: 'KeyB', ctrlKey: true, altKey: false, metaKey: false, shiftKey: true }, k));
+  assert.ok(!keyMatches({ key: 'b', code: 'KeyB', ctrlKey: false, altKey: false, metaKey: true, shiftKey: false }, k));
 });

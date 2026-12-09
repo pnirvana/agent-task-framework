@@ -553,16 +553,20 @@ const wsKeys = []; // keys workspaces bound: {ws, key, label, run} (in that work
 const wsContext = new Map(); // workspace -> fn() -> {plan?: key}: what it shows (g, the coordinator of that plan)
 const editedFrom = new Map(); // an editor's session -> the session shown before it opened
 const wsPanels = [];
+const wsKeyHooks = new Map(); // workspace -> fn(e): atf.onKey (its prefix key: in its terminals, and on the page while it is shown)
 const wsSettingsFns = []; // {ws, fn}: atf.on('settings', fn) // panels workspaces declared, for the rail: {ws, id, label, svg|icon, shown(), toggle(), badge?()}
 // the frame's own keys: a workspace cannot take them
 const FRAME_KEYS = new Set(['n', 'F', 'f', 'C', 'g', ',', '?', '>', 's', 'S', 'N', 'm', 'c', 'a', 'x', 'r', 'L', 'd', 'o', '[', ']', 'Escape']);
 const ws = createWorkspaces({
   onSwitch: () => (render(), terms.refit()),
+  // the terminal panel as it was left in that workspace (docs/shells-design.md §1)
+  onShown: (name) => termsFor(name),
   onNeeds: () => (ws.needsOpen() || peek.close(), $('#needs-peek').classList.remove('alone'), store.set('needsOpen', ws.needsOpen()), renderRail()),
   // a workspace switched off: its keys, commands, panels and context go
   forget: (n) => {
     for (const arr of [wsKeys, wsCommands, wsPanels, wsSettingsFns]) for (let i = arr.length - 1; i >= 0; i--) if (arr[i].ws === n) arr.splice(i, 1);
     wsContext.delete(n);
+    wsKeyHooks.delete(n);
     renderRail();
   },
   api: (name) => ({
@@ -576,7 +580,8 @@ const ws = createWorkspaces({
     // press and release replaces the element and the click is lost ('change' already waits)
     pressing,
     afterPress,
-    on: (ev, fn) => (ev === 'change' ? ws.on(name, fn) : ev === 'settings' && typeof fn === 'function' && wsSettingsFns.push({ ws: name, fn })),
+    // 'change': the plans or agents changed; 'settings': one of its settings; 'shown': switched to it
+    on: (ev, fn) => (ev === 'change' ? ws.on(name, fn) : ev === 'shown' ? typeof fn === 'function' && ws.onShown(name, fn) : ev === 'settings' && typeof fn === 'function' && wsSettingsFns.push({ ws: name, fn })),
     // its own settings (workspace.json "settings"): a project's for `scope: project` ones; secrets only true / false (set or not)
     settings: (root) => api(`ws-settings?${q({ name, ...(root ? { root } : {}) })}`).then((r) => r.settings),
     // act: the cockpit's own ways
@@ -610,12 +615,14 @@ const ws = createWorkspaces({
     // its own server routes (server.mjs): /api/ws/<name>/<route>
     fetch: (route, body) => api(`ws/${name}/${route}`, body),
     // a shell in a project's folder (`dir`: in the project), shown in the terminal panel
-    newShell: async (root, dir = '') => {
-      const p = openPlans().find((x) => x.root === root);
-      const r = await api('shell', { root, plan: p?.id, dir }).catch((e) => ({ ok: false, message: e.message }));
-      if (!r.ok) return toast(r.message || r.error || 'could not open a shell', true);
+    // ({show: false}: not shown in the panel; its {id, name, cwd} either way, null if it failed)
+    newShell: async (root, dir = '', { show = true } = {}) => {
+      const p = root ? openPlans().find((x) => x.root === root) : null;
+      const r = await api('shell', { ...(root ? { root, plan: p?.id } : {}), dir }).catch((e) => ({ ok: false, message: e.message }));
+      if (!r.ok) return toast(r.message || r.error || 'could not open a shell', true), null;
       await freshLoad();
-      showTerminal(r.id, true);
+      if (show) showTerminal(r.id, true);
+      return { id: r.id, name: r.name, cwd: r.cwd };
     },
     // your editor on a file of the project, at a line, in the terminal panel (it has the keys): its session id
     edit: async (root, file, line = 1) => {
@@ -665,8 +672,52 @@ const ws = createWorkspaces({
       if (typeof key !== 'string' || key.length !== 1 || FRAME_KEYS.has(key) || typeof run !== 'function') return console.warn(`atf: workspace ${name}: the key ${JSON.stringify(key)} is not one it can take`);
       wsKeys.push({ ws: name, key, label: String(label || key), run });
     },
+    // ---- terminals in the workspace's own area (docs/shells-design.md §5)
+    // the terminals the panel lists, grouped as it groups them
+    terminals: () => terminalsForWs(),
+    // show terminal `id` in element `el` (moved there from wherever it shows in this window);
+    // null empties `el`. `soft`: not taken from where it is on screen now (false then)
+    terminal: (id, el, { focus = false, soft = false } = {}) => {
+      if (!el) return false;
+      if (!id) return terms.clear(el), true;
+      const ok = terms.place(id, el, { focus, soft });
+      if (ok && focus) requestAnimationFrame(() => terms.focus(id));
+      if (ok) sawTerminal(id);
+      return ok;
+    },
+    // whether terminal `id` is on screen somewhere else than `el` (the panel, another pane)
+    terminalElsewhere: (id, el) => terms.elsewhere(id, el),
+    focusTerminal: (id) => terms.focus(id),
+    // end a shell: asked first while a command runs in it (ask: false, never). true if ended
+    closeShell: async (id, { ask = true } = {}) => {
+      const sh = shells().find((x) => x.id === id);
+      if (!sh) return false;
+      if (ask && !sh.exited && sh.fg && !confirm(`End ${sh.name} (${shortPath(sh.cwd)})? ${sh.fg} runs in it and stops.`)) return false;
+      const r = await api('shell/close', { id }).catch((e) => ({ ok: false, message: e.message }));
+      if (!r.ok) return toast(r.message || 'could not end the shell', true), false;
+      await freshLoad();
+      return true;
+    },
+    // every key while it is shown (in its terminals, and on the page outside fields), before
+    // anything else: fn(e) returns true to take it (a prefix key, as herdr's)
+    onKey: (fn) => typeof fn === 'function' && wsKeyHooks.set(name, fn),
+    // a window of its own (docs/shells-design.md §6): this page is one (its name), or not (null)
+    window: () => ws.solo(),
+    openWindow: () => window.open(`/?ws=${encodeURIComponent(name)}&window=${encodeURIComponent(name)}`, `atf-ws-${name}`),
+    // one of its own settings, changed (as in the settings dialog: kept in your config, at once)
+    setSetting: async (key, value) => {
+      const r = await api('settings', { scope: 'user', changes: [{ path: ['web', 'workspaces', name, key], value }] }).catch((e) => ({ ok: false, message: e.message }));
+      if (r?.ok === false || r?.error) return toast(r.message || r.error || 'could not save the setting', true), false;
+      for (const x of wsSettingsFns.filter((y) => y.ws === name)) {
+        try {
+          x.fn();
+        } catch {}
+      }
+      return true;
+    },
   }),
 });
+if (ws.solo()) document.body.classList.add('solo'); // (before anything draws: no rail, no panel)
 
 // ---------------------------------------------------------------- actions
 const agentOf = (p, actor) => (actor ? (p.agents || []).find((a) => !a.exited && (a.actor === actor || a.name === actor)) : null);
@@ -831,8 +882,15 @@ const terms = createTerms({
   gpu: () => look().gpu !== false,
   pointerX: () => Number(look().pointerX) || 0,
   onLeave: () => document.activeElement?.blur(),
+  // a key in a terminal of a workspace that took the keys (atf.onKey: Shells' prefix)
+  onKey: (e, id) => {
+    const w = terms.hostOf(id)?.closest?.('#ws-host > .ws')?.dataset.ws;
+    const fn = w && wsKeyHooks.get(w);
+    return !!fn && fn(e, id) === true;
+  },
   onFocus: (id) => {
     if (!id) return;
+    if (terms.hostOf(id)?.closest?.('#ws-host')) return; // a workspace's pane: it shows which has the keys
     const a = allAgents().find((x) => x.handle === id);
     toast(`typing into ${a?.name ?? 'the terminal'} · ctrl+] back to the page`);
   },
@@ -870,6 +928,36 @@ function termGroups() {
 }
 /** What a terminal is, in words: the coordinator, the task its agent works on, or a shell and its folder. */
 const termLabel = (x, p) => (x.draft ? `New plan · ${x.draft.dir.split('/').pop()}` : x.sh ? `${x.sh.name[0].toUpperCase()}${x.sh.name.slice(1)} · ${p ? x.sh.cwd.split('/').pop() : shortPath(x.sh.cwd)}` : !x.a || x.a.role === 'coordinator' ? 'Coordinator' : x.a.task ? `${x.a.task} ${p.st.tasks[x.a.task]?.title ?? ''}` : x.a.name);
+/**
+ * The terminals for a workspace (atf.terminals(), Shells): the panel's groups, each
+ * {plan: {key, title, colour, project, needs} | null, kind: 'plan' | 'drafts' | 'shells', items}, an
+ * item {id, kind: coordinator | agent | shell | draft, label, name, status, since, exited,
+ * cwd?, fg?, task?, herdr?}. A plan without a running terminal is left out.
+ */
+function terminalsForWs() {
+  return termGroups()
+    .map((g) => ({
+      plan: g.p ? { key: g.p.key, title: planTitle(g.p), colour: colourOf(g.p), project: g.p.project?.name ?? '', root: g.p.root, dir: g.p.project?.dir ?? null, needs: !!needsOf(g.p) } : null,
+      kind: g.p ? 'plan' : g.drafts ? 'drafts' : 'shells',
+      items: g.items
+        .filter((x) => x.a)
+        .map((x) => ({
+          id: x.id,
+          kind: x.sh ? 'shell' : x.draft ? 'draft' : x.a.role === 'coordinator' ? 'coordinator' : 'agent',
+          label: termLabel(x, g.p),
+          name: x.a.name,
+          status: x.a.status ?? 'off',
+          since: x.a.since ?? null,
+          exited: !!x.a.exited,
+          ...(x.sh ? { cwd: x.sh.cwd, fg: x.sh.fg ?? null, state: shellState(x.sh) } : {}),
+          ...(x.draft ? { cwd: x.draft.dir } : {}),
+          ...(x.a.task ? { task: x.a.task } : {}),
+          ...(x.a.kind && !x.sh ? { harness: x.a.kind } : {}),
+          ...(x.a.herdr ? { herdr: true } : {}),
+        })),
+    }))
+    .filter((g) => g.items.length || g.kind === 'shells');
+}
 /** A new shell on this machine: in the plan's project folder, or home. */
 async function newShell(p = null) {
   const r = await api('shell', p ? { root: p.root, plan: p.id } : {}).catch((e) => ({ ok: false, message: e.message }));
@@ -949,7 +1037,7 @@ function renderTerminals() {
   if (x.draft) {
     setTermPlan(null);
     head.replaceChildren(h('b', {}, 'New plan'), h('span', { class: 'mono path', title: x.draft.dir }, `  ${shortPath(x.draft.dir)}`), h('span', { class: 'dim' }, `   ${x.a.name}${x.a.kind ? ` · ${x.a.kind}` : ''} · `), h('span', { class: `dot ${x.a.status}` }), h('span', { class: 'dim' }, ` ${x.a.status} · the plan shows once it is created`));
-    return terms.place(x.id, body);
+    return placeInPanel(x.id, body);
   }
   if (x.sh) {
     head.replaceChildren(
@@ -960,7 +1048,7 @@ function renderTerminals() {
       h('span', { class: `dot ${x.sh.status}` }),
       h('span', { class: 'dim' }, ` ${shellState(x.sh)}`),
     );
-    return terms.place(x.id, body);
+    return placeInPanel(x.id, body);
   }
   head.replaceChildren(
     h('span', { class: 'pchip click', title: `the plan ${planTitle(x.p)} · ${x.p.project?.name ?? ''} · open it`, onclick: () => openPlan(x.p) }, planTitle(x.p)),
@@ -970,18 +1058,37 @@ function renderTerminals() {
     h('span', { class: `dot ${x.a.status}` }),
     h('span', { class: 'dim' }, ` ${x.a.status} ${ago(x.a.since)}`),
   );
-  terms.place(x.id, body);
+  placeInPanel(x.id, body);
+}
+/**
+ * The panel's terminal: placed, unless a workspace shows it on screen now (Shells' pane) and
+ * this is a redraw; showTerminal takes it (S.steal). Else a line saying where it is.
+ */
+function placeInPanel(id, body) {
+  const steal = S.steal === id;
+  S.steal = null;
+  let ph = body.querySelector(':scope > .term-elsewhere');
+  if (terms.place(id, body, { soft: !steal })) return ph?.remove();
+  terms.clear(body);
+  if (!ph) body.append((ph = h('div', { class: 'term-elsewhere' })));
+  ph.replaceChildren(h('div', {}, 'This terminal shows in a workspace now.'), h('div', {}, h('button', { class: 'btn', onclick: () => showTerminal(id, true, { here: true }) }, 'Show it here')));
 }
 /** The plan of the terminal shown: its colour on the terminal's left edge (as on its boxes and the details). */
 function setTermPlan(p) {
   const el = $('#term-main');
   p ? el.style.setProperty('--pl', colourOf(p)) : el.style.removeProperty('--pl');
 }
-/** Show a terminal in the panel. */
-function showTerminal(id, focus = false) {
+/**
+ * Show a terminal in the panel; in a workspace that shows terminals itself ("terminals":
+ * true, Shells: no panel there), in that workspace.
+ */
+function showTerminal(id, focus = false, { here = false } = {}) {
   if (!id) return toast('no terminal for this', true);
+  const own = !here && !id.startsWith('ph#') && ws.shower(ws.current());
+  if (own) return void Promise.resolve(own(id)).catch((e) => toast(e.message, true));
   if (document.body.classList.contains('terms-hidden')) toggleTerminals(true);
   S.pane = id;
+  S.steal = id;
   renderTerminals();
   // a coordinator's terminal: its plan looked at
   sawTerminal(id);
@@ -996,12 +1103,29 @@ function sawTerminal(id) {
 $('#terminals').addEventListener('pointerdown', (e) => e.target.closest?.('.xterm') && sawTerminal(S.pane), true);
 // typing in it, too (you were in it already when the news came)
 $('#terminals').addEventListener('keydown', (e) => e.target.closest?.('.xterm') && sawTerminal(S.pane), true);
-function toggleTerminals(show = document.body.classList.contains('terms-hidden')) {
+/**
+ * The terminal panel shown or hidden, remembered per workspace (docs/shells-design.md §1); a
+ * workspace that shows terminals itself starts without it. `save: false`: not remembered.
+ */
+function toggleTerminals(show = document.body.classList.contains('terms-hidden'), { save = true } = {}) {
+  if (ws.solo() || ownTerminals()) show = false; // a workspace in a window of its own, or one that shows terminals itself: no panel
+  if (ownTerminals()) save = false;
   document.body.classList.toggle('terms-hidden', !show);
   document.body.classList.remove('terms-max');
-  store.set('terms', show ? '' : 'hidden');
+  if (save && !ws.solo()) store.set('termsWs', { ...store.get('termsWs', {}), [ws.current()]: show ? 'shown' : 'hidden' });
   if ($('#rail')) renderRail();
+  if (show && S.ov) renderTerminals(); // what it shows now (a workspace may have shown its terminal meanwhile)
   requestAnimationFrame(() => terms.refit());
+}
+
+/** A workspace that shows terminals itself ("terminals": true, Shells): the frame's terminal panel is not there. */
+const ownTerminals = (name = ws.current()) => !!ws.list().find((x) => x.name === name)?.terminals;
+/** The terminal panel as it was left in workspace `name`; none where the workspace shows terminals itself. */
+function termsFor(name) {
+  const m = store.get('termsWs', {});
+  const pref = m[name] ?? (store.get('terms', '') === 'hidden' ? 'hidden' : 'shown');
+  const show = pref !== 'hidden' && !ws.solo() && !ownTerminals(name);
+  if (show === document.body.classList.contains('terms-hidden')) toggleTerminals(show, { save: false });
 }
 
 // ---------------------------------------------------------------- the panels
@@ -1117,7 +1241,8 @@ function renderSummary() {
   trackTurns(); // (also redrawn on its own, e.g. as a reply comes in: the news checked first, you may be there)
   const all = openPlans();
   const n = all.reduce((a, p) => a + needsOf(p), 0);
-  document.title = n ? `(${n}) ATF` : 'ATF';
+  const what = ws.solo() ? `${ws.list().find((w) => w.name === ws.solo())?.title ?? ws.solo()} · ATF` : 'ATF';
+  document.title = n ? `(${n}) ${what}` : what;
   const fp = S.focus ? all.find((p) => p.id === S.focus) ?? null : null;
   const vis = all.filter(inFocus);
   const here = vis.reduce((a, p) => a + needsOf(p), 0);
@@ -1643,8 +1768,8 @@ function renderRail() {
         const b = p.badge?.();
         return h('button', { 'aria-pressed': String(on), title: `${on ? 'hide' : 'show'} ${p.label}${i < 4 ? ` (alt+shift+${i + 1})` : ''}`, onclick: () => (p.toggle(), renderRail()) }, icon(p), b ? h('span', { class: 'badge' }, String(b)) : '');
       }),
-      h('span', { class: 'sep' }),
-      h('button', { 'aria-pressed': String(shown('terms')), title: `${shown('terms') ? 'hide' : 'show'} the terminal${tip.terms} (ctrl+\`)`, onclick: () => togglePanel('terms') }, railIcon(PANELS[3]), badge.terms),
+      // (a workspace that shows terminals itself has no terminal panel)
+      ...(ownTerminals() ? [] : [h('span', { class: 'sep' }), h('button', { 'aria-pressed': String(shown('terms')), title: `${shown('terms') ? 'hide' : 'show'} the terminal${tip.terms} (ctrl+\`)`, onclick: () => togglePanel('terms') }, railIcon(PANELS[3]), badge.terms)]),
     );
     return;
   }
@@ -2281,7 +2406,7 @@ bell();
   const plansPref = panels.plans ?? store.get('plansPanel', null); // (plansPanel: before the rail)
   if (plansPref === 'hidden' || (plansPref == null && innerWidth < 1700)) document.body.classList.add('hide-plans');
   for (const id of ['needs', 'todos']) if (panels[id] === 'hidden') document.body.classList.add(`hide-${id}`);
-  if (store.get('terms', '') === 'hidden') toggleTerminals(false);
+  if (store.get('terms', '') === 'hidden') toggleTerminals(false, { save: false });
   else if (store.get('termsMax', false)) document.body.classList.add('terms-max');
   // the terminal taller (⤢, a double click on its edge): kept, whoever toggles it
   new MutationObserver(() => {
@@ -2412,9 +2537,19 @@ addEventListener(
   true,
 );
 document.addEventListener('keydown', (e) => {
+  // the workspace shown takes its keys first (atf.onKey: Shells' prefix), outside fields and
+  // terminals (in its terminals, terms.js asked it already)
+  const hook = wsKeyHooks.get(ws.current());
+  if (hook && ws.current() !== 'cockpit' && !e.target.closest?.('.xterm, dialog, #palette, #drawer, #needs-slide, #needs-peek') && !['TEXTAREA', 'INPUT', 'SELECT'].includes(e.target.tagName) && $('#palette').hidden) {
+    try {
+      if (hook(e, null) === true) return e.preventDefault(), e.stopPropagation();
+    } catch (err) {
+      console.warn('atf: a workspace key hook failed', err);
+    }
+  }
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') return e.preventDefault(), palette();
   if (e.ctrlKey && e.shiftKey && e.code === 'Backquote') return e.preventDefault(), newShell(drawer.current() ? planByKey(drawer.current().pk) : null);
-  if (e.ctrlKey && (e.key === '`' || e.code === 'Backquote')) return e.preventDefault(), toggleTerminals();
+  if (e.ctrlKey && (e.key === '`' || e.code === 'Backquote')) return e.preventDefault(), ws.solo() || toggleTerminals();
   if (e.altKey && e.shiftKey && /^Digit[1-4]$/.test(e.code)) {
     e.preventDefault();
     const n = Number(e.code.slice(5)) - 1;
@@ -2563,6 +2698,10 @@ Promise.all([document.fonts.load("13px 'JetBrains Mono'"), document.fonts.load("
     stream();
     await load();
     await ws.load();
+    if (ws.solo()) {
+      $('#top .brand').dataset.solo = ws.list().find((w) => w.name === ws.solo())?.title ?? ws.solo();
+    }
+    termsFor(ws.current());
     if (store.get('needsOpen', false) && ws.current() !== 'cockpit') ws.toggleNeeds(true); // the Needs you slide-in, as left
     // what the details showed: if its plan still exists
     drawer.restore((v) => v.kind === 'settings' || v.kind === 'newplan' || !!allPlans().find((p) => p.key === v.pk));
