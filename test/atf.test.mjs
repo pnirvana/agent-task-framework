@@ -2447,6 +2447,9 @@ test('team mode off (solo, the default): nothing shared, joined or synced, no co
     assert.match(cli(['plan', 'show']).stdout, /shared · not synced: team mode is off \(atf team on\)/);
     const pushed = () => fs.readFileSync(path.join(remoteDir, plan, 'events.jsonl'), 'utf8').includes('Test it');
     assert.equal(pushed(), false);
+    // no remote is opened at all (atf-web's list of shared plans, a document's versions)
+    const { openRemote } = await import('../src/sync.mjs');
+    await withEnv({ ATF_TEAM: '0' }, () => assert.rejects(() => openRemote({ kind: 'dir', path: remoteDir }), /team mode is off/));
     // the sync process takes no plan while it is off (and so connects nowhere); on again: it does
     const { startSync } = await import('../src/syncd.mjs');
     await withEnv({ ATF_TEAM: '', XDG_CONFIG_HOME: a.env.XDG_CONFIG_HOME }, async () => {
@@ -3646,6 +3649,24 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     assert.equal((await fetch(`${base}/api/ws/files/nope`, { headers: H })).status, 404);
     const all = await get(`/api/ws/files/files?root=${encodeURIComponent(plan.root)}`);
     assert.ok(all.files.includes('src/a.js') && !all.files.some((f) => f.startsWith('.atf/')), 'every file of the project, for finding one by name');
+    // the plan's documents folder (in .atf): at the top of the project, its files found by name; the rest of .atf not
+    const docsRel = `.atf/plans/${plan.id}/docs`;
+    fs.mkdirSync(path.join(dir, docsRel, 'calls'), { recursive: true });
+    fs.writeFileSync(path.join(dir, docsRel, 'calls', 'finance.md'), '# finance\n');
+    const top2 = await get(`/api/ws/files/tree?root=${encodeURIComponent(plan.root)}&dir=`);
+    assert.deepEqual(top2.entries[0], { name: 'Test plan · plan documents', path: docsRel, dir: true, ignored: false, plan: plan.id });
+    assert.deepEqual((await get(`/api/ws/files/tree?root=${encodeURIComponent(plan.root)}&dir=${encodeURIComponent(docsRel)}`)).entries.map((e) => e.path), [`${docsRel}/calls`]);
+    const all2 = await get(`/api/ws/files/files?root=${encodeURIComponent(plan.root)}&ignored=0&n=2`);
+    assert.ok(all2.files.includes(`${docsRel}/calls/finance.md`), 'found by name');
+    assert.ok(!all2.files.some((f) => f.startsWith('.atf/') && !f.startsWith(docsRel)), 'nothing else of .atf');
+    const delDocs = await post('/api/ws/files/delete', { root: plan.root, path: docsRel });
+    assert.equal(delDocs.status, 403, "a plan's documents folder stays");
+    assert.equal((await post('/api/ws/files/delete', { root: plan.root, path: `.atf/plans/${plan.id}/state.json` })).status, 403, "ATF's own files");
+    assert.equal((await post('/api/ws/files/delete', { root: plan.root, path: `${docsRel}/calls/finance.md` })).status, 200, 'a document can go');
+    const upDoc = await post('/api/ws/files/upload', { root: plan.root, dir: docsRel, name: 'notes.md', data: Buffer.from('# notes\n').toString('base64') });
+    assert.equal(upDoc.status, 200, 'uploaded into the documents folder');
+    assert.equal(fs.readFileSync(path.join(dir, docsRel, 'notes.md'), 'utf8'), '# notes\n');
+    assert.equal((await post('/api/ws/files/upload', { root: plan.root, dir: `.atf/plans/${plan.id}`, name: 'x.md', data: 'eA==' })).status, 403, 'not next to the plan\'s own files');
     // download: the file as it is, as an attachment; only inside the project
     const dl = await fetch(`${base}/api/ws/files/download?root=${encodeURIComponent(plan.root)}&path=src/a.js`, { headers: H });
     assert.equal(dl.status, 200);
@@ -3737,7 +3758,7 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
       assert.ok(!plain.files.includes('build/out.js'), 'ignored: not found by default');
       assert.ok(withIgn.files.includes('build/out.js') && withIgn.ignored.includes('build/out.js'), 'found with ignored=1, marked');
     } else assert.ok(withIgn.files.includes('build/out.js'), 'no git: a walk finds it');
-    assert.ok(!withIgn.files.some((f) => f.startsWith('.atf/') || f.startsWith('.git/')), 'never .atf, .git');
+    assert.ok(!withIgn.files.some((f) => (f.startsWith('.atf/') && !f.startsWith(`.atf/plans/${plan.id}/docs/`)) || f.startsWith('.git/')), 'never .git, nor .atf but for the plan documents');
     assert.ok(wsl.workspaces.find((w) => w.name === 'files').search, 'Files adds to the search');
     // Shells (built in, docs/shells-design.md): shows terminals itself; your layout kept per
     // user in atf-web's state folder, a save on an older version refused with the newer one
@@ -3840,7 +3861,7 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     assert.equal((await post('/api/action', { root: plan.root, plan: plan.id, action: 'close-plan', message: 'done for now' })).status, 200);
     const found = (await get('/api/search')).plans.find((x) => x.key === plan.key);
     assert.deepEqual(found.tasks.map((t) => t.id), ['T1', 'T2']);
-    assert.deepEqual(found.docs, ['README.md']);
+    assert.deepEqual(found.docs, ['README.md', `.atf/plans/${plan.id}/docs/notes.md`], 'the one listed, and the documents folder\'s (uploaded above)');
     assert.notEqual(found.status, 'active');
   } finally {
     await w.close();
