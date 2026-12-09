@@ -7,6 +7,7 @@ import { HUMAN, TERMINAL, holdWithParts, partsSaid } from './core.mjs';
 import { transact, resolveActor, reviewEvents, loadPlan } from './store.mjs';
 import { answerPermission } from './permissions.mjs';
 import { currentPerson } from './person.mjs';
+import { shareAnyway } from './docsync.mjs';
 
 /** The human's identity for writes (frontends write as the human, never as an agent). */
 export const humanActor = () => resolveActor({ id: HUMAN, role: 'human' });
@@ -25,7 +26,7 @@ export function saveCoordinatorHarness(root, planId, { kind, model, thinking }, 
   });
 }
 
-export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'plan-seen', 'finish', 'close-plan', 'reopen-plan', 'pause-plan', 'resume-plan', 'allow', 'deny', 'answer-question', 'question-for', 'drop-question', 'task-for', 'hold', 'taken-seen', 'resolve-conflict'];
+export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'plan-seen', 'finish', 'close-plan', 'reopen-plan', 'pause-plan', 'resume-plan', 'allow', 'deny', 'answer-question', 'question-for', 'drop-question', 'task-for', 'hold', 'taken-seen', 'resolve-conflict', 'share-anyway'];
 
 /**
  * Do `action` on plan `planId` as the human. Returns {ok, message} (message: what to tell
@@ -52,6 +53,8 @@ export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'plan-seen', 
  *                                 it), or null (nobody's)
  *   taken-seen {task}            you saw that someone took your task over: off "needs you"
  *   resolve-conflict {id, message?}  a conflict (C1, src/sync.mjs): checked, settled
+ *   share-anyway {id}            a document or recorded write held back as a possible secret
+ *                                 (src/secrets.mjs; id: its path): no secret, shared as it is
  */
 export function humanAction(root, planId, action, opts = {}, actor = humanActor()) {
   const text = String(opts.message ?? '').trim();
@@ -114,6 +117,13 @@ export function humanAction(root, planId, action, opts = {}, actor = humanActor(
       const held = holdWithParts(st, t.id, who);
       const said = partsSaid(held);
       return write(held.events, who === me ? `${t.id} is yours now${said}${t.holder ? ` (${t.holder.split('@')[0]} is told)` : ''}` : who ? `${t.id} is ${who.split('@')[0]}'s now${said}` : `${t.id} is nobody's now`);
+    }
+    case 'share-anyway': {
+      // its person looked: no secret. Shared as it is now (changed, it is checked again)
+      const h = shareAnyway(root, planId, String(opts.id ?? ''));
+      if (!h) return { ok: false, message: `nothing held back as ${opts.id}` };
+      if (h.reason === 'no-gitleaks') return { ok: false, message: 'not checked at all here: install gitleaks (or choose ATF\'s own checks: [team] secret_scan = "patterns")' };
+      return { ok: true, message: `${h.kind === 'doc' ? `docs/${h.path}` : h.rel ?? h.path} is shared with the team` };
     }
     case 'taken-seen': {
       const t = needTask();

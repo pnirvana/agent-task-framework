@@ -206,6 +206,10 @@ function taskPage(tab, p) {
   if (b?.checkpoint) out.push(sec('Checkpoint', prose(b.checkpoint.message)));
   if (t.steps?.length) out.push(sec('Steps', h('ul', {}, t.steps.map((s) => h('li', { class: `step s-${s.status}` }, h('span', { class: 'si' }, STATUS_ICON[s.status] ?? ''), ` ${s.title}`)))));
   if (t.waiting_on?.length) out.push(sec('Waits on', h('div', { class: 'rows' }, t.waiting_on.map((id) => h('div', { class: 'r click', onclick: () => ctx.openTask(p, id) }, h('span', { class: `s-${st.tasks[id]?.status}` }, STATUS_ICON[st.tasks[id]?.status] ?? ''), h('span', { class: 'm' }, `${id} ${st.tasks[id]?.title ?? ''}`), t.waiting_via?.[id] ? h('span', { class: 'dim' }, `via ${t.waiting_via[id]}`) : '')))));
+  // where it worked, its parts' included (docs/team-plans.md, Repositories)
+  const mine = (id) => id === t.id || (st.tasks[id]?.path ?? []).includes(t.id);
+  const worked = (p.team?.repositories ?? []).map((r) => ({ ...r, tasks: r.tasks.filter((x) => mine(x.task)) })).filter((r) => r.tasks.length);
+  if (worked.length) out.push(sec('Worked in', reposRows(p, worked, { tasks: !!t.children?.length })));
   // live runs
   const lv = ctx.liveListOf(p, t.id);
   if (lv?.runs.length)
@@ -303,7 +307,7 @@ function planPage(tab, p) {
         h('div', { class: 'rows' }, written.map((f) => {
           const v = f.versions.at(-1);
           const href = `/api/written?${q({ root: p.root, plan: p.id, path: f.path })}`;
-          return h('div', { class: 'r click', onclick: () => window.open(href, '_blank', 'noopener') }, h('span', {}, '✎'), h('span', { class: 'm' }, f.rel ?? f.path), h('span', { class: 'dim' }, `${v.actor ? ctx.whoOf(p, v.actor) : '?'} · ${ago(v.ts)} ago${f.versions.length > 1 ? ` · ${f.versions.length} versions` : ''}`));
+          return h('div', { class: 'r click', onclick: () => window.open(href, '_blank', 'noopener') }, h('span', {}, '✎'), h('span', { class: 'm' }, f.rel ?? f.path), h('span', { class: 'dim' }, `${v.actor ? ctx.whoOf(p, v.actor) : '?'} · ${ago(v.ts)} ago${f.versions.length > 1 ? ` · ${f.versions.length} versions` : ''}${v.withheld ? ' · where secrets live: content not kept' : ''}`));
         })),
       ),
     );
@@ -372,6 +376,8 @@ function teamSections(p) {
         h('div', { class: 'toolbar' }, btn({ label: 'Share it', primary: true, run: () => ctx.sharePlan(p) }), btn({ label: 'Not now', run: () => ctx.shareNot(p) }))),
     );
   else if (p.open) out.push(sec('Private', h('p', { class: 'meta' }, 'Only on this devpod. Share it, and your team can join it and work on it with you (its log and documents go to the team’s server).'), h('div', { class: 'toolbar' }, btn({ label: 'Share with your team…', run: () => ctx.askShare(p) }))));
+  // where its tasks worked, whether each is on this devpod (docs/team-plans.md, Repositories)
+  if (tm.repositories?.length) out.push(sec('Repositories', reposRows(p, tm.repositories), tm.repositories.some((r) => r.here === false) ? h('p', { class: 'meta' }, 'Not on this devpod: you have not cloned it here. An agent of yours that needs it gets it with its task directory.') : ''));
   const ws = tm.workspaces ?? [];
   if (ws.length)
     out.push(
@@ -389,6 +395,20 @@ function teamSections(p) {
       ),
     );
   return out;
+}
+/** Repositories (src/workspace.mjs, repositoriesOf) as rows: name, where it is, its tasks (each opens), here or not. */
+function reposRows(p, repos, { tasks = true } = {}) {
+  return h('div', { class: 'rows' }, repos.map((r) => {
+    const branches = [...new Set(r.tasks.map((x) => x.branch).filter(Boolean))];
+    return h('div', { class: 'r repo' },
+      h('span', { class: 'dim' }, '⎇'),
+      h('span', { class: 'm' },
+        h('b', { title: r.url ?? r.path ?? '' }, r.name),
+        tasks ? h('span', { class: 'rtasks' }, ...r.tasks.map((x) => h('a', { class: 'rtask', title: `${x.title}${x.how === 'changed' ? '' : ' · its task directory has it, no changes ended there yet'}`, onclick: (e) => (e.stopPropagation(), ctx.openTask(p, x.task)) }, x.task, x.how === 'changed' ? '' : h('span', { class: 'dim' }, ' (directory)'), x.person && p.st.shared ? h('span', { class: 'dim' }, ` ${ctx.whoOf(p, x.person)}`) : '', x.branch ? h('span', { class: 'dim mono' }, ` ⎇ ${x.branch}`) : ''))) : '',
+        !tasks && branches.length ? h('span', { class: 'dim mono' }, `  ⎇ ${branches.join(', ')}`) : ''),
+      h('span', { class: r.here === false ? 'c-yellow' : 'dim' }, r.here === false ? 'not on this devpod' : r.here ? 'here' : ''),
+    );
+  }));
 }
 /** Changes taken from a task's pushed branch (its snapshots were made on another devpod). */
 function elsewhereNote(sets) {

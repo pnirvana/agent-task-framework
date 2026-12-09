@@ -123,7 +123,7 @@ async function snapshot(repo, { ref = null, message = 'atf snapshot' } = {}) {
     const commit = (await run(repo, ['commit-tree', tree, ...(head ? ['-p', head] : []), '-m', message], env))?.trim();
     if (!commit) return null;
     if (ref) await run(repo, ['update-ref', ref, commit]);
-    return { commit, head };
+    return { commit, head, tree };
   } finally {
     fs.rmSync(tmp, { force: true });
   }
@@ -155,7 +155,7 @@ export function snapshotDrafts({ root, planId, state, drafts, cfg }) {
         const s = snapshotSync(repo, { ref: `refs/atf/${planId}/${t.id}/${phase}`, message: `atf ${planId} ${t.id} ${phase}` });
         // its URL too: on another devpod the path is not where it is (src/workspace.mjs)
         const url = gitSync(repo, ['remote', 'get-url', 'origin'])?.trim() || null;
-        if (s) recorded.push({ path: relRepo(projDir, repo), commit: s.commit, head: s.head, ...(url ? { url } : {}) });
+        if (s) recorded.push({ path: relRepo(projDir, repo), commit: s.commit, head: s.head, tree: s.tree, ...(url ? { url } : {}) });
       }
       if (recorded.length) out.push({ type: 'task.snapshot', task: t.id, data: { phase, repos: recorded } });
     } catch {}
@@ -196,7 +196,7 @@ function snapshotSync(repo, { ref, message }) {
     const commit = gitSync(repo, ['commit-tree', tree, ...(head ? ['-p', head] : []), '-m', message], env)?.trim();
     if (!commit) return null;
     if (ref) gitSync(repo, ['update-ref', ref, commit]);
-    return { commit, head };
+    return { commit, head, tree };
   } finally {
     fs.rmSync(tmp, { force: true });
   }

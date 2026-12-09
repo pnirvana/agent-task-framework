@@ -253,6 +253,16 @@ documents, being told is not enough:
   subtask, and that two tasks changing one repository in parallel is worth telling its
   person.
 
+**Which repositories the plan worked in** is shown to everyone, cloned or not (`atf plan
+show`, atf-web's plan page: Repositories; a task: "worked in", its parts' included). A
+task worked in a repository when its snapshots differ there (when it started and when it
+last left in_progress: the commit checked out and its files), or its task directory has
+it. Each with its URL, its tasks and whose, the branch, and "not on this devpod" where this
+devpod has no clone of it: an agent that needs it gets it with its task directory. Known
+only from snapshots (the change mode `snapshots`) and task directories: a task at work
+without a directory shows once it leaves in_progress; a repository without a remote URL is
+named by its path, which means nothing on another devpod.
+
 ### The cockpit
 
 - **Needs you:** what is addressed to you, and what your own coordinator and agents ask
@@ -293,10 +303,20 @@ documents, being told is not enough:
   statements need none of a library's optimizations. A push is one round trip
   (`atf_push`: lock, number, stamp the person, store, notify). `atf team setup` prints
   the schema (once per team), `atf team check` tries a devpod's access.
-- **Conflicts are shown, not resolved:** two people changing the same item while out of
-  sync (both start T4; one marks done what the other just blocked) keep both events in
-  the database's order; the plan shows the conflict and it is in Needs you for both. ATF
+- **Conflicts are shown, not resolved:** two devpods changing the same item while out of
+  sync (both start T4; one marks done what the other just blocked), two people's or one
+  person's on two devpods (a cancel undone by a start), keep both events in the
+  database's order; the plan shows the conflict and it is in Needs you for each. ATF
   picks no winner.
+- **Ids made while out of sync** (T5, a subtask's T1.3, Q4, C2) are made on the devpod:
+  two devpods can both make T5. Before it pushes, a devpod fetches what is new and gives
+  what it created meanwhile, whose id was taken, the next free one (T5 → T6), with every
+  reference to it in its own pending events (parent, dependencies, notes on it, outline ids
+  under it); a note on the task says it was T5 here, for whoever knew it by that id. The
+  push goes through only when nobody pushed since (`atf_push_strict`; else it fetches and
+  renumbers again). A server without it (`atf team setup` not run again) or another devpod
+  on an older ATF can still store both: the second is not shown, and it is a conflict for
+  both people (not silence). A task directory's folder and branch keep the name they had.
 - **A database user per person**, created by a script run against Azure when the team
   feature is installed on a devpod. The database maps its users to emails and emails to
   names, and stamps each event with the email of the user who wrote it: the trace cannot
@@ -377,8 +397,39 @@ stays and the other is written beside it (`design (greg).md`), a conflict (C…)
 a person settles it (their coordinator merges when asked), deleting the one not wanted.
 Sharing and joining carry the documents; documents over 50 MB stay local (the sync
 process says so). Recorded writes' contents go up too: `atf plan files` and atf-web show
-one written on another devpod. Still open: a document as of an event, and the version
-list and diff in atf-web.
+one written on another devpod. atf-web shows each document's versions and the diff between
+them. Still open: a document as of an event.
+
+### Secrets
+
+What a shared plan shares goes to the whole team, so it is checked for secrets before it
+leaves the devpod (`src/secrets.mjs`). A check is a safety net, not a guarantee: a password
+in prose, or a secret with no recognisable shape, passes; a binary format (xlsx, a zip)
+hides what it holds.
+
+- **Two scanners:** gitleaks (its maintained rules, entropy) and ATF's own patterns (keys,
+  tokens, JWTs such as Entra tokens, connection strings with a password, `secret = …`
+  assignments), plus the team's own (`[team] secret_patterns`: an internal host, a token
+  format). Where gitleaks is installed both run; a finding of either counts.
+- **gitleaks is required for documents and recorded writes.** Without it they stay on the
+  devpod (in its person's Needs you, and `atf team check` says so) unless its person
+  chooses ATF's patterns alone: `[team] secret_scan = "patterns"`.
+- **Documents and recorded writes' contents:** one that looks like it holds a secret is
+  held back on its devpod, the version before it stays the team's, and its person sees it
+  in Needs you (atf-web: Share anyway, Open it; `atf plan docs` lists them). Once the secret
+  is taken out it is shared by itself; if it is none, its person shares it anyway (`atf plan
+  docs --share-anyway <file>`), that version only: a later change is checked again.
+- **Where secrets live is never recorded with its content:** a coordinator's or agent's
+  write under `~/.ssh`, `~/.aws`, `~/.azure`, `~/.kube`, `~/.config`, the harnesses' homes and
+  the like, or to `.env*`, `.npmrc`, `.netrc`, keys and keystores, is recorded as written,
+  without its content or a hash of it.
+- **Events** (notes, questions, answers, checkpoints, descriptions): a shared plan's event
+  whose text looks like a secret is not written; the writer is told to leave the secret out
+  (say where it is instead). With gitleaks both scanners check, without it ATF's patterns:
+  a missing gitleaks must not stop the team's plan. Not a secret: `--allow-secret`.
+- **Sharing a private plan** checks its whole log first: a log is not rewritten, so a
+  secret in it is rotated before the plan is shared (`--allow-secret` then).
+- A secret that got out cannot be called back from the other devpods: rotate it.
 
 ### Example: a question promoted
 
@@ -453,4 +504,4 @@ Another person's coordinator of a shared plan runs under a name of its own
 - Later (decided 2026-12-06: Postgres first): the GitLab wiki adapter for documents, the
   same folder sync with git as the store (a commit per save, the event with the commit
   hash; a local bare repository for the tests); recorded writes stay in Postgres.
-- The schema gained `atf_blobs`: run `atf team setup`'s output again on the team's server.
+- The schema gained `atf_blobs` and `atf_push_strict`: run `atf team setup`'s output again on the team's server.

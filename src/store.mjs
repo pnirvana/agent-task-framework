@@ -9,6 +9,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { fold, PROTOCOL_VERSION, reviewRefusal, parentTransitions } from './core.mjs';
 import { snapshotDrafts } from './changes.mjs';
 import { currentPerson, NO_PERSON } from './person.mjs';
+import { checkEvents } from './secrets.mjs';
 
 export const ROOT_NAME = '.atf';
 
@@ -252,7 +253,10 @@ function transactLocal(root, planId, actor, fn) {
     const events = readEvents(root, planId);
     const state = fold(events);
     // §15: snapshots of the project's repos when a leaf task starts or leaves in_progress
-    const drafts = snapshotDrafts({ root, planId, state, drafts: fn(state) || [], cfg: readConfig(root) });
+    const own = fn(state) || [];
+    // a shared plan's log goes to everyone: its text checked for secrets first (src/secrets.mjs)
+    if (own.length && fs.existsSync(path.join(planDir(root, planId), 'remote.json'))) checkEvents(own);
+    const drafts = snapshotDrafts({ root, planId, state, drafts: own, cfg: readConfig(root) });
     let seq = state.last_seq;
     const written = drafts.map((d) => {
       const ev = {

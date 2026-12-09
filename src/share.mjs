@@ -12,6 +12,32 @@ import { currentPerson, NO_PERSON } from './person.mjs';
 import { docsDir, eventsPath, initRoot, loadPlan, planDir, readEvents, registerRoot, resolveActor, scratchDir, setCurrentPlan, transact, withLock, ROOT_NAME } from './store.mjs';
 import { openRemote, remoteConfig, setRemote } from './sync.mjs';
 import { syncShared } from './docsync.mjs';
+import { eventsText, scanPatterns, scanSecrets } from './secrets.mjs';
+
+/** Throws when a plan's log looks like it holds a secret: which events (seq), which rules. */
+function checkLog(events) {
+  if (process.env.ATF_ALLOW_SECRET === '1') return;
+  // one scan of the whole log (gitleaks once), each line mapped back to its event
+  const lines = [];
+  const of = [];
+  for (const e of events)
+    for (const l of eventsText([e]).split('\n'))
+      if (l) (lines.push(l), of.push(e));
+  if (!lines.length) return;
+  let found;
+  try {
+    found = scanSecrets(lines.join('\n'));
+  } catch {
+    found = scanPatterns(lines.join('\n'));
+  }
+  const by = new Map();
+  for (const f of found) {
+    const e = of[f.line - 1];
+    if (e) by.set(e, new Set([...(by.get(e) ?? []), f.rule]));
+  }
+  const hits = [...by].map(([e, rules]) => `#${e.seq}${e.task ? ` (${e.task})` : ''}: ${[...rules].join(', ')}`);
+  if (hits.length) throw new Error(`not shared: its log looks like it holds secrets, which would go to the team: ${hits.slice(0, 10).join('; ')}${hits.length > 10 ? ` and ${hits.length - 10} more` : ''}. A log is not rewritten: if they are secrets, rotate them first; then (or if they are none) again with --allow-secret`);
+}
 
 /** A remote named on the command line: `dir:<path>`, else the team's Postgres ([team]). */
 export async function remoteFromArg(arg) {
@@ -28,6 +54,9 @@ export async function sharePlan({ root, planId, remoteCfg, actor = resolveActor(
   if (remoteConfig(root, planId)) throw new Error(`${planId} is shared already (atf plan sync)`);
   const me = currentPerson(root);
   if (!me) throw new Error(NO_PERSON);
+  // its whole log goes to the team: checked for secrets first, as every event of a shared
+  // plan is when written (src/secrets.mjs); its documents are checked as they are synced
+  checkLog(readEvents(root, planId));
   const { remote, close } = await openRemote(remoteCfg);
   try {
     if ((await remote.pull(planId, 0)).length) throw new Error(`a shared plan ${planId} is there already: join it (atf plan join ${planId}), or share another`);

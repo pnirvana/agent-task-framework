@@ -34,6 +34,7 @@ const NEED = {
   taken: ['⇄', 'taken over by someone else'],
   'team-task': ['□', 'a task for the team: a person’s to do, nobody’s yet'],
   conflict: ['⇄', 'changed by two people at once, out of sync'],
+  held: ['⚠', 'not shared with the team: it may hold a secret'],
   'plan-reply': ['↩', 'the coordinator answered you'],
   failed: ['✗', 'failed'],
   review: ['◎', 'for the coordinator to review'],
@@ -1344,6 +1345,7 @@ function needLabel(it, p) {
   if (it.kind === 'coordinator-question') return [h('span', { class: 'asks' }, 'The coordinator asks you')];
   if (it.kind === 'plan-question') return [h('b', {}, it.question), h('span', { class: 'asks' }, 'for you'), h('span', { class: 'dim' }, ` · asked by ${askerOf(p, it)}`)];
   if (it.kind === 'taken') return [h('b', {}, it.task), h('span', { class: 'asks' }, `taken over by ${whoOf(p, it.by)}`), t ? h('span', { class: 'dim' }, ` · ${t.title}`) : ''];
+  if (it.kind === 'held') return [h('b', {}, it.doc ? `docs/${it.path}` : it.path), h('span', { class: 'asks' }, 'not shared'), h('span', { class: 'dim' }, it.reason === 'no-gitleaks' ? ' · gitleaks is not installed' : ' · it may hold a secret')];
   if (it.kind === 'conflict') return [h('b', {}, it.conflict), ' ', it.task ? h('b', {}, it.task) : '', h('span', { class: 'dim' }, ' changed at once, out of sync')];
   // a reply (in the replies, below what needs you): whose
   if (it.kind === 'plan-reply') return [h('b', {}, it.actor ?? 'the coordinator'), h('span', { class: 'dim' }, `answered you · coordinator of ${planTitle(p)}`)];
@@ -1396,6 +1398,11 @@ function actionsOfNeed(it, p, { inDetails = false } = {}) {
       return [b('Answer', inline(it, p, 'answer-question', `Your answer to ${it.question}`, 'Send answer'), true), b('Drop', inline(it, p, 'drop-question', `Drop ${it.question}: why does it no longer need an answer?`, 'Drop')), b('Open the plan', open)];
     case 'conflict':
       return [b('Settled', inline(it, p, 'resolve-conflict', `${it.conflict}: what you checked or changed (optional)`, 'Mark settled', true), true), ...(it.task ? [b('Open', () => openTask(p, it.task))] : [b('Open the plan', open)])];
+    case 'held': {
+      // the file itself (a document in the folder; a recorded write as it was recorded)
+      const see = () => (it.doc ? openFile(p, `.atf/plans/${p.id}/docs/${it.path}`) : window.open(`/api/written?${new URLSearchParams({ root: p.root, plan: p.id, path: Object.values(p.st.files ?? {}).find((f) => f.rel === it.path || f.path === it.path)?.path ?? it.path })}`, '_blank', 'noopener'));
+      return [...(it.reason === 'no-gitleaks' ? [] : [b('Share anyway', once('Share anyway', () => act('share-anyway', p, null, null, undefined, it.path).then((ok) => ok && settled(it))))]), b('Open it', see, it.reason === 'no-gitleaks')];
+    }
     case 'taken':
       return [b('Seen', once('Seen', () => act('taken-seen', p, it.task).then((ok) => ok && settled(it))), true), b('Open', open)];
     case 'no-coordinator':
@@ -1445,6 +1452,7 @@ const NEED_TITLE = {
   'coordinator-question': 'Your coordinator asks you',
   'plan-question': 'A plan question for you',
   conflict: 'Changed at once, out of sync',
+  held: 'Not shared with the team',
   'plan-reply': 'The coordinator answered',
   taken: 'Your task was taken over',
   failed: 'Failed',
@@ -1522,7 +1530,7 @@ function needPage(v, el) {
   el.replaceChildren(h('div', { class: 'page' }, out));
 }
 function needItem(it, p) {
-  const msg = ['your-review', 'question', 'failed', 'review', 'coordinator-question', 'plan-question', 'conflict', 'plan-reply', 'stale', 'orphan', 'approval', 'permission'].includes(it.kind) ? mdPlain(it.message) : it.kind === 'your-task' && it.waiting?.length ? `${it.waiting.join(', ')} wait${it.waiting.length === 1 ? 's' : ''} on it` : '';
+  const msg = ['your-review', 'question', 'failed', 'review', 'coordinator-question', 'plan-question', 'conflict', 'held', 'plan-reply', 'stale', 'orphan', 'approval', 'permission'].includes(it.kind) ? mdPlain(it.message) : it.kind === 'your-task' && it.waiting?.length ? `${it.waiting.join(', ')} wait${it.waiting.length === 1 ? 's' : ''} on it` : '';
   const target = it.kind === 'coordinator' || it.kind === 'prompt' ? null : `need#${it.nkey}`;
   const c = S.compose?.nkey === it.nkey && !drawer.shows(`need#${it.nkey}`) && !peek.shows(`need#${it.nkey}`) ? S.compose : null;
   return h(

@@ -75,9 +75,10 @@ import { currentPerson, resolvePerson, personName, showPersons } from '../src/pe
 import { recordedContent } from '../src/writes.mjs';
 import { isShared, remoteConfig, openRemote, syncPlan, syncState, pendingOf } from '../src/sync.mjs';
 import { startSync, syncRunning } from '../src/syncd.mjs';
-import { makeWorkspace, workspaceDir, workspaceOf, workspacesOf } from '../src/workspace.mjs';
+import { makeWorkspace, repositoriesOf, taskRepositories, workspaceDir, workspaceOf, workspacesOf } from '../src/workspace.mjs';
 import { sharePlan, joinPlan, remoteFromArg } from '../src/share.mjs';
-import { syncShared, recordedBlob } from '../src/docsync.mjs';
+import { syncShared, recordedBlob, heldOf, shareAnyway } from '../src/docsync.mjs';
+import { heldSaid, scanMode, gitleaksVersion, scanPatterns } from '../src/secrets.mjs';
 import { humanAction } from '../src/actions.mjs';
 
 const HELP = `atf — Agent Task Framework
@@ -109,7 +110,8 @@ Setup / plans
                                         atf-sessions run it): pushes what is written here at once,
                                         writes in what others push
   atf team check                        the team's Postgres ([team] in your config): the token,
-                                        the connection, who you are there, LISTEN/NOTIFY
+                                        the connection, who you are there, LISTEN/NOTIFY, and
+                                        how what you share is checked for secrets (gitleaks)
   atf team setup                        the SQL to run once per team (tables, atf_push)
   atf conflict list [--all] | show <C> | resolve <C> [-m "…"]
                                         what two people changed at once while out of sync: both
@@ -118,7 +120,9 @@ Setup / plans
                                         documents, not recorded, never shared; kept until cleared
   atf plan docs [--path]               the plan's documents folder: whatever is written there
                                         (any format, subfolders) is a plan document; with its
-                                        documents (--path: the folder only)
+                                        documents (--path: the folder only) and, in a shared
+                                        plan, what is held back as a possible secret
+  atf plan docs --share-anyway <file>   held back, and no secret: shared as it is now
   atf plan show [id]                    plan overview: structure, ownership, decisions, artifacts
   atf plan new <title> ... [--coordinator NAME]   (default: you become its coordinator)
   atf plan new <title> ... [--harness KIND] [--coordinator-model M] …   as for plan update
@@ -326,10 +330,11 @@ Global flags
   --role R      actor role          (default: $ATF_ROLE, e.g. coordinator|subagent)
   --json        machine-readable output
   --force       bypass transition/ownership checks
+  --allow-secret  a shared plan: write it though it looks like a secret (it is none)
 `;
 
 // ---------- args ----------
-const BOOL = new Set(['add', 'json', 'force', 'follow', 'ready', 'mine', 'help', 'all', 'watch', 'package', 'closed', 'fresh', 'early', 'review', 'new', 'live', 'active', 'no-refresh', 'open', 'patch', 'session', 'team', 'path', 'clear']);
+const BOOL = new Set(['add', 'json', 'force', 'follow', 'ready', 'mine', 'help', 'all', 'watch', 'package', 'closed', 'fresh', 'early', 'review', 'new', 'live', 'active', 'no-refresh', 'open', 'patch', 'session', 'team', 'path', 'clear', 'allow-secret']);
 const MULTI = new Set(['accept', 'dep', 'label', 'doc', 'link', 'repo']);
 const SHORT = { m: 'message', n: 'limit', h: 'help', j: 'json' };
 
@@ -804,6 +809,14 @@ function renderQuestion(q, state) {
   return L.join('\n');
 }
 
+/** Repositories (src/workspace.mjs, repositoriesOf): one line each, its tasks, whether it is here. */
+function renderRepos(repos, { tasksToo = true } = {}) {
+  return repos.map((r) => {
+    const tasks = r.tasks.map((x) => `${x.task}${x.how === 'changed' ? '' : ' (directory)'}${x.person && VIEW && showPersons(VIEW, meHere()) ? ` ${shown(x.person)}` : ''}${x.branch ? dim(` ⎇ ${x.branch}`) : ''}`).join(', ');
+    return `  ${bold(r.name)}${r.url ? dim(` ${r.url}`) : ''}${tasksToo ? ` · ${tasks}` : ''}${r.here === false ? yellow(' · not on this devpod') : ''}`;
+  });
+}
+
 /** The plan's task directories, and repositories several open tasks change. */
 function renderWorkspaces(state, root) {
   const { list, shared } = workspacesOf(state, root);
@@ -832,6 +845,9 @@ function renderPlan(state) {
   }
   const dirs = renderWorkspaces(state, ROOT);
   if (state.task_dirs || dirs) L.push('', bold('task directories:') + dim(state.task_dirs ? ' (a task you implement gets one: atf workspace <task> --repo …; its agents start there)' : ' (atf plan update --task-dirs on: for every task implemented)'), dirs || dim('  none yet'));
+  // where its tasks worked (docs/team-plans.md, Repositories), here or not
+  const repos = repositoriesOf(state, ROOT);
+  if (repos.length) L.push('', bold('repositories:') + dim(' (where its tasks worked: changed, or a task directory with it)'), ...renderRepos(repos));
   const openConflicts = Object.values(state.conflicts ?? {}).filter((c) => c.status === 'open');
   if (openConflicts.length) L.push(yellow(`conflicts: ${openConflicts.map((c) => `${c.id} ${c.item}`).join(', ')}`) + dim(' (changed by two people at once: atf conflict show <C>)'));
   if (state.status_message) L.push('', bold('status: ') + state.status_message);
@@ -914,6 +930,9 @@ function renderTask(t, state) {
   if (t.blocked_on.length) L.push(`blocked on: ${t.blocked_on.map((d) => `${d}(${state.tasks[d]?.rollup_status ?? state.tasks[d]?.status ?? state.fquestions?.[d]?.status ?? '?'})`).join(', ')}${t.can_resume ? green('  → can resume') : ''}`);
   if (t.deps.length) L.push(`deps:     ${t.deps.map((d) => `${d}(${state.tasks[d]?.rollup_status ?? state.tasks[d]?.status ?? '?'})`).join(', ')}`);
   if (t.labels.length) L.push(`labels:   ${t.labels.join(', ')}`);
+  // where it worked (its parts' included): docs/team-plans.md, Repositories
+  const repos = taskRepositories(state, t.id, ROOT);
+  if (repos.length) L.push(`worked in: ${repos.map((r) => `${r.name}${r.changed ? '' : dim(' (directory)')}${t.children.length ? dim(` (${r.tasks.map((x) => x.task).join(', ')})`) : ''}${r.here === false ? yellow(' not on this devpod') : ''}`).join(', ')}${(() => { const b = [...new Set(repos.flatMap((r) => r.tasks.map((x) => x.branch)).filter(Boolean))]; return b.length ? dim(` · ${b.join(', ')}`) : ''; })()}`);
   if (t.percent != null && !t.children.length) L.push(`progress: ${t.percent}%`);
   if (t.rollup_percent != null) L.push(`progress: ${t.rollup_percent}% (rolled up)`);
   if (t.attempts?.length > 1 || t.attempts?.[0]?.instructions) {
@@ -1346,13 +1365,13 @@ const commands = {
             } finally {
               close();
             }
-            if (!buf) die(`${f.rel ?? f.path} version ${n}: its content is not there yet (written on another devpod and not synced)`);
+            if (!buf) die(`${f.rel ?? f.path} version ${n}: its content is not here (written on another devpod: not synced yet, or held back there as a possible secret)`);
             if (FLAGS.json) return out({ ...f, version: n, content: buf.subarray(0, 8192).includes(0) ? null : buf.toString('utf8') });
             return process.stdout.write(buf.toString('utf8'));
           })();
         }
         if (FLAGS.json) return out({ ...f, version: n, content: buf && !buf.subarray(0, 8192).includes(0) ? buf.toString('utf8') : null });
-        if (!buf) return out(null, dim(`${f.rel ?? f.path} version ${n}: ${v.size} bytes, not kept (too big)`));
+        if (!buf) return out(null, dim(`${f.rel ?? f.path} version ${n}: ${v.size} bytes, not kept (${v.withheld ? 'where secrets live: what was written is neither kept nor shared' : 'too big'})`));
         if (buf.subarray(0, 8192).includes(0)) return out(null, dim(`${f.rel ?? f.path} version ${n}: a binary file of ${v.size} bytes`));
         return process.stdout.write(buf.toString('utf8'));
       }
@@ -1391,17 +1410,28 @@ const commands = {
         return out({ ok: true, from, to }, `${path.relative(top, from)} → ${path.relative(top, to)} ${dim('(a document of the plan now)')}`);
       }
       if (FLAGS.path) return out({ dir }, dir);
+      // held back from the team (a possible secret; no gitleaks here): --share-anyway <file>
+      // when it is none (src/secrets.mjs)
+      if (FLAGS['share-anyway']) {
+        const h = shareAnyway(root, planId, String(FLAGS['share-anyway']));
+        if (!h) die(`--share-anyway: nothing held back as ${FLAGS['share-anyway']} (atf plan docs lists what is)`);
+        if (h.reason === 'no-gitleaks') die('--share-anyway: not checked at all here: install gitleaks (or choose ATF\'s own checks: [team] secret_scan = "patterns" in your config)');
+        return out({ ok: true, ...h }, `${h.kind === 'doc' ? `docs/${h.path}` : h.rel ?? h.path} is shared with the team ${dim('(as it is now: changed, it is checked again)')}`);
+      }
+      const held = remoteConfig(root, planId) ? heldOf(root, planId) : [];
+      const heldLines = held.length ? ['', bold('not shared with the team') + dim(' (take the secret out, or atf plan docs --share-anyway <file> if it is none):'), ...held.map((h) => `  ${h.kind === 'doc' ? h.path : h.rel ?? h.path}  ${dim(heldSaid(h))}`)] : [];
       const st = loadPlan(root, planId);
       const proj = path.dirname(root);
       const listed = (st.docs ?? []).filter((d) => !path.resolve(proj, d).startsWith(dir + path.sep));
       const inFolder = st.documents.filter((d) => path.resolve(proj, d).startsWith(dir + path.sep));
       return out(
-        { dir, documents: st.documents, listed, folder: inFolder },
+        { dir, documents: st.documents, listed, folder: inFolder, held },
         [
           `${bold('documents folder:')} ${dir}`,
           dim('  write the plan\'s documents here (any format, subfolders as you like): everything in it is a plan document'),
           ...(inFolder.length ? inFolder.map((d) => `  ${path.relative(dir, path.resolve(proj, d))}`) : [dim('  (empty)')]),
           ...(listed.length ? ['', bold('listed documents') + dim(' (atf plan update --doc):'), ...listed.map((d) => `  ${d}`)] : []),
+          ...heldLines,
         ].join('\n'),
       );
     }
@@ -1425,7 +1455,7 @@ const commands = {
       if (pos[0]) FLAGS.plan = pos[0];
       const { root, planId } = ctx();
       const state = loadPlan(root, planId);
-      return out(state, renderPlan(state));
+      return out({ ...state, repositories: repositoriesOf(state, root) }, renderPlan(state));
     }
     if (sub === 'update') {
       const { root, planId, actor } = ctx();
@@ -1567,11 +1597,15 @@ const commands = {
     const other = syncRunning();
     if (other) return out({ ok: false, running: other }, `the sync process runs already (pid ${other})`);
     const say = (m) => process.stdout.write(`${new Date().toLocaleTimeString()} ${m}\n`);
-    const s = startSync({ log: say });
+    const s = startSync({ log: say, ...(process.env.ATF_SYNC_RESCAN_MS ? { rescanMs: Number(process.env.ATF_SYNC_RESCAN_MS) } : {}) });
     if (!s) return out({ ok: false }, 'the sync process runs already');
+    // it runs until ctrl-c, shared plans or not: its timers do not keep a process alive (atf-web
+    // runs it too), and a plan shared or joined later is picked up by its next look (10 s)
+    const alive = setInterval(() => {}, 1 << 30);
     await s.ready;
-    say(`syncing ${s.entries.size} shared plan(s); ctrl-c ends`);
+    say(s.entries.size ? `syncing ${s.entries.size} shared plan(s); ctrl-c ends` : 'no shared plan yet: one shared or joined is synced from then on; ctrl-c ends');
     await new Promise((res) => process.once('SIGINT', res).once('SIGTERM', res));
+    clearInterval(alive);
     await s.stop();
     process.exit(0);
   },
@@ -1614,6 +1648,20 @@ const commands = {
       } finally {
         c?.close();
       }
+      // what this devpod shares is checked for secrets first (src/secrets.mjs)
+      const mode = scanMode();
+      if (mode === 'gitleaks') step(true, `gitleaks ${gitleaksVersion()}: documents, recorded writes and events are checked for secrets (gitleaks and ATF's own patterns)`);
+      else if (mode === 'patterns') step(true, `no gitleaks; you chose ATF's own patterns alone (secret_scan = "patterns"): fewer secrets are recognised`);
+      else step(false, 'gitleaks is not installed: documents and recorded writes stay on this devpod, not shared (install gitleaks, or choose ATF\'s own patterns alone: [team] secret_scan = "patterns")');
+      const bad = (Array.isArray(s.secret_patterns) ? s.secret_patterns : []).filter((x) => {
+        try {
+          new RegExp(x);
+          return false;
+        } catch {
+          return true;
+        }
+      });
+      if (bad.length) step(false, `[team] secret_patterns: not a regular expression: ${bad.join(', ')}`);
       if (FLAGS.json) return out({ ok: steps.every((x) => x.ok), steps });
       process.exitCode = steps.every((x) => x.ok) ? 0 : 1;
       return;
@@ -2318,10 +2366,12 @@ const commands = {
         // --for human: yours (`human` or your email); --for greg: theirs
         // --for human: yours (`human` is the writer's person: another person's is theirs)
         const wanted = (it) => !FLAGS.for || (FLAGS.for === HUMAN ? (it.for === HUMAN && (!it.person || !me || it.person === me)) || (me && it.for === me) : it.for === resolvePerson(FLAGS.for) || (it.for === HUMAN && it.person === resolvePerson(FLAGS.for)));
-        for (const it of [...driverInbox(st), ...humanTasks(st, me)]) if (wanted(it)) items.push({ project: projectName(root), root, plan: id, plan_title: st.title, title: it.task ? st.tasks[it.task].title : null, ...it });
+        // held back from the team on this devpod (src/secrets.mjs): yours
+        const held = st.shared ? heldOf(root, id).map((h) => ({ kind: 'held', for: HUMAN, task: null, ts: h.ts, message: `${h.kind === 'doc' ? `docs/${h.path}` : h.rel ?? h.path} not shared: ${heldSaid(h)}` })) : [];
+        for (const it of [...driverInbox(st), ...held, ...humanTasks(st, me)]) if (wanted(it)) items.push({ project: projectName(root), root, plan: id, plan_title: st.title, title: it.task ? st.tasks[it.task].title : null, ...it });
       }
     items.sort((a, b) => (a.kind === 'your-task') - (b.kind === 'your-task') || (a.ts || '').localeCompare(b.ts || ''));
-    const color = { permission: yellow, review: magenta, 'your-review': magenta, question: red, 'coordinator-question': red, 'plan-question': red, 'plan-reply': cyan, failed: red, finished: green, 'your-task': cyan };
+    const color = { permission: yellow, review: magenta, 'your-review': magenta, question: red, 'coordinator-question': red, 'plan-question': red, 'plan-reply': cyan, failed: red, held: yellow, finished: green, 'your-task': cyan };
     const line = (i) => `${(color[i.kind] || String)(i.kind.padEnd(16))} ${(i.for === 'coordinator' ? dim : magenta)(('for ' + (i.for === HUMAN && i.person && i.person !== currentPerson(i.root)?.email ? personName(i.person, meHere()) : String(i.for).includes('@') ? personName(i.for, meHere()) : i.for)).padEnd(16))} ${dim(i.project + ' / ' + i.plan_title)}  ${i.task ? bold(i.task) + ' ' + i.title : i.question ? bold(i.question) : ''}${i.kind === 'your-task' ? (i.waiting.length ? dim(` — ${i.waiting.join(', ')} wait${i.waiting.length === 1 ? 's' : ''} on it`) : '') : i.message ? dim(' — ' + i.message) : ''} ${dim(ago(i.ts))}`;
     out(items, items.map(line).join('\n') || 'inbox empty');
   },
@@ -2459,7 +2509,7 @@ const commands = {
     const state = loadPlan(root, planId);
     const t = requireTask(state, pos[0]);
     state.runs = activeRuns(root, planId);
-    out(t, renderTask(t, state));
+    out({ ...t, repositories: taskRepositories(state, t.id, root) }, renderTask(t, state));
   },
 
   log() {
@@ -2773,6 +2823,8 @@ try {
   }
   const { pos, flags } = parseArgs(process.argv.slice(2));
   FLAGS = flags;
+  // a shared plan's events are checked for secrets (src/secrets.mjs): not one, written anyway
+  if (flags['allow-secret']) process.env.ATF_ALLOW_SECRET = '1';
   const cmd = pos.shift();
   if (commands[cmd]) onlyWhatIsHeld(cmd, pos);
   if (!cmd || flags.help || cmd === 'help') {

@@ -63,6 +63,7 @@ export async function pgConnect(s, handlers = {}) {
  */
 export function postgresRemote(cfg, conn) {
   const s = pgSettings(cfg);
+  let noStrict = false; // the server has no atf_push_strict yet
   return {
     kind: 'postgres',
     where: `${s.user}@${s.host}/${s.database ?? 'postgres'}`,
@@ -71,8 +72,17 @@ export function postgresRemote(cfg, conn) {
       const c = await conn();
       return (await c.query('select ev from atf_events where plan = $1 and seq > $2 order by seq', [plan, after])).rows.map((r) => r.ev);
     },
-    async push(plan, events, basedOn) {
+    async push(plan, events, basedOn, { strict = false } = {}) {
       const c = await conn();
+      if (strict && !noStrict) {
+        // only when nobody pushed since basedOn: null otherwise (src/sync.mjs fetches and renumbers first)
+        try {
+          return (await c.query('select atf_push_strict($1, $2, $3::jsonb) as stored', [plan, basedOn, JSON.stringify(events)])).rows[0].stored;
+        } catch (e) {
+          if (e.code !== '42883') throw e; // a server without it (atf team setup not run again): as before
+          noStrict = true;
+        }
+      }
       return (await c.query('select atf_push($1, $2, $3::jsonb) as stored', [plan, basedOn, JSON.stringify(events)])).rows[0].stored;
     },
     /** The shared plans: [{plan, title, by, at, events}] (Join plan offers them). */

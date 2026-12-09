@@ -170,3 +170,90 @@ export function workspacesOf(plan, root = null) {
   const shared = [...byRepo.values()].filter((x) => x.length > 1).map((x) => ({ repo: x[0].repo, tasks: x.map(({ task, person }) => ({ task, person })) }));
   return { list, shared };
 }
+
+// ---- the plan's repositories (docs/team-plans.md, Repositories): where its tasks worked
+
+const localCache = new Map(); // project folder -> {at, urls: Set(sameRepo)}
+/** The repositories on this devpod in the project folder (two levels deep, task directories included), as sameRepo keys. */
+export function localRepos(projDir) {
+  const hit = localCache.get(projDir);
+  if (hit && Date.now() - hit.at < 30_000) return hit.urls;
+  const urls = new Set();
+  const add = (d) => {
+    const u = tryGit(d, ['remote', 'get-url', 'origin']);
+    if (u) urls.add(sameRepo(u));
+  };
+  if (fs.existsSync(path.join(projDir, '.git'))) add(projDir);
+  const look = (dir, depth) => {
+    let names = [];
+    try {
+      names = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of names) {
+      if (!e.isDirectory() || e.name.startsWith('.') || e.name === 'node_modules') continue;
+      const d = path.join(dir, e.name);
+      if (fs.existsSync(path.join(d, '.git'))) add(d);
+      else if (depth > 1) look(d, depth - 1);
+    }
+  };
+  look(projDir, 2);
+  localCache.set(projDir, { at: Date.now(), urls });
+  return urls;
+}
+
+/**
+ * The repositories the plan's tasks worked in: [{key, name, url, path, changed, tasks:
+ * [{task, title, status, person, branch, how}], here}], changed ones first. A task worked
+ * in one when its snapshots differ there (how: 'changed'), or it has a task directory with
+ * it (how: 'directory': its work not ended yet, or nothing changed). A task still at work
+ * without a directory is known once it leaves in_progress. `root`: this devpod's `.atf`,
+ * for `here` (a clone of it in the project folder).
+ */
+export function repositoriesOf(plan, root = null) {
+  const repos = new Map();
+  const keyOf = (r) => (r.url ? sameRepo(r.url) : `path:${r.path}`);
+  const entry = (r) => {
+    const key = keyOf(r);
+    let e = repos.get(key);
+    if (!e) repos.set(key, (e = { key, name: r.url ? path.basename(sameRepo(r.url)) : r.name ?? (r.path === '.' ? 'the project folder' : r.path), url: r.url ?? null, path: r.path ?? null, changed: false, tasks: [] }));
+    return e;
+  };
+  const note = (e, t, how, branch = null) => {
+    const had = e.tasks.find((x) => x.task === t.id);
+    if (had) {
+      if (how === 'changed') had.how = 'changed';
+      had.branch ??= branch;
+    } else e.tasks.push({ task: t.id, title: t.title, status: t.status, person: t.holder ?? t.workspace?.person ?? t.owner_person ?? null, branch, how });
+    if (how === 'changed') e.changed = true;
+  };
+  for (const id of plan.order) {
+    const t = plan.tasks[id];
+    if (t.workspace) for (const r of t.workspace.repos ?? []) note(entry(r), t, 'directory', t.workspace.branch);
+    const { start, end } = t.snapshots ?? {};
+    if (!end) continue; // still at work (or never started)
+    const before = new Map((start?.repos ?? []).map((r) => [keyOf(r), r]));
+    for (const r of end.repos ?? []) {
+      const s = before.get(keyOf(r));
+      // there, untouched: the same commit checked out and the same files (the tree; older
+      // snapshots have none: the same commit only)
+      if (s && s.head === r.head && (s.tree && r.tree ? s.tree === r.tree : true)) continue;
+      note(entry(r), t, 'changed', workspaceOf(plan, id)?.branch ?? null);
+    }
+  }
+  const projDir = root ? path.dirname(root) : null;
+  const here = projDir ? localRepos(projDir) : null;
+  return [...repos.values()]
+    .map((e) => ({ ...e, here: !here ? null : e.url ? here.has(e.key) : fs.existsSync(path.resolve(projDir, e.path ?? '.')) }))
+    .sort((a, b) => b.changed - a.changed || b.tasks.length - a.tasks.length || a.name.localeCompare(b.name));
+}
+
+/** The repositories a task worked in, its parts' included (as repositoriesOf, with only its own tasks). */
+export function taskRepositories(plan, taskId, root = null, all = repositoriesOf(plan, root)) {
+  const mine = (id) => id === taskId || (plan.tasks[id]?.path ?? []).includes(taskId);
+  return all
+    .map((r) => ({ ...r, tasks: r.tasks.filter((x) => mine(x.task)) }))
+    .filter((r) => r.tasks.length)
+    .map((r) => ({ ...r, changed: r.tasks.some((x) => x.how === 'changed') }));
+}

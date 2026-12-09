@@ -16,6 +16,8 @@
 import { TERMINAL, driverInbox, humanTasks, personTasks, pendingPermissions, HUMAN } from './core.mjs';
 import { hasLiveWaiter } from './store.mjs';
 import { currentPerson, itemForMe, isPerson } from './person.mjs';
+import { heldOf } from './docsync.mjs';
+import { heldSaid } from './secrets.mjs';
 
 export const STALE_MS = 90_000; // task in_progress but its agent idle for this long => flag
 export const WAITING_MS = 8000; // coordinator idle this long while its plan is active => waits for you
@@ -137,6 +139,8 @@ export function attentionOf(lv, p) {
     const k = st.tasks[tid].taken;
     if (k && me?.email && k.from === me.email) mine.push(at({ kind: 'taken', for: HUMAN, task: tid, ts: k.ts, actor: null, by: k.by, message: `${(k.by ?? 'someone').split('@')[0]} took over ${tid}` }));
   }
+  // held back from the team here (a possible secret, no gitleaks): its person's to settle
+  if (st.shared) for (const h of heldOf(p.root, p.id)) mine.push(at({ kind: 'held', for: HUMAN, task: null, ts: h.ts, actor: null, path: h.kind === 'doc' ? h.path : h.rel ?? h.path, doc: h.kind === 'doc', reason: h.reason, message: `${h.kind === 'doc' ? `docs/${h.path}` : h.rel ?? h.path} is not shared with the team: ${heldSaid(h)}. Take the secret out (it is shared once it is clean)${h.reason === 'no-gitleaks' ? '' : ', or share it anyway if it is none'}.` }));
   // the human's own tasks: listed apart from what needs them now (and notified once)
   const todos = humanTasks(st, me?.email).map(at);
   // the whole plan: other people's tasks, and the questions nobody has taken up yet (a

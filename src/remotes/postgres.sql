@@ -76,11 +76,31 @@ begin
   return stored;
 end $$;
 
+-- the same, only when nothing was pushed since `p_based` (or all of them are here already:
+-- a push repeated); else null, nothing stored: the devpod fetches what is new, renumbers
+-- what it created meanwhile (two devpods' T5: src/sync.mjs) and pushes again
+create or replace function atf_push_strict(p_plan text, p_based bigint, p_events jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  last bigint;
+  missing int;
+begin
+  perform pg_advisory_xact_lock(hashtextextended('atf:' || p_plan, 0));
+  select coalesce(max(seq), 0) into last from atf_events where plan = p_plan;
+  select count(*) into missing from jsonb_array_elements(p_events) x
+   where not exists (select 1 from atf_events where plan = p_plan and id = x.value->>'id');
+  if last <> p_based and missing > 0 then
+    return null;
+  end if;
+  return atf_push(p_plan, p_based, p_events);
+end $$;
+
 revoke all on atf_events, atf_people, atf_blobs from public;
 grant select on atf_events, atf_people to atf_team;
 grant select, insert on atf_blobs to atf_team; -- content is addressed by its hash: added, never changed
 revoke all on function atf_push(text, bigint, jsonb) from public;
-grant execute on function atf_push(text, bigint, jsonb), atf_person() to atf_team;
+revoke all on function atf_push_strict(text, bigint, jsonb) from public;
+grant execute on function atf_push(text, bigint, jsonb), atf_push_strict(text, bigint, jsonb), atf_person() to atf_team;
 
 -- A person (once each; at work with Azure's Entra functions instead of create role):
 --   select * from pgaadauth_create_principal('greg@example.com', false, false);  -- Azure

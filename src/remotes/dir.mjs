@@ -87,11 +87,13 @@ export function dirRemote({ path: base }) {
      * was numbered after `basedOn`, else after the last. An event already here (by its id:
      * a push repeated after a crash) keeps its number. Returns them as numbered.
      */
-    push(plan, events, basedOn) {
+    push(plan, events, basedOn, { strict = false } = {}) {
       return locked(plan, () => {
         const have = read(plan);
         const byId = new Map(have.map((e) => [e.id, e]));
         let last = have.length ? have.at(-1).seq : 0;
+        // strict: only when nobody pushed since basedOn (or it is all here: a push repeated)
+        if (strict && last !== basedOn && events.some((e) => !byId.has(e.id))) return null;
         const out = [];
         const add = [];
         for (const e of events) {

@@ -271,6 +271,11 @@ body.dwide #drawer .dgrip { display: none; }
 .rows .r.click { cursor: pointer; }
 .rows .r.click:hover { background: var(--surface0); }
 .rows .r .m { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* a repository: its tasks after its name, wrapping when they are many */
+.rows .r.repo .m { white-space: normal; }
+.rows .r.repo .rtasks { margin-left: 10px; }
+.rows .r.repo .rtask { margin-right: 10px; cursor: pointer; white-space: nowrap; }
+.rows .r.repo .rtask:hover { text-decoration: underline; }
 .note { margin: 8px 0; }
 .note .who { color: var(--fg-dim); font-size: 12px; }
 .note .msg { white-space: pre-wrap; }

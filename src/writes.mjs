@@ -52,6 +52,18 @@ const inRepo = (dir) => {
   return repoCache.get(dir);
 };
 
+// where secrets live (credentials, keys, tools' logins): a write there is recorded without
+// its content, which is neither kept nor shared (docs/team-plans.md, Secrets)
+const SECRET_DIRS = ['.ssh', '.aws', '.azure', '.kube', '.docker', '.gnupg', '.config', '.claude', '.codex', '.copilot', '.pi', '.gemini', '.local/share', '.password-store', '.terraform.d', '.vault-token'];
+const SECRET_NAME = /^(?:\.env(?:\..*)?|\.envrc|\.npmrc|\.yarnrc(?:\.yml)?|\.pypirc|\.netrc|_netrc|\.git-credentials|\.pgpass|\.my\.cnf|credentials(?:\.json)?|secrets?\.(?:json|ya?ml|toml)|.*\.(?:pem|key|p12|pfx|jks|keystore|kdbx|ppk|asc|gpg)|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?)$/i;
+/** A place where secrets live? */
+export function secretPlace(file) {
+  const f = real(file);
+  const home = real(os.homedir());
+  if (SECRET_NAME.test(path.basename(f))) return true;
+  return SECRET_DIRS.some((d) => within(f, path.join(home, d)));
+}
+
 /** What a written file is: 'code', 'plan', 'scratch' or 'recorded' (`root`: the project's .atf). */
 export function classify(file, root) {
   const f = real(file);
@@ -72,6 +84,13 @@ export function recordWrite({ root, plan, actor, role }, file, { tool = null } =
   try {
     if (!root || !plan || !file || !fs.statSync(file).isFile()) return null;
     if (classify(file, root) !== 'recorded') return null;
+    if (secretPlace(file)) {
+      // that it was written, not what: no content, no hash of it
+      const abs = real(file);
+      const data = { path: abs, size: fs.statSync(file).size, stored: false, withheld: 'secret place', ...(tool ? { tool } : {}) };
+      transact(root, plan, resolveActor({ id: actor, role }), () => [{ type: 'plan.file', data }]);
+      return data;
+    }
     const buf = fs.readFileSync(file);
     const sha = crypto.createHash('sha256').update(buf).digest('hex');
     const abs = real(file);

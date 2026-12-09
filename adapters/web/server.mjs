@@ -84,7 +84,7 @@ import { recordedBlob } from '../../src/docsync.mjs';
 import { currentPerson, personName, showPersons } from '../../src/person.mjs';
 import { remoteFromArg } from '../../src/share.mjs';
 import { syncRunning } from '../../src/syncd.mjs';
-import { workspacesOf } from '../../src/workspace.mjs';
+import { repositoriesOf, workspacesOf } from '../../src/workspace.mjs';
 import { startSync } from '../../src/syncd.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -436,7 +436,9 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     const ws = workspacesOf(st, root);
     // whose each actor is (an agent's, a coordinator's: the person it wrote as): whose work a task is
     const persons = Object.fromEntries(Object.values(st.actors ?? {}).filter((x) => x.person).map((x) => [x.id, x.person]));
-    return { me: me?.email ?? null, names, show: showPersons(st, me), shared, workspaces: ws.list, sameRepo: ws.shared, persons };
+    // where its tasks worked (docs/team-plans.md, Repositories), whether each is on this devpod
+    const repositories = repositoriesOf(st, root).map(({ key, ...r }) => r);
+    return { me: me?.email ?? null, names, show: showPersons(st, me), shared, workspaces: ws.list, sameRepo: ws.shared, persons, repositories };
   }
 
   /** `only`: the keys of the plans to send (the others the page has: {key, same: true}). */
@@ -1265,9 +1267,9 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
           } finally {
             close();
           }
-          if (!buf) return json(res, 404, { error: 'written on another devpod; its content is not here yet' });
+          if (!buf) return json(res, 404, { error: 'written on another devpod; its content is not here (not synced yet, or held back there as a possible secret)' });
         }
-        if (!buf) return json(res, 404, { error: v ? 'too big: its content was not kept' : 'no such version' });
+        if (!buf) return json(res, 404, { error: !v ? 'no such version' : v.withheld ? 'written where secrets live: its content was neither kept nor shared' : 'too big: its content was not kept' });
         const binary = buf.subarray(0, 8192).includes(0);
         const name = path.basename(f.path);
         res.writeHead(200, { 'Content-Type': binary ? 'application/octet-stream' : 'text/plain; charset=utf-8', 'Content-Length': buf.length, 'Content-Disposition': `${binary ? 'attachment' : 'inline'}; filename="${name.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name)}`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });

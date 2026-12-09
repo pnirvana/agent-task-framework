@@ -20,22 +20,46 @@ import path from 'node:path';
 import { docsDir, loadPlan, planDir, recordConflicts, transact } from './store.mjs';
 import { syncPlan } from './sync.mjs';
 import { personName } from './person.mjs';
+import { shareCheck } from './secrets.mjs';
 
 const MAX_DOC = 50 * 1024 * 1024; // larger documents stay local (said in the result)
 const stateFile = (root, plan) => path.join(planDir(root, plan), 'docsync.json');
+// held: what was not shared for a secret, or with no gitleaks here (src/secrets.mjs), by key
+// ('doc:<path>' / 'file:<sha>') -> {path, kind, sha, reason, findings?, ts}; allowed: shas
+// its person shared anyway
 const readState = (root, plan) => {
   try {
     const s = JSON.parse(fs.readFileSync(stateFile(root, plan), 'utf8'));
-    return { files: s.files ?? {}, uploaded: new Set(s.uploaded ?? []) };
+    return { files: s.files ?? {}, uploaded: new Set(s.uploaded ?? []), held: s.held ?? {}, allowed: new Set(s.allowed ?? []) };
   } catch {
-    return { files: {}, uploaded: new Set() };
+    return { files: {}, uploaded: new Set(), held: {}, allowed: new Set() };
   }
 };
 const writeState = (root, plan, s) => {
   const f = stateFile(root, plan);
-  fs.writeFileSync(f + '.' + process.pid, JSON.stringify({ files: s.files, uploaded: [...s.uploaded] }, null, 1));
+  fs.writeFileSync(f + '.' + process.pid, JSON.stringify({ files: s.files, uploaded: [...s.uploaded], held: s.held, allowed: [...s.allowed] }, null, 1));
   fs.renameSync(f + '.' + process.pid, f);
 };
+
+/** What this devpod holds back from a shared plan (not shared: a secret, no gitleaks): a list. */
+export function heldOf(root, plan) {
+  return Object.values(readState(root, plan).held).sort((a, b) => (a.ts || '').localeCompare(b.ts || ''));
+}
+
+/**
+ * Share a held document or recorded write anyway (its person decided it is no secret): by
+ * its path (a document's, in the folder; a recorded write's, as recorded). Its current
+ * version only: changed, it is checked again. Returns the entry, or null.
+ */
+export function shareAnyway(root, plan, p) {
+  const s = readState(root, plan);
+  const want = String(p).replace(/^docs\//, '');
+  const h = Object.values(s.held).find((x) => x.path === want || x.path === p || x.rel === p || x.rel === want);
+  if (!h || h.reason === 'no-gitleaks') return h ?? null; // not checked at all: not on a word (secret_scan opts in)
+  s.allowed.add(h.sha);
+  writeState(root, plan, s);
+  return h;
+}
 const shaOf = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 
 /** The documents folder's files: path (relative to it, '/'-separated) -> {abs, mtime, size}. */
@@ -66,10 +90,32 @@ function scan(dir) {
 /** A cheap signature of the documents folder (names, sizes, times): changed when a file is. */
 export function docsSignature(root, plan) {
   const f = scan(docsDir(root, plan));
-  return Object.keys(f)
-    .sort()
-    .map((k) => `${k}:${f[k].size}:${f[k].mtime}`)
-    .join('|');
+  let allowed = 0; // shared anyway: synced at once too
+  try {
+    allowed = JSON.parse(fs.readFileSync(stateFile(root, plan), 'utf8')).allowed?.length ?? 0;
+  } catch {}
+  return (
+    Object.keys(f)
+      .sort()
+      .map((k) => `${k}:${f[k].size}:${f[k].mtime}`)
+      .join('|') + `#${allowed}`
+  );
+}
+
+/** May `buf` go up? Held (recorded in s.held under `key`) when not: false. */
+function mayShare(s, key, buf, sha, what) {
+  if (s.allowed.has(sha)) {
+    delete s.held[key];
+    return true;
+  }
+  if (s.held[key]?.sha === sha && s.held[key].reason !== 'no-gitleaks') return false; // checked already
+  const no = shareCheck(buf);
+  if (!no) {
+    delete s.held[key];
+    return true;
+  }
+  s.held[key] = { ...what, sha, ...no, ts: s.held[key]?.sha === sha ? s.held[key].ts : new Date().toISOString() };
+  return false;
 }
 
 /**
@@ -92,13 +138,18 @@ async function saveLocal(root, plan, remote, actor, s) {
     const sha = shaOf(buf);
     if (known?.sha === sha) {
       s.files[p] = { sha, mtime: f.mtime, size: f.size }; // touched, not changed
+      delete s.held[`doc:${p}`];
       continue;
     }
+    // checked for secrets first: held back here, in its person's Needs you, until it is clean
+    // or they share it anyway (its last shared version stays the others')
+    if (!mayShare(s, `doc:${p}`, buf, sha, { path: p, kind: 'doc' })) continue;
     await remote.putBlob(sha, buf);
     s.uploaded.add(sha);
     events.push({ type: 'plan.doc_saved', data: { path: p, sha, size: buf.length, base: known?.sha ?? null } });
     s.files[p] = { sha, mtime: f.mtime, size: f.size };
   }
+  for (const k of Object.keys(s.held)) if (k.startsWith('doc:') && !now[k.slice(4)]) delete s.held[k]; // deleted: nothing held
   for (const [p, known] of Object.entries(s.files)) {
     if (now[p] || !known.sha) continue;
     events.push({ type: 'plan.doc_deleted', data: { path: p, base: known.sha } });
@@ -111,7 +162,9 @@ async function saveLocal(root, plan, remote, actor, s) {
       if (!v.stored || s.uploaded.has(v.sha)) continue;
       const blob = path.join(planDir(root, plan), 'files', v.sha);
       if (!fs.existsSync(blob)) continue; // written on another devpod: it uploaded it
-      await remote.putBlob(v.sha, fs.readFileSync(blob));
+      const buf = fs.readFileSync(blob);
+      if (!mayShare(s, `file:${v.sha}`, buf, v.sha, { path: f.path, ...(f.rel ? { rel: f.rel } : {}), kind: 'recorded' })) continue;
+      await remote.putBlob(v.sha, buf);
       s.uploaded.add(v.sha);
     }
   if (events.length) transact(root, plan, actor, () => events);
@@ -164,6 +217,7 @@ async function applyRemote(root, plan, remote, s, me) {
     if ((latest.deleted && !known) || (!latest.deleted && latest.sha === known)) continue;
     // changed here since the last sync: saved first (the next round), then looked at again
     const local = now[p];
+    if (local && s.held[`doc:${p}`]) continue; // held back here: its person settles it first
     if (local && s.files[p] && (local.mtime !== s.files[p].mtime || local.size !== s.files[p].size)) continue;
     if (!local && known) continue; // deleted here: saved as a delete first
     if (latest.base === known || !known) {

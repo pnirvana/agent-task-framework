@@ -52,6 +52,10 @@ export const USER_TEMPLATE = `# ATF: your own settings (atf config shows the fil
 # token_command = "az account get-access-token --resource-type oss-rdbms --query accessToken -o tsv"
 #                                 # prints the password: run again for every connection
 # ssl = "verify-full"             # or "require" (TLS without checking the certificate)
+# What you share is checked for secrets first, by gitleaks (required) and ATF's own patterns;
+# without gitleaks, documents and recorded writes stay on this devpod unless you choose:
+# secret_scan = "patterns"        # ATF's own patterns alone (fewer secrets recognised)
+# secret_patterns = ['corp\\.internal', 'XYZ-[0-9a-f]{32}']   # the team's own, on top (regexes)
 
 [web]
 # theme = "macchiato"   # the cockpit's default (a browser can pick its own): macchiato, mocha,
