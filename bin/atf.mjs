@@ -1620,11 +1620,16 @@ const commands = {
     }
     if (sub === 'check') {
       // the first contact: who the database says you are, how far it is, whether it tells of new events
-      const s = pg.pgSettings({ host: FLAGS.host, port: FLAGS.port, database: FLAGS.database, user: FLAGS.user, ssl: FLAGS.ssl });
       const steps = [];
       const step = (ok, what) => (steps.push({ ok, what }), process.stdout.write(FLAGS.json ? '' : `${ok ? green('✓') : red('✗')} ${what}\n`));
-      let c = null;
+      let s = null;
       try {
+        s = pg.pgSettings({ host: FLAGS.host, port: FLAGS.port, database: FLAGS.database, user: FLAGS.user, ssl: FLAGS.ssl });
+      } catch (e) {
+        step(false, e.message); // not set up yet: the secret scan is still said below
+      }
+      let c = null;
+      if (s) try {
         let t0 = Date.now();
         const token = await pg.fetchToken(s);
         step(true, `token_command printed a token (${token.length} characters, ${Date.now() - t0} ms)`);
@@ -1653,7 +1658,8 @@ const commands = {
       if (mode === 'gitleaks') step(true, `gitleaks ${gitleaksVersion()}: documents, recorded writes and events are checked for secrets (gitleaks and ATF's own patterns)`);
       else if (mode === 'patterns') step(true, `no gitleaks; you chose ATF's own patterns alone (secret_scan = "patterns"): fewer secrets are recognised`);
       else step(false, 'gitleaks is not installed: documents and recorded writes stay on this devpod, not shared (install gitleaks, or choose ATF\'s own patterns alone: [team] secret_scan = "patterns")');
-      const bad = (Array.isArray(s.secret_patterns) ? s.secret_patterns : []).filter((x) => {
+      const own = pg.teamConfig().secret_patterns;
+      const bad = (Array.isArray(own) ? own : []).filter((x) => {
         try {
           new RegExp(x);
           return false;
@@ -1662,6 +1668,7 @@ const commands = {
         }
       });
       if (bad.length) step(false, `[team] secret_patterns: not a regular expression: ${bad.join(', ')}`);
+      if (Array.isArray(own) && own.length - bad.length > 0) step(true, `your team's own patterns: ${own.length - bad.length}, checked too`);
       if (FLAGS.json) return out({ ok: steps.every((x) => x.ok), steps });
       process.exitCode = steps.every((x) => x.ok) ? 0 : 1;
       return;

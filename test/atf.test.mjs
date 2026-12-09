@@ -2255,6 +2255,24 @@ test('coordinator name: $ATF_ACTOR, else [coordinator] name in your settings, el
   assert.throws(() => checkChange('user', { path: ['coordinator', 'name'], value: 'B.A.' }), /a name/);
 });
 
+test('settings: the team (shared plans): its Postgres, the login command, the secret scan, the team\'s own patterns; atf team check says it all', async () => {
+  const { checkChange, SETTINGS } = await import('../src/settings.mjs');
+  const team = SETTINGS.filter((s) => s.path[0] === 'team').map((s) => s.path[1]);
+  assert.deepEqual(team, ['host', 'port', 'database', 'user', 'token_command', 'ssl', 'secret_scan', 'secret_patterns', '$check']);
+  assert.equal(checkChange('user', { path: ['team', 'token_command'], value: 'az account get-access-token' }), 'az account get-access-token');
+  assert.equal(checkChange('user', { path: ['team', 'secret_scan'], value: 'patterns' }), 'patterns');
+  assert.throws(() => checkChange('user', { path: ['team', 'secret_scan'], value: 'none' }), /one of gitleaks, patterns/);
+  assert.deepEqual(checkChange('user', { path: ['team', 'secret_patterns'], value: [' corp\\.internal ', 'XYZ-[0-9a-f]{32}', 'corp\\.internal'] }), ['corp\\.internal', 'XYZ-[0-9a-f]{32}']);
+  assert.throws(() => checkChange('user', { path: ['team', 'secret_patterns'], value: ['ok', 'broken('] }), /not a regular expression: broken\(/);
+  assert.throws(() => checkChange('user', { path: ['team', '$check'], value: 'x' }), /not a setting/);
+  // nothing set up yet: atf team check says what is missing, and still how secrets are checked
+  const a = sandbox();
+  const r = JSON.parse(execFileSync('node', [ATF, 'team', 'check', '--json'], { cwd: a.dir, env: { ...a.env, ATF_GITLEAKS: path.join(a.dir, 'no-gitleaks'), ATF_SECRET_SCAN: '' } }).toString());
+  assert.equal(r.ok, false);
+  assert.match(r.steps[0].what, /no host/);
+  assert.match(r.steps.at(-1).what, /gitleaks is not installed: documents and recorded writes stay on this devpod/);
+});
+
 test('atf-web: what it starts gets no herdr variables (atf-web may run in a herdr pane)', async () => {
   const saved = { ...process.env };
   Object.assign(process.env, { HERDR_ENV: '1', HERDR_PANE_ID: 'w1:p7', HERDR_SOCKET_PATH: '/tmp/x.sock' });

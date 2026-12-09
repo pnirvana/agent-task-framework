@@ -1048,6 +1048,19 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         const t = fullTask(root, url.searchParams.get('plan'), url.searchParams.get('task'));
         return t ? json(res, 200, t) : json(res, 404, { error: 'no such task' });
       }
+      case 'GET /api/team-check': {
+        // Settings › Team › Check: atf team check, as it says (the saved settings)
+        const r = await new Promise((resolve) =>
+          execFile(process.execPath, [ATF_CLI, 'team', 'check', '--json'], { env: process.env, timeout: 90_000 }, (err, out, errOut) => {
+            try {
+              resolve(JSON.parse(out));
+            } catch {
+              resolve({ ok: false, steps: [{ ok: false, what: String(errOut || err?.message || 'no answer').trim().replace(/^atf: /, '') }] });
+            }
+          }),
+        );
+        return json(res, 200, r);
+      }
       case 'GET /api/settings': {
         const root = q.scope === 'project' ? known(q.root) : null;
         return json(res, 200, settingsView(q.scope, root));

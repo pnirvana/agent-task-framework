@@ -302,7 +302,10 @@ named by its path, which means nothing on another devpod.
   dependency to fetch through the company's npm repository; one connection and a few
   statements need none of a library's optimizations. A push is one round trip
   (`atf_push`: lock, number, stamp the person, store, notify). `atf team setup` prints
-  the schema (once per team), `atf team check` tries a devpod's access.
+  the schema (once per team), `atf team check` tries a devpod's access. atf-web has
+  it all under Settings › Yours › Team (shared plans): the server, the login, the login
+  command, TLS, what happens without gitleaks, the team's own secret patterns, and a
+  Check button that runs `atf team check`.
 - **Conflicts are shown, not resolved:** two devpods changing the same item while out of
   sync (both start T4; one marks done what the other just blocked), two people's or one
   person's on two devpods (a cancel undone by a start), keep both events in the

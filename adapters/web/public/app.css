@@ -601,6 +601,12 @@ dialog.dlg .field:focus { outline: none; border-color: var(--accent); }
 .settings .srow { display: grid; grid-template-columns: minmax(150px, 220px) minmax(0, 1fr) 90px; gap: 2px 14px; align-items: center; padding: 7px 0; }
 .settings .srow > label { color: var(--fg); }
 .settings .srow .ctl { display: flex; align-items: center; gap: 6px; min-width: 0; }
+/* a list, one per line (your team's own secret patterns) */
+.settings .srow textarea.field.lines { width: 100%; font-family: var(--mono, monospace); resize: vertical; }
+/* Team › Check: what atf team check said, step by step */
+.settings ul.checks { list-style: none; margin: 2px 0 8px; padding: 0 0 0 4px; font-size: 12px; }
+.settings ul.checks li.ok { color: var(--green, #a6da95); }
+.settings ul.checks li.err { color: var(--red, #ed8796); }
 .settings .srow .help { grid-column: 1 / -1; color: var(--fg-dim); font-size: 12px; padding-left: calc(min(220px, 30%) + 14px); }
 .settings .src { font-size: 11px; color: var(--fg-dim); text-align: right; }
 .settings .src.s-set, .settings .src.s-this-browser-s, .settings .src.s-this-browser-s-own { color: var(--blue); }
