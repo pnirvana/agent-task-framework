@@ -65,7 +65,11 @@ no other host, so it works through the one SSH tunnel.
 - **Kinds**: everything `kubectl api-resources` lists for the context (CRDs too), by name,
   plural, short name or alias: `:po`, `:pods`, `:deploy`, `:sts`, `:svc`, `:ing`, `:cm`,
   `:sec`, `:job`, `:cj`, `:ev`, `:no`, `:pv`, `:pvc`, `:crd`, `:certificates.cert-manager.io`.
-  `:` completes as you type. A kind the user may not list or watch says so in the table.
+  `:` completes as you type, the word after it too (Tab, ↑ ↓, ⏎ takes the one picked): a
+  kind's namespace (`:deploy kube-⇥`; the recent ones first, `-A`; the namespaces' names
+  when the role may list them, else the recent ones and any name typed), a context (`:ctx`,
+  `:tab`). `:ns <name>` goes into that namespace (as k9s), with the kind shown before (pods
+  after the namespaces' list). A kind the user may not list or watch says so in the table.
 - **Columns per kind** for the usual kinds, as k9s shows them (pods: ready, status,
   restarts, age, IP, node; deployments: ready, up-to-date, available, age; services: type,
   cluster IP, external IP, ports; nodes: status, roles, version, CPU / memory capacity;

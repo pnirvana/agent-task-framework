@@ -700,7 +700,7 @@ export default function mount(host, atf) {
   function openCmd(mode) {
     cmdMode = mode;
     cmd.querySelector('.k8-cmd-p').textContent = mode;
-    cmdHint.textContent = mode === ':' ? 'a kind, ctx, ns; then a namespace (all: -A)' : view()?.type === 'table' ? 'text · !text: without · -l a=b: label selector · failing' : 'find in the text (⏎ next)';
+    cmdHint.textContent = mode === ':' ? 'a kind, ctx, ns; then a namespace (all: -A) · tab completes' : view()?.type === 'table' ? 'text · !text: without · -l a=b: label selector · failing' : 'find in the text (⏎ next)';
     cmdIn.value = mode === '/' && view()?.type === 'table' ? view().filter : '';
     cmdIn.placeholder = '';
     cmd.classList.add('on');
@@ -716,20 +716,62 @@ export default function mount(host, atf) {
     if (v?.type === 'table') v.table.el.focus({ preventScroll: true });
     else if (v?.type === 'text') v.body.focus({ preventScroll: true });
   }
-  let picks = [];
+  let picks = []; // [{value, meta}]
   let pick = 0;
-  function complete() {
-    picks = [];
+  // the namespaces of a context, for completing `:pods kube-` (listed if the role may; 30 s)
+  const nsNames = new Map();
+  async function namespacesOf(ctx) {
+    const c = nsNames.get(ctx);
+    if (c && Date.now() - c.at < 30_000) return c.names;
+    const r = await atf.fetch(`rows?${qs({ ctx, res: 'namespaces', ns: '', since: 0, wait: 0 })}`).catch(() => null);
+    let names = r?.state === 'live' || r?.upsert?.length ? r.upsert.map((x) => x.name) : null;
+    // a watch just started answers empty: once more, a moment later
+    if (r && !names?.length && r.state !== 'error') {
+      await sleep(600);
+      const r2 = await atf.fetch(`rows?${qs({ ctx, res: 'namespaces', ns: '', since: 0, wait: 0 })}`).catch(() => null);
+      names = r2?.upsert?.map((x) => x.name) || null;
+    }
+    nsNames.set(ctx, { at: Date.now(), names: names || [] });
+    return names || [];
+  }
+  const CTX_WORDS = ['ctx', 'context', 'contexts'];
+  /** What the word after `:<kind> ` can be: namespaces (recent first, -A), or contexts. */
+  async function argChoices(w) {
+    if (CTX_WORDS.includes(w)) return S.contexts.map((c) => ({ value: c.name, meta: c.readOnly ? 'context · read-only' : 'context' }));
+    if (w === 'tab') return S.contexts.filter((c) => tabOf(c.name) < 0).map((c) => ({ value: c.name, meta: 'context, in a new tab' }));
+    const r = S.resources && resolveKind(S.resources, w);
+    if (!r || (r.namespaced === false && r.kind !== 'Namespace')) return [];
+    const recent = S.kept.recent?.[S.ctx] || [];
+    const all = await namespacesOf(S.ctx);
+    const names = [...new Set([...recent, ...all.sort()])];
+    return [...(r.kind === 'Namespace' ? [] : [{ value: '-A', meta: 'all namespaces' }]), ...names.map((n) => ({ value: n, meta: recent.includes(n) ? 'namespace · recent' : 'namespace' }))];
+  }
+  let completeGen = 0;
+  async function complete() {
+    const my = ++completeGen;
+    let next = [];
     if (cmdMode === ':') {
-      const w = cmdIn.value.trim().toLowerCase();
-      if (!/\s/.test(w)) {
-        const extra = ['ctx', 'contexts', 'ns', 'namespaces'];
-        const words = [...new Set([...extra, ...S.words.keys()])].filter((x) => x.startsWith(w)).sort((a, b) => a.length - b.length || a.localeCompare(b));
-        picks = words.slice(0, 8);
+      const raw = cmdIn.value.replace(/^\s+/, '').toLowerCase();
+      const m = raw.match(/^(\S+)\s+(\S*)$/);
+      if (!/\s/.test(raw)) {
+        const extra = [...CTX_WORDS.slice(0, 2), 'ns', 'namespaces', 'tab', 'close'];
+        const words = [...new Set([...extra, ...S.words.keys()])].filter((x) => x.startsWith(raw)).sort((a, b) => a.length - b.length || a.localeCompare(b));
+        next = words.slice(0, 8).map((x) => ({ value: x, meta: S.words.get(x) ? `${S.words.get(x).kind}${S.words.get(x).group ? ` · ${S.words.get(x).group}` : ''}` : CTX_WORDS.includes(x) ? 'contexts' : x === 'tab' ? 'a context in a new tab' : x === 'close' ? 'close this tab' : 'namespaces' }));
+      } else if (m) {
+        const [, w, a] = m;
+        const choices = await argChoices(w);
+        if (my !== completeGen) return; // typed on meanwhile
+        next = choices
+          .filter((c) => c.value.toLowerCase().startsWith(a) || (a && c.value.toLowerCase().includes(a)))
+          .sort((x, y) => (y.value.toLowerCase().startsWith(a) ? 1 : 0) - (x.value.toLowerCase().startsWith(a) ? 1 : 0))
+          .slice(0, 10)
+          .map((c) => ({ ...c, value: `${w} ${c.value}` }));
+        if (next.length === 1 && next[0].value.toLowerCase() === raw.trim()) next = [];
       }
     }
+    picks = next;
     pick = 0;
-    cmdList.replaceChildren(...picks.map((p, i) => el('button', { class: i === pick ? 'cur' : '', onmousedown: (e) => (e.preventDefault(), (cmdIn.value = p), runCmd()) }, p, el('span', { class: 'meta' }, S.words.get(p) ? ` ${S.words.get(p).kind}${S.words.get(p).group ? ` · ${S.words.get(p).group}` : ''}` : p.startsWith('c') ? ' contexts' : ' namespaces'))));
+    cmdList.replaceChildren(...picks.map((p, i) => el('button', { class: i === pick ? 'cur' : '', onmousedown: (e) => (e.preventDefault(), (cmdIn.value = p.value), runCmd()) }, p.value.split(' ').at(-1), el('span', { class: 'meta' }, ` ${p.meta}`))));
     cmdList.hidden = !picks.length || !cmdIn.value.trim();
     if (cmdMode === '/' && view()?.type === 'table') setFilter(view(), cmdIn.value.startsWith('-l') ? view().filter : cmdIn.value);
   }
@@ -743,7 +785,8 @@ export default function mount(host, atf) {
     }
     if (e.key === 'Tab' && picks.length) {
       e.preventDefault();
-      cmdIn.value = picks[pick] + ' ';
+      const v = picks[pick].value;
+      cmdIn.value = v.includes(' ') ? v : `${v} `; // a kind: then its namespace
       return complete();
     }
     if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && picks.length) {
@@ -754,7 +797,10 @@ export default function mount(host, atf) {
     }
     if (e.key === 'Enter') {
       e.preventDefault();
-      if (picks.length && cmdMode === ':' && !cmdIn.value.includes(' ') && !S.words.has(cmdIn.value.trim()) && !['ctx', 'contexts', 'ns', 'namespaces'].includes(cmdIn.value.trim())) cmdIn.value = picks[pick];
+      // a word not complete: the one picked (`:depl` deployments, `:ns kube-` kube-system)
+      const typed = cmdIn.value.trim();
+      const exact = picks.some((p) => p.value.toLowerCase() === typed.toLowerCase()) || (!typed.includes(' ') && (S.words.has(typed) || ['ctx', 'contexts', 'context', 'ns', 'namespaces', 'tab', 'close'].includes(typed)));
+      if (picks.length && cmdMode === ':' && !exact) cmdIn.value = picks[pick].value;
       runCmd();
     }
   });
@@ -788,6 +834,15 @@ export default function mount(host, atf) {
     if (!S.resources) return atf.toast(`${S.ctx || 'no context'} is not open yet`, true);
     const r = resolveKind(S.resources, w);
     if (!r) return atf.toast(`no kind ${w} in ${S.ctx}`, true);
+    // :ns xyz goes into it (as k9s): the kind shown before, there (pods after the namespaces' list)
+    if (r.kind === 'Namespace' && arg) {
+      const before = S.stack[0]?.type === 'table' && !S.stack[0].res.local && S.stack[0].res.namespaced !== false ? S.stack[0].res : resolveKind(S.resources, S.kept.kind?.[S.ctx] || 'pods');
+      const k = before && before.kind !== 'Namespace' && before.namespaced !== false ? before : resolveKind(S.resources, 'pods');
+      const ns = arg === '-A' || arg === 'all' ? '' : arg;
+      setNs(ns);
+      startBadge();
+      return openTable(k, { ns, root: true });
+    }
     let ns = nsOf();
     if (arg) {
       ns = arg === '-A' || arg === 'all' ? '' : arg;
@@ -1359,7 +1414,7 @@ export default function mount(host, atf) {
   });
   function help() {
     const rows = [
-      [':', 'a kind (pods, deploy, svc, ing, cm, sec, ev, no, crd, … any kind), ctx, ns; then a namespace or -A'],
+      [':', 'a kind (pods, deploy, svc, ing, cm, sec, ev, no, crd, … any kind), ctx, ns; then a namespace or -A (tab completes them: :ns kube-⇥, :deploy -A, :ctx name)'],
       ['/', 'a filter: text · !text (without it) · -l a=b (a label selector) · failing'],
       ['j k ↑ ↓ pgup pgdn home end', 'move'],
       ['⏎', 'drill down: workload › pods › containers › logs; a namespace, a context: use it'],

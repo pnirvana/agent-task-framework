@@ -209,7 +209,8 @@ leave it in each.
   (each a menu or a link back). **Live tables**: watched, not polled; a row keeps its place
   when it changes, a new one slides into its sorted place without moving what you read, a
   deleted one stays a moment struck through. Keys (in the table): `:` a kind (`:pods`,
-  `:deploy kube-system`, `:svc`, `:ev`, `:ctx`, `:ns`, any kind or CRD; `-A` all
+  `:deploy kube-system`, `:svc`, `:ev`, `:ctx`, `:ns kube-system` straight into it, any kind or CRD;
+  Tab completes the kind, then its namespace or the context; `-A` all
   namespaces), `/` a filter (`!text` without, `-l a=b` a label selector, `failing`), `⏎`
   drill down (deployment › pods › containers › logs), `esc` up the trail, `[` / `]` back /
   forward through what was shown (as k9s), `d` describe, `y` YAML (`m`
