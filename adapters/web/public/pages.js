@@ -136,6 +136,10 @@ function modelFact(t, agent) {
 }
 
 function taskPage(tab, p) {
+  // long lists show their newest first; "show all N" shows the rest (kept while the page is open)
+  tab.all ??= {};
+  const shown = (list, key, n) => (tab.all[key] ? list : list.slice(0, n));
+  const more = (total, key, n) => (total > n && !tab.all[key] ? h('p', { class: 'meta' }, h('a', { onclick: () => ((tab.all[key] = true), ctx.refreshTab(tab)) }, `show all ${total}`)) : '');
   const st = p.st;
   const t = ctx.taskFull(p, tab.task); // with its history, notes, artifacts
   if (!t) return h('div', { class: 'page' }, h('h1', {}, tab.task), h('p', { class: 'meta' }, 'This task is gone from the plan.'));
@@ -196,20 +200,22 @@ function taskPage(tab, p) {
     out.push(
       sec(
         'Artifacts',
-        h('div', { class: 'rows' }, [...arts].reverse().slice(0, 12).map((a) => {
+        h('div', { class: 'rows' }, shown([...arts].reverse(), 'arts', 12).map((a) => {
           const rel = ['file', 'log'].includes(a.kind) ? inProject(a.git?.path ?? a.ref) : null;
           const link = a.kind === 'url' || a.kind === 'pr' ? h('a', { href: a.ref, target: '_blank', rel: 'noopener' }, a.ref) : rel ? h('a', { onclick: () => ctx.openFile(p, rel) }, a.ref) : a.ref;
           return h('div', { class: 'r' }, h('span', { class: 'dim' }, a.kind), h('span', { class: 'm' }, link, a.description ? h('span', { class: 'dim' }, ` — ${first(a.description, 100)}`) : ''), h('span', { class: 'dim' }, ago(a.ts)));
         })),
+        more(arts.length, 'arts', 12),
       ),
     );
   if (t.notes?.length) out.push(sec('Notes', ...notes(t.notes)));
-  const hist = [...(t.history ?? [])].reverse().slice(0, 15);
+  const hist = shown([...(t.history ?? [])].reverse(), 'hist', 15);
   if (hist.length)
     out.push(
       sec(
         'History',
         h('div', { class: 'rows' }, hist.map((x) => h('div', { class: 'r' }, h('span', { class: 'dim mono' }, new Date(x.ts).toLocaleTimeString()), h('span', { class: 'm' }, h('b', {}, x.actor), ' ', x.type === 'status' ? h('span', { class: `s-${x.to}` }, `→ ${String(x.to).replace('_', ' ')}`) : x.type, x.message ? h('span', { class: 'dim' }, `  ${first(x.message, 140)}`) : x.percent != null ? h('span', { class: 'dim' }, `  ${x.percent}%`) : x.assignee ? h('span', { class: 'dim' }, `  ${x.assignee}`) : ''), h('span', { class: 'dim' }, `${ago(x.ts)} ago`)))),
+        more(t.history?.length ?? 0, 'hist', 15),
       ),
     );
   return h('div', { class: 'page' }, out);

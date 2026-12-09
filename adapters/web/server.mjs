@@ -316,11 +316,11 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     for (const [tid, j] of Object.entries(now)) if (old[tid] !== j) tasks[tid] = st.tasks[tid];
     return { st: { ...st, tasks }, delta: seq, removed: Object.keys(old).filter((tid) => !(tid in now)) };
   }
-  /** One task in full, for its page: the last of its history and artifacts (runs: /api/live). */
+  /** One task in full, for its page: all its history and artifacts (runs: /api/live). */
   function fullTask(root, id, tid) {
     const t = plan(root, id).tasks[tid];
     if (!t) return null;
-    return { ...t, history: t.history.slice(-200), history_total: t.history.length, artifacts: t.artifacts.filter((a) => !a.live && !a.cmd && !RUN_KINDS.has(a.kind)).slice(-100), artifacts_total: t.artifacts.length };
+    return { ...t, history_total: t.history.length, artifacts: t.artifacts.filter((a) => !a.live && !a.cmd && !RUN_KINDS.has(a.kind)), artifacts_total: t.artifacts.length };
   }
   function repoOf(root) {
     if (!repoCache.has(root)) {
