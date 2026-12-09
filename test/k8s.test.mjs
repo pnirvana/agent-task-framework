@@ -207,6 +207,15 @@ test('k8s kube: contexts, every call names its context, signing in with a device
   assert.equal((await g.kube.ready('aks-prod-1')).length, RES.length, 'the next try opens it (a cluster that was unreachable recovers by itself)');
   assert.equal(g.kube.status('aks-prod-1').status, 'ready');
 
+  // an older kubectl (before 1.30): api-resources has no -o json; the wide table instead
+  const old = fake({
+    fail: [{ match: 'api-resources -o json', stderr: 'error: --output json is not available' }],
+    wide: 'NAME          SHORTNAMES   APIVERSION   NAMESPACED   KIND         VERBS\npods          po           v1           true         Pod          [get list watch delete]\ndeployments   deploy       apps/v1      true         Deployment   [get list watch patch]\n',
+  });
+  const kinds = await old.kube.ready('dev');
+  assert.deepEqual(kinds.map((x) => [x.name, x.group, x.version]), [['pods', '', 'v1'], ['deployments', 'apps', 'v1']], 'read from the wide table');
+  assert.equal(old.kube.status('dev').status, 'ready');
+
   // what runs in a terminal: built here, from checked names
   const k = createKube({ settings: () => ({ kubectl: 'kubectl', kubeconfig: '/k/config', path: '/opt/kubelogin/bin' }), env: { PATH: '/usr/bin' } });
   assert.deepEqual(k.argv.logs({ ctx: 'dev', ns: 'demo', pod: 'a', container: 'app', tail: 50 }).argv, ['kubectl', '--kubeconfig=/k/config', '--context=dev', 'logs', '-n', 'demo', '-f', '--tail=50', '-c', 'app', 'a']);

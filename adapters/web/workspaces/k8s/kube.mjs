@@ -214,8 +214,11 @@ export function createKube({ settings = () => ({}), env = process.env, log = () 
         return JSON.parse(r.out).resources.map((x) => ({ name: x.name, singularName: x.singularName || '', group: x.group || '', version: x.version, kind: x.kind, namespaced: !!x.namespaced, shortNames: x.shortNames || [], verbs: x.verbs || [] }));
       } catch {}
     }
-    // an older kubectl (no -o json): the wide table, read by its header's columns
-    if (r.code && /unknown|invalid|output format/i.test(r.err) && !/Unauthorized|Forbidden|connect/i.test(r.err)) {
+    // an older kubectl (before 1.30: "error: --output json is not available"): the wide table,
+    // read by its header's columns. Any failure but signing in, a refusal or no connection
+    // (those the wide table would only repeat)
+    const why = classify(r.err).kind;
+    if (r.code && !['signin', 'unauthorized', 'az', 'missing', 'forbidden', 'unreachable'].includes(why)) {
       const t = await run(['api-resources', '-o', 'wide'], { ctx, timeout: 60_000, onErr });
       if (!t.code) return parseWide(t.out);
       fail(t, 'api-resources');

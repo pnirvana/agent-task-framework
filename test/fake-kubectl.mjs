@@ -42,6 +42,7 @@ async function main() {
   }
   const [cmd, ...more] = rest;
   if (cmd === 'config') return out(sc.config);
+  if (cmd === 'api-resources' && more.includes('wide')) return process.stdout.write(sc.wide || '');
   if (cmd === 'api-resources') return out({ kind: 'APIResourceList', resources: sc.resources });
   if (cmd === 'describe') return process.stdout.write(sc.describe || `Name: ${more[1]}\n`);
   if (cmd === 'auth') return process.stdout.write(`${sc.cani?.[`${more[1]} ${more[2]}`] || 'yes'}\n`);
