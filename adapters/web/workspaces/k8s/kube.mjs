@@ -13,7 +13,7 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import os from 'node:os';
-import { deviceCode, resKey, isName } from './kinds.mjs';
+import { deviceCode, resKey, isName, HELM } from './kinds.mjs';
 
 const tilde = (p) => (p === '~' ? os.homedir() : String(p || '').startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : String(p || ''));
 
@@ -42,18 +42,18 @@ const firstLine = (s) =>
     .map((l) => l.trim())
     .filter((l) => l && !/^(I|W)\d{4} /.test(l)) // klog's info and warning lines
     .at(-1)
-    ?.replace(/^error: /, '')
+    ?.replace(/^error: /i, '')
     .replace(/^Error from server \((\w+)\): /, '$1: ')
     .slice(0, 400) || '';
 
 /**
- * The cluster, through kubectl. `settings()`: {kubectl, kubeconfig, path} (read on every
- * call: a change in Settings applies at once).
+ * The cluster, through kubectl (and helm, for what changes a Helm release). `settings()`:
+ * {kubectl, helm, kubeconfig, path} (read on every call: a change in Settings applies at once).
  */
 export function createKube({ settings = () => ({}), env = process.env, log = () => {} } = {}) {
   const conf = () => {
     const s = settings() || {};
-    return { bin: tilde(s.kubectl) || 'kubectl', kubeconfig: tilde(s.kubeconfig), extra: String(s.path || '').split(/[\s:,]+/).filter(Boolean).map(tilde) };
+    return { bin: tilde(s.kubectl) || 'kubectl', helm: tilde(s.helm) || 'helm', kubeconfig: tilde(s.kubeconfig), extra: String(s.path || '').split(/[\s:,]+/).filter(Boolean).map(tilde) };
   };
   /** kubectl's environment: atf-web's, with the folders of the `path` setting first. */
   const childEnv = () => {
@@ -68,12 +68,20 @@ export function createKube({ settings = () => ({}), env = process.env, log = () 
     return [...(kubeconfig ? [`--kubeconfig=${kubeconfig}`] : []), ...(ctx ? [`--context=${ctx}`] : [])];
   };
 
-  /** Runs kubectl to its end: {code, out, err}. `onErr(text so far)` while it runs (a device code). */
-  function run(args, { ctx = null, timeout = 60_000, onErr = null } = {}) {
+  /** helm's: the kubeconfig (when set), the context (helm's own flag). */
+  const helmHead = (ctx) => {
+    const { kubeconfig } = conf();
+    return [...(kubeconfig ? [`--kubeconfig=${kubeconfig}`] : []), ...(ctx ? [`--kube-context=${ctx}`] : [])];
+  };
+  const notFound = (bin, key) => `${bin}: not found (Settings › Kubernetes › ${key})`;
+
+  /** Runs kubectl (helm: `helm`) to its end: {code, out, err}. `onErr(text so far)` while it runs (a device code). */
+  function run(args, { ctx = null, timeout = 60_000, onErr = null, helm = false } = {}) {
+    const bin = helm ? conf().helm : conf().bin;
     return new Promise((resolve) => {
       let p;
       try {
-        p = spawn(conf().bin, [...head(ctx), ...args], { env: childEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
+        p = spawn(bin, [...(helm ? helmHead(ctx) : head(ctx)), ...args], { env: childEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
       } catch (e) {
         return resolve({ code: 127, out: '', err: e.message });
       }
@@ -86,7 +94,7 @@ export function createKube({ settings = () => ({}), env = process.env, log = () 
         if (err.length > 1 << 20) err = err.slice(-(1 << 19));
         onErr?.(err);
       });
-      p.on('error', (e) => (err += `\n${e.code === 'ENOENT' ? `${conf().bin}: not found (Settings › Kubernetes › kubectl)` : e.message}`));
+      p.on('error', (e) => (err += `\n${e.code === 'ENOENT' ? notFound(bin, helm ? 'helm' : 'kubectl') : e.message}`));
       p.on('close', (code) => (t && clearTimeout(t), resolve({ code: code ?? 1, out: Buffer.concat(out).toString('utf8'), err })));
     });
   }
@@ -115,7 +123,7 @@ export function createKube({ settings = () => ({}), env = process.env, log = () 
       onErr?.(err);
     });
     const done = new Promise((resolve) => {
-      p.on('error', (e) => (err += `\n${e.code === 'ENOENT' ? `${conf().bin}: not found (Settings › Kubernetes › kubectl)` : e.message}`));
+      p.on('error', (e) => (err += `\n${e.code === 'ENOENT' ? notFound(conf().bin, 'kubectl') : e.message}`));
       p.on('close', (code) => (buf.trim() && onLine(buf), resolve({ code: code ?? 1, err })));
     });
     return { stop: () => p.kill('SIGTERM'), done };
@@ -174,10 +182,14 @@ export function createKube({ settings = () => ({}), env = process.env, log = () 
     g.status = g.status === 'ready' ? 'ready' : 'pending'; // a refresh of a ready one stays ready meanwhile
     g.promise = (async () => {
       try {
-        const res = await discover(ctx, (err) => {
-          const dc = deviceCode(err);
-          if (dc) g.signin = dc;
-        });
+        // the Helm releases too (`:helm`): read from secrets, a kind of atf-web's
+        const res = [
+          ...(await discover(ctx, (err) => {
+            const dc = deviceCode(err);
+            if (dc) g.signin = dc;
+          })),
+          HELM,
+        ];
         Object.assign(g, { status: 'ready', signin: null, error: null, hint: null, kind: null, resources: res, at: Date.now() });
         return res;
       } catch (e) {
@@ -306,8 +318,8 @@ export function createKube({ settings = () => ({}), env = process.env, log = () 
   }
 
   // ---------------------------------------------------------------- changing (the routes ask first: the page did)
-  const changed = async (args, ctx, what) => {
-    const r = await run(args, { ctx, timeout: 120_000 });
+  const changed = async (args, ctx, what, helm = false) => {
+    const r = await run(args, { ctx, timeout: 120_000, helm });
     if (r.code) fail(r, what);
     return { ok: true, message: r.out.trim() };
   };
@@ -315,6 +327,9 @@ export function createKube({ settings = () => ({}), env = process.env, log = () 
   const remove = (ctx, res, ns, names, { force = false } = {}) => changed(['delete', resKey(res), ...names, ...nsArgs(res, ns), '--wait=false', ...(force ? ['--grace-period=0', '--force'] : [])], ctx, 'delete');
   const scale = (ctx, res, ns, name, replicas) => changed(['scale', resKey(res), name, ...nsArgs(res, ns), `--replicas=${replicas}`], ctx, 'scale');
   const restart = (ctx, res, ns, name) => changed(['rollout', 'restart', `${resKey(res)}/${name}`, ...nsArgs(res, ns)], ctx, 'rollout restart');
+  // Helm releases: helm itself (it runs the chart's hooks, keeps the history); `rev` 0: the one before
+  const rollback = (ctx, ns, name, rev = 0) => changed(['rollback', name, ...(rev ? [String(rev)] : []), '-n', ns], ctx, 'helm rollback', true);
+  const uninstall = (ctx, ns, names) => changed(['uninstall', ...names, '-n', ns], ctx, 'helm uninstall', true);
 
   // ---------------------------------------------------------------- programs in a terminal (sessions)
   /** The program (argv) and environment for a terminal of atf-web's session daemon. */
@@ -345,7 +360,7 @@ export function createKube({ settings = () => ({}), env = process.env, log = () 
     signin: ({ ctx, exec }) => (exec?.command === 'kubelogin' && exec.login === 'azurecli' ? { argv: ['az', 'login', '--use-device-code'], env: prog(ctx, []).env } : prog(ctx, ['auth', 'can-i', 'get', 'pods'])),
   };
 
-  return { run, contexts, ready, unready, status, retry, gate, list, watch, object, raw, describe, eventsOf, logTail, can, remove, scale, restart, argv, apiPath, classify, isName };
+  return { run, contexts, ready, unready, status, retry, gate, list, watch, object, raw, describe, eventsOf, logTail, can, remove, scale, restart, rollback, uninstall, argv, apiPath, classify, isName };
 }
 
 /** `kubectl api-resources -o wide` (an older kubectl): columns by the header's positions. */

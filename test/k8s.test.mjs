@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WS = path.join(HERE, '..', 'adapters', 'web', 'workspaces', 'k8s');
@@ -190,7 +191,8 @@ test('k8s kube: contexts, every call names its context, signing in with a device
   assert.deepEqual(f.kube.status('dev'), { status: 'pending', signin: { url: 'https://microsoft.com/devicelogin', code: 'ABCD-1234' }, error: null, kind: null });
   f.touch('signed');
   const [res] = await Promise.all([p, p2]);
-  assert.equal(res.length, RES.length);
+  assert.equal(res.length, RES.length + 1, "discovery's kinds, and the Helm releases");
+  assert.equal(res.at(-1).name, 'helm');
   assert.equal(f.kube.status('dev').status, 'ready');
   assert.equal(f.kube.status('dev').signin, null, 'signed in: no code shown');
   const calls = f.log().filter((a) => a.includes('api-resources'));
@@ -204,7 +206,7 @@ test('k8s kube: contexts, every call names its context, signing in with a device
   await assert.rejects(g.kube.ready('aks-prod-1'), /kubelogin is not found/);
   assert.equal(g.kube.status('aks-prod-1').kind, 'missing');
   g.write({}); // kubelogin installed (or the path setting fixed)
-  assert.equal((await g.kube.ready('aks-prod-1')).length, RES.length, 'the next try opens it (a cluster that was unreachable recovers by itself)');
+  assert.equal((await g.kube.ready('aks-prod-1')).length, RES.length + 1, 'the next try opens it (a cluster that was unreachable recovers by itself)');
   assert.equal(g.kube.status('aks-prod-1').status, 'ready');
 
   // an older kubectl (before 1.30): api-resources has no -o json; the wide table instead
@@ -213,7 +215,7 @@ test('k8s kube: contexts, every call names its context, signing in with a device
     wide: 'NAME          SHORTNAMES   APIVERSION   NAMESPACED   KIND         VERBS\npods          po           v1           true         Pod          [get list watch delete]\ndeployments   deploy       apps/v1      true         Deployment   [get list watch patch]\n',
   });
   const kinds = await old.kube.ready('dev');
-  assert.deepEqual(kinds.map((x) => [x.name, x.group, x.version]), [['pods', '', 'v1'], ['deployments', 'apps', 'v1']], 'read from the wide table');
+  assert.deepEqual(kinds.map((x) => [x.name, x.group, x.version]), [['pods', '', 'v1'], ['deployments', 'apps', 'v1'], ['helm', '', 'v1']], 'read from the wide table');
   assert.equal(old.kube.status('dev').status, 'ready');
 
   // what runs in a terminal: built here, from checked names
@@ -312,6 +314,94 @@ test('k8s watches: forbidden and expired sign-ins say so; the token expired: the
   }, 'forbidden');
   assert.equal(r.kind, 'forbidden');
   assert.match(r.error, /cannot list resource "secrets"/);
+  W2.close();
+});
+
+// ---------------------------------------------------------------- Helm releases
+/** A Helm release secret, as Helm 3 and 4 write it (the release: JSON, gzipped, base64; base64 again as secret data). */
+const relSecret = (name, rev, status, { ns = 'demo', chart = 'web', ver = '1.0.0', app = '2.0', config = {} } = {}) => {
+  const rel = { name, namespace: ns, version: rev, info: { status, first_deployed: t(7200), last_deployed: t(3600 - rev * 60), description: `${status} ${rev}`, notes: 'Open it at http://web' }, chart: { metadata: { name: chart, version: ver, appVersion: app } }, config, manifest: '---\nkind: Deployment\nmetadata:\n  name: web\n' };
+  const inner = zlib.gzipSync(Buffer.from(JSON.stringify(rel))).toString('base64');
+  return { kind: 'Secret', type: 'helm.sh/release.v1', metadata: { name: `sh.helm.release.v1.${name}.v${rev}`, namespace: ns, uid: `s-${name}-${rev}`, labels: { owner: 'helm', name, status, version: String(rev) }, resourceVersion: '1', creationTimestamp: t(3600) }, data: { release: Buffer.from(inner).toString('base64') } };
+};
+
+test('k8s helm: releases read from their secrets, the newest revision each; its history; status, values, manifest; rollback and uninstall by helm', async () => {
+  const S = '/api/v1/namespaces/demo/secrets';
+  const other = { kind: 'Secret', metadata: { name: 'plain', namespace: 'demo', uid: 's-plain', labels: {} }, data: {} };
+  const values = { replicas: 2, db: { password: 'hunter2', host: 'db' }, apiKey: 'k' };
+  const f = fake({
+    lists: { [S]: { rv: '5', items: [relSecret('web', 1, 'superseded'), relSecret('web', 2, 'deployed', { config: values }), relSecret('db', 1, 'failed', { chart: 'postgres', ver: '12.1.0', app: '16' }), other] } },
+    objects: { [`${S}/sh.helm.release.v1.web.v2`]: relSecret('web', 2, 'deployed', { config: values }) },
+    watches: {
+      [S]: [
+        // an upgrade: a new revision, pending, then deployed (the one before superseded); db uninstalled
+        [{ sleep: 100 }, { ev: { type: 'ADDED', object: relSecret('web', 3, 'pending-upgrade', { ver: '1.1.0' }) } }, { sleep: 100 }, { ev: { type: 'MODIFIED', object: relSecret('web', 3, 'deployed', { ver: '1.1.0' }) } }, { ev: { type: 'MODIFIED', object: relSecret('web', 2, 'superseded') } }, { ev: { type: 'DELETED', object: relSecret('db', 1, 'failed') } }, { hold: true }],
+      ],
+    },
+  });
+  assert.equal(K.resolveKind([...RES, K.HELM], 'helm'), K.HELM);
+  assert.equal(K.resolveKind([...RES, K.HELM], 'hm'), K.HELM);
+  const flux = { name: 'helmreleases', singularName: 'helmrelease', group: 'helm.toolkit.fluxcd.io', version: 'v2', kind: 'HelmRelease', namespaced: true, verbs: ['list', 'watch'], shortNames: ['hr'] };
+  assert.equal(K.resolveKind([...RES, flux, K.HELM], 'helmrelease'), flux, "a Flux HelmRelease stays Flux's");
+  assert.deepEqual(K.columnsOf(flux).map((c) => c.id), ['name', 'age'], "and has a custom resource's columns");
+
+  const W = createWatches({ kube: f.kube, coalesceMs: 30, timeout: 3000, backoff: [50] });
+  const spec = { ctx: 'dev', res: K.HELM, ns: 'demo' };
+  const r = await W.poll(spec, { since: 0 });
+  assert.equal(r.state, 'live');
+  assert.deepEqual(r.cols.map((c) => c.id), ['name', 'rev', 'status', 'chart', 'app', 'updated']);
+  const cells = (rows) => rows.map((x) => [x.uid, ...x.cells.slice(0, 4), x.state]).sort();
+  assert.deepEqual(cells(r.upsert), [['demo/db', 'db', 1, 'failed', 'postgres-12.1.0', 'err'], ['demo/web', 'web', 2, 'deployed', 'web-1.0.0', 'ok']], 'a row per release: its newest revision');
+  assert.equal(r.upsert.find((x) => x.name === 'db').failing, true);
+  assert.deepEqual(r.upsert.find((x) => x.name === 'web').drill, { res: 'helm', view: 'history', sel: 'name=web', ns: 'demo', title: 'web' });
+  const listed = f.log().find((a) => a.join(' ').includes('/secrets') && !a.join(' ').includes('watch=1'));
+  assert.match(listed.join(' '), /labelSelector=owner%3Dhelm/, "only Helm's secrets are listed");
+  const done = await until(async () => {
+    const x = await W.poll(spec, { since: r.rev, wait: 0 });
+    return x.remove.length && x.upsert.some((y) => y.cells[2] === 'deployed') ? x : null;
+  }, 'the upgrade');
+  assert.deepEqual(cells(done.upsert), [['demo/web', 'web', 3, 'deployed', 'web-1.1.0', 'ok']]);
+  assert.deepEqual(done.remove, ['demo/db'], 'its last revision gone: the release goes');
+
+  // its history: a row per revision, newest first
+  const h = await W.poll({ ...spec, sel: 'name=web', view: 'history' }, { since: 0 });
+  assert.deepEqual(h.cols.map((c) => c.id), ['rev', 'updated', 'status', 'chart', 'app', 'description']);
+  assert.deepEqual(h.upsert.map((x) => [x.uid, x.rev, x.drill ?? null]).sort(), [['s-web-1', 1, null], ['s-web-2', 2, null]]);
+  W.close();
+
+  // the routes: status, values (what looks secret hidden), manifest; rollback, uninstall by helm
+  const atf = stubAtf({ read_only: 'aks-*', helm: FAKE });
+  const W2 = createWatches({ kube: f.kube, coalesceMs: 20, timeout: 1000 });
+  const R = routesOf(atf, { kube: createKube({ settings: () => atf.settings(), env: { ...process.env, FAKE_K8S: f.dir } }), watches: W2 });
+  const hist = await R['GET rows']({ ctx: 'dev', res: 'helm', ns: 'demo', sel: 'name=web', view: 'history', since: '0' });
+  assert.equal(hist.cols[0].id, 'rev', 'the history view, asked by name');
+  const st = (await R['GET text']({ ctx: 'dev', res: 'helm', ns: 'demo', name: 'web', mode: 'describe', rev: '2' })).text;
+  assert.match(st, /^NAME: web\nNAMESPACE: demo\nREVISION: 2\nSTATUS: deployed\nCHART: web-1.0.0\n/);
+  assert.match(st, /NOTES:\nOpen it at http:\/\/web/);
+  const v = (await R['GET text']({ ctx: 'dev', res: 'helm', ns: 'demo', name: 'web', mode: 'values' })).text;
+  assert.match(v, /replicas: 2\n/);
+  assert.match(v, /password: "•••"/);
+  assert.match(v, /host: db\n/);
+  assert.match(v, /apiKey: "•••"/);
+  assert.match((await R['GET text']({ ctx: 'dev', res: 'helm', ns: 'demo', name: 'web', mode: 'values', rev: '2', reveal: '1' })).text, /password: hunter2/);
+  assert.match((await R['GET text']({ ctx: 'dev', res: 'helm', ns: 'demo', name: 'web', mode: 'manifest', rev: '2' })).text, /^---\nkind: Deployment/);
+  await assert.rejects(R['GET text']({ ctx: 'dev', res: 'helm', ns: 'demo', name: 'web', mode: 'values', rev: '-1' }), /not a revision/);
+  assert.match((await R['GET excerpt']({ ctx: 'dev', res: 'helm', ns: 'demo', name: 'web', rev: '2' })).text, /STATUS: deployed/);
+  assert.doesNotMatch((await R['GET excerpt']({ ctx: 'dev', res: 'helm', ns: 'demo', name: 'web', rev: '2' })).text, /hunter2/, 'an excerpt: never its values');
+  const can = await R['GET can']({ ctx: 'dev', res: 'helm', ns: 'demo' });
+  assert.equal(can.delete, true);
+  assert.ok(f.log().some((a) => a.join(' ') === '--context=dev auth can-i delete secrets -n demo'), "may I: its secrets'");
+
+  await R['POST helm']({}, { ctx: 'dev', op: 'rollback', ns: 'demo', name: 'web', rev: 1 });
+  assert.deepEqual(f.log().at(-1), ['--kube-context=dev', 'rollback', 'web', '1', '-n', 'demo']);
+  await R['POST helm']({}, { ctx: 'dev', op: 'rollback', ns: 'demo', name: 'web' });
+  assert.deepEqual(f.log().at(-1), ['--kube-context=dev', 'rollback', 'web', '-n', 'demo'], 'no revision: the one before');
+  await R['POST helm']({}, { ctx: 'dev', op: 'uninstall', ns: 'demo', names: ['web', 'db'] });
+  assert.deepEqual(f.log().at(-1), ['--kube-context=dev', 'uninstall', 'web', 'db', '-n', 'demo']);
+  await assert.rejects(R['POST helm']({}, { ctx: 'dev', op: 'uninstall', ns: 'demo', names: ['--all'] }), /not a Kubernetes name/);
+  await assert.rejects(R['POST helm']({}, { ctx: 'aks-prod-1', op: 'rollback', ns: 'demo', name: 'web' }), /read-only/);
+  await assert.rejects(R['POST helm']({}, { ctx: 'dev', op: 'upgrade', ns: 'demo', name: 'web' }), /rollback or uninstall/);
+  await assert.rejects(R['POST delete']({}, { ctx: 'dev', res: 'helm', ns: 'demo', names: ['web'] }), /uninstalled/);
   W2.close();
 });
 

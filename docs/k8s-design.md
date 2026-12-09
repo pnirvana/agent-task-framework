@@ -110,7 +110,41 @@ and scroll as you left them.
 | node | the pods on it | field selector `spec.nodeName` |
 | pod | its containers (init containers too): image, ready, state, restarts, ports | the pod's own spec and status |
 | container | its logs (§4) | |
+| a Helm release (§3a) | its history: a row per revision | its secrets, label `name=<release>` |
 | configmap, secret, anything else | describe | |
+
+### 3a. Helm releases
+
+`:helm` (also `:hm`, `:charts`, `:releases`, as k9s) lists the Helm releases, as
+`helm list` does: one row per release, its newest revision (namespace, name, revision,
+status, chart, app version, updated). A failed release is red (and failing), a pending
+one yellow. They are not a kind of the API: Helm 3 and 4 keep each revision in a secret of
+the release's namespace (type `helm.sh/release.v1`, labels `owner=helm`, `name`, `status`,
+`version`; the release itself JSON, gzipped, base64). k9s reads them with Helm's Go library;
+atf-web reads the same secrets with kubectl, and decodes them on the server
+(`helm.mjs`). So:
+
+- **Live, as any table:** the secrets are listed and watched (`labelSelector=owner=helm`);
+  an upgrade shows as it goes (pending-upgrade, then deployed, the one before superseded).
+  The rows keep only what they show; values and manifests are read when opened.
+- **A role that may list secrets** is needed (helm needs the same); without, the table
+  says so.
+- **`⏎` the history**: a row per revision, newest first, with its description ("Upgrade
+  complete", "Rollback to 1", why it failed).
+- **`d` status** (as `helm status`: the dates, the description, the chart's notes), **`v`
+  values** (the values set at install or upgrade, as `helm get values`; what looks like a
+  secret, by its key: password, secret, token, key, credential, cert, auth, is hidden, `x`
+  shows it), **`m` manifest** (as `helm get manifest`). From the releases' table: the newest
+  revision; from the history: that revision.
+- **Changing a release is helm's** (it runs the chart's hooks, keeps the history): **`r`
+  roll back** (the releases' table: to the revision before; the history: to the one under
+  the cursor) and **`ctrl+d` uninstall** (the marked releases, or the one under the cursor)
+  run `helm rollback` / `helm uninstall` with `--kube-context` (Settings › Kubernetes ›
+  helm). Asked first as any change (§5), refused in read-only contexts; offered when the
+  role may change secrets there.
+- **Not here:** install and upgrade (they need a chart and values: a terminal's work),
+  releases kept in ConfigMaps (`HELM_DRIVER=configmap`), Helm 2.
+- **Asking** (`a`) about a release sends its status, never its values.
 
 ## 4. Describe, YAML, logs, shells, edit
 
@@ -311,11 +345,12 @@ cursor or an open menu):
 | Key | Default | |
 |---|---|---|
 | `kubectl` | `kubectl` | the program (a path, if not on PATH) |
+| `helm` | `helm` | the program that rolls back and uninstalls Helm releases (§3a; listing them needs no helm) |
 | `kubeconfig` | (empty: kubectl's own, `$KUBECONFIG` or `~/.kube/config`) | |
 | `contexts` | `*` | the contexts listed: names or globs, separated by spaces |
 | `read_only` | (none) | contexts where nothing is changed: globs |
 | `confirm_name` | `*prod*` | contexts where a destructive action asks to type the name |
-| `path` | (none) | folders added to PATH for kubectl and its plugins (kubelogin, az), if atf-web's PATH lacks them |
+| `path` | (none) | folders added to PATH for kubectl, helm and their plugins (kubelogin, az), if atf-web's PATH lacks them |
 | `log_tail` | `200` | lines of log shown at first |
 | `badge` | `failing` | the tab's badge: failing pods (§5a), or `off` |
 
@@ -343,6 +378,7 @@ In the table (it has the keyboard: it takes these keys itself, so the frame's
 | `?` | all of K8s' keys | `c` | copy the name |
 | `[` / `]` | back / forward through what was shown, as k9s | `{` / `}` | the previous / next tab |
 | `:tab <ctx>` | a context in a new tab | `:close` | close the tab |
+| `:helm` | Helm releases (§3a): `⏎` history, `d` status, `v` values, `m` manifest | `r` / `ctrl+d` | roll back / uninstall a release (helm; asks first) |
 
 **`esc` goes up, `[ ]` go back and forth.** Each tab keeps a history of what it showed (as
 k9s' `[` `]`): opening a kind, a namespace, drilling down each add a place, with the trail it
@@ -365,6 +401,7 @@ adapters/web/workspaces/k8s/
   server.mjs       routes: contexts, resources, rows (long poll), describe, yaml, delete,
                    scale, restart, logs, shell, edit, state
   watches.mjs      list + watch, shared, revisions, restarts
+  helm.mjs         Helm releases: their secrets decoded (rows, status, values, manifest)
   kube.mjs         the cluster: kubectl (the one module to change for in-cluster)
   k8s.css
 ```
@@ -412,6 +449,8 @@ adapters/web/workspaces/k8s/
   in the box.
 - Excerpts go to a task as a note, for now.
 - No port-forward.
+- Helm releases (`:helm`) read from their secrets with kubectl, live; helm only to roll back
+  and uninstall.
 - The tab has a badge: failing pods (§5a).
 - AKS with kubelogin must work (§6a). kubectl on the Mac was upgraded (1.37, Homebrew) for
   trying things; the design needs nothing newer than what AKS supports.
