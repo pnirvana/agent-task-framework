@@ -32,7 +32,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { TERMINAL, HUMAN, attentionFor, launchPlan, focusesOf } from './core.mjs';
+import { TERMINAL, HUMAN, attentionFor, launchPlan, focusesOf, holdWithParts, partsSaid } from './core.mjs';
 import { listPlanIds, loadPlan, transact, skillInstalled, resolveActor, hasLiveWaiter } from './store.mjs';
 import { resolveAgentDef, piArgsForAgent } from './agents.mjs';
 import { SKILL_DIR, buildPrompt, coordinatorPrompt } from './prompts.mjs';
@@ -436,7 +436,10 @@ export function launchCoordinator({ backend, root, planId, fresh = false, kind, 
   const name = ft ? focusCoordinator(s, root, ft.id) : coordinatorFor(s, root);
   if (ft && s.shared && !ft.holder && !dryRun) {
     if (!me) throw new Error('ATF does not know who you are (git user.email): a shared plan\'s task is taken by a person');
-    transact(root, planId, { id: HUMAN, role: 'human' }, () => [{ type: 'task.held', task: ft.id, data: { holder: me } }]);
+    // with its parts nobody holds: coordinating it is running all of it
+    const held = holdWithParts(s, ft.id, me);
+    transact(root, planId, { id: HUMAN, role: 'human' }, () => held.events);
+    say(`${ft.id} is yours now${partsSaid(held)}`);
     s = loadPlan(root, planId);
   }
   const ses = ft ? s.sessions?.[name] ?? null : s.session;

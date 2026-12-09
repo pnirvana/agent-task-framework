@@ -4782,14 +4782,21 @@ test('a shared plan: one person holds a task; only their coordinator handles it;
   assert.match(runFail(['start', 'T1']).error, /nobody's yet: someone takes it first/);
   const part = run(['add', 'Fee table', '--parent', 'T1'], greg).task.id;
   assert.equal(loadPlan(root, id).tasks[part].holder, null);
-  // a coordinator takes a nobody's task for its person; its parts are taken on their own
-  assert.match(runFail(['take', 'T1']).error, /only when they told you to/, 'never without being told');
-  run(['take', 'T1', '--relay', 'take the fees for me']);
-  st = loadPlan(root, id);
-  assert.equal(st.tasks.T1.history.findLast((x) => x.type === 'held').relayed?.quote, 'take the fees for me');
-  assert.deepEqual([st.tasks.T1.holder, st.tasks[part].holder], ['lead@example.test', null]);
+  // a coordinator takes a nobody's task for its person, with its parts nobody holds;
+  // a part someone took already stays theirs (said)
+  const part2 = run(['add', 'Fee rounding', '--parent', 'T1'], greg).task.id;
   run(['take', part, '--relay', 'I do the fee table'], greg);
   assert.equal(loadPlan(root, id).tasks[part].holder, 'greg@example.test');
+  assert.match(runFail(['take', 'T1']).error, /only when they told you to/, 'never without being told');
+  const took = run(['take', 'T1', '--relay', 'take the fees for me']);
+  assert.deepEqual([took.parts, took.others], [[part2], { [part]: 'greg@example.test' }]);
+  st = loadPlan(root, id);
+  assert.equal(st.tasks.T1.history.findLast((x) => x.type === 'held').relayed?.quote, 'take the fees for me');
+  assert.deepEqual([st.tasks.T1.holder, st.tasks[part].holder, st.tasks[part2].holder], ['lead@example.test', 'greg@example.test', 'lead@example.test']);
+  assert.equal(st.tasks[part2].history.findLast((x) => x.type === 'held').with, 'T1');
+  // T1's coordinator is told whose the parts inside it are that are not its person's
+  const { coordinatorPrompt: focusPrompt } = await import('../src/prompts.mjs');
+  assert.match(focusPrompt(st, 'new', 'hannibal-t1', 'lead@example.test', 'T1'), new RegExp(`Inside T1, ${part.replace('.', '\\.')} is greg's`));
 
   // only the holder's coordinator handles it; adding to it stays open
   assert.match(runFail(['start', 'T1'], greg).error, /T1 is .*'s: only their coordinator handles it/);

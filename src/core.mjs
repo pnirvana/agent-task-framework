@@ -368,7 +368,7 @@ function foldInto(plan, events) {
         const by = ev.actor?.person ?? null;
         // taken from someone (not given away by them): theirs to know
         t.taken = from && from !== t.holder && by !== from ? { from, by, ts: ev.ts, seq: ev.seq } : null;
-        t.history.push({ ...entry, type: 'held', holder: t.holder, from });
+        t.history.push({ ...entry, type: 'held', holder: t.holder, from, ...(d.with ? { with: d.with } : {}) });
         break;
       }
       case 'task.updated':
@@ -744,6 +744,28 @@ export function pendingPermissions(plan, now = Date.now()) {
  * Inside task `focus`'s subtree: the task itself or one of its parts, at any depth
  * (docs/team-plans.md, A coordinator's focus).
  */
+/**
+ * A task taken or given, with its parts nobody holds (docs/team-plans.md, Who holds it): its
+ * holder shapes and runs all of it. Parts someone else holds stay theirs (`others`: [id,
+ * holder]); finished ones are left as they are. Given to nobody: the task alone.
+ */
+export function holdWithParts(st, tid, holder, data = {}) {
+  const below = st.order.filter((id) => (st.tasks[id].path ?? []).includes(tid) && !TERMINAL.has(st.tasks[id].status));
+  const parts = holder ? below.filter((id) => !st.tasks[id].holder) : [];
+  const others = holder ? below.filter((id) => st.tasks[id].holder && st.tasks[id].holder !== holder).map((id) => [id, st.tasks[id].holder]) : [];
+  return {
+    events: [{ type: 'task.held', task: tid, data: { holder, ...data } }, ...parts.map((id) => ({ type: 'task.held', task: id, data: { holder, ...data, with: tid } }))],
+    parts,
+    others,
+  };
+}
+/** "with T4.1, T4.2; T4.3 stays Lea's": what taking a task did to its parts, in words ('' : nothing). */
+export function partsSaid({ parts, others }, name = (x) => x.split('@')[0]) {
+  const bits = [];
+  if (parts.length) bits.push(`with ${parts.length > 4 ? `its ${parts.length} parts nobody held` : parts.join(', ')}`);
+  for (const [id, who] of others) bits.push(`${id} stays ${name(who)}'s`);
+  return bits.length ? ` (${bits.join('; ')})` : '';
+}
 export function inFocus(plan, id, focus) {
   for (let t = plan.tasks[id]; t; t = t.parent ? plan.tasks[t.parent] : null) if (t.id === focus) return true;
   return false;

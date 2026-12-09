@@ -295,6 +295,8 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         const x = {};
         for (const k of LITE) if (t[k] !== undefined) x[k] = t[k];
         x.description = t.description && t.description.length > 300 ? t.description.slice(0, 300) + '…' : t.description;
+        // where a task stands (a coordinator's checkpoint on its focus: the cockpit's card for it)
+        if (t.checkpoint) x.checkpoint = { message: t.checkpoint.message.slice(0, 600), ts: t.checkpoint.ts, actor: t.checkpoint.actor };
         x.artifacts_total = t.artifacts.length;
         x.history_total = t.history.length;
         tasks[tid] = x;
@@ -407,6 +409,8 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       health: open ? healthOf(lv, root, id, st) : {},
       coordinator: { id: att.coord.id, live: att.coord.live, away: att.coord.away },
       agents: agentsOf(root, id),
+      // its coordinators, with the task each is set to (its focus) and whose each is
+      coordinators: Object.values(st.actors ?? {}).filter((a) => a.role === 'coordinator').map((a) => ({ id: a.id, focus: a.focus ?? null, person: a.person ?? null })),
       team: teamOf(root, id, st),
     };
   }

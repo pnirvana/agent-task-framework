@@ -27,6 +27,8 @@ import {
   notHeldBy,
   inFocus,
   focusesOf,
+  holdWithParts,
+  partsSaid,
 } from '../src/core.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -173,7 +175,9 @@ Tasks (coordinator)
                                         coordinator starts, reviews, approves or ends it).
                                         A coordinator gives only what its person holds
   atf take <task> [--relay "<their words>"]
-                                        you hold it now (taken from someone: they are told).
+                                        you hold it now (taken from someone: they are told),
+                                        with its parts nobody holds (others' stay theirs;
+                                        giving it gives them too).
                                         A coordinator: only when its person told it to
                                         (--relay, required), and only a nobody's task
 
@@ -1782,15 +1786,18 @@ const commands = {
     const to = pos[1] === 'nobody' || pos[1] === '-' ? null : resolvePerson(pos[1]);
     if (to && !String(to).includes('@')) die(`a person (an email, or a name ATF knows), not ${pos[1]}`);
     const me = currentPerson(root)?.email ?? null;
+    let gave = { parts: [], others: [] };
     const { state } = transact(root, planId, actor, (st) => {
       const t = requireTask(st, pos[0]);
       if (!st.shared) die('only a shared plan has holders: everything here is yours');
       if (actor.role !== 'human' && t.holder !== me) die(`${t.id} is not your person's (${t.holder ? shown(t.holder) : 'nobody'}'s): only its holder gives it away`);
       if (t.holder === to) die(`${t.id} is already ${to ? shown(to) : 'nobody'}'s`);
-      return [{ type: 'task.held', task: t.id, data: { holder: to } }];
+      // with its parts nobody holds, as taking it
+      gave = holdWithParts(st, t.id, to);
+      return gave.events;
     });
     view(state);
-    out({ ok: true, task: state.tasks[pos[0]] }, `${pos[0]} is ${to ? `${shown(to)}'s` : "nobody's"} now`);
+    out({ ok: true, task: state.tasks[pos[0]], parts: gave.parts }, `${pos[0]} is ${to ? `${shown(to)}'s` : "nobody's"} now${partsSaid(gave, shown)}`);
   },
 
   take(pos) {
@@ -1803,17 +1810,20 @@ const commands = {
     if (actor.role === 'coordinator' && !relay) die(`taking a task is your person's decision: only when they told you to, with their words (\`atf take ${pos[0]} --relay "<their words>"\`); else leave it open (they take it in atf-web)`);
     const me = currentPerson(root)?.email;
     if (!me) die('ATF does not know who you are: set git user.email, or [person] in your ATF config');
+    // with its parts nobody holds: its holder shapes and runs all of it (others' stay theirs)
+    let took = { parts: [], others: [] };
     const { state } = transact(root, planId, actor, (st) => {
       const t = requireTask(st, pos[0]);
       if (!st.shared) die('only a shared plan has holders: everything here is yours');
       if (t.holder === me) die(`${t.id} is already ${actor.role === 'human' ? 'yours' : `${shown(me)}'s`}`);
       if (TERMINAL.has(t.status)) die(`${t.id} is already ${t.status}`);
       if (t.holder && actor.role !== 'human') die(`${t.id} is ${shown(t.holder)}'s: taking it over is ${shown(me)}'s own decision (atf-web: Take over, or \`atf take ${t.id}\` in their shell); or ask ${shown(t.holder)} to give it (atf give)`);
-      return [{ type: 'task.held', task: t.id, data: { holder: me, ...(relay ? { relayed: relay } : {}) } }];
+      took = holdWithParts(st, t.id, me, relay ? { relayed: relay } : {});
+      return took.events;
     });
     view(state);
     const t = state.tasks[pos[0]];
-    out({ ok: true, task: t }, `${t.id} is ${actor.role === 'human' ? 'yours' : `${shown(me)}'s`} now${t.taken ? ` (${shown(t.taken.from)} is told)` : ''}`);
+    out({ ok: true, task: t, parts: took.parts, others: Object.fromEntries(took.others) }, `${t.id} is ${actor.role === 'human' ? 'yours' : `${shown(me)}'s`} now${partsSaid(took, shown)}${t.taken ? ` (${shown(t.taken.from)} is told)` : ''}`);
   },
 
   next() {

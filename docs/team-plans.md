@@ -115,8 +115,11 @@ person**, and only that person's coordinator handles it.
   open to the team, not its planner's), unless it is created for someone (`atf add --for
   lea`). A part of a task, its parent's holder: only the holder's coordinator adds parts
   to a held task; anyone adds parts to a nobody's task (planning it, grooming it into
-  pieces), and they are nobody's too. Taking a task does not take its parts: each is
-  taken on its own. (A private plan: everything is its person's.)
+  pieces), and they are nobody's too. Taking a task (Take, `atf take`, or starting its
+  coordinator) takes its parts nobody holds with it, and so does giving it: its holder
+  shapes and runs all of it. A part someone else holds stays theirs, and ATF says so ("T4.2
+  stays Lea's"); a focus coordinator is told which parts inside its task are others'.
+  (A private plan: everything is its person's.)
 - **Handling is the holder's coordinator's alone:** starting its agents, reviewing,
   approving, requesting changes, blocking, cancelling, adding parts. ATF refuses another
   coordinator and says whose it is and what to do instead (a note, a plan
@@ -173,6 +176,19 @@ focus**, as there is one per plan today (Greg working on two topics runs two).
 - **Started** from a task in atf-web (Coordinate it) or `atf coordinate --focus T3`; only
   on a task its person holds, or a nobody's one, taken then. It is named after the task
   (hannibal-t3, hannibal-greg-t3) and resumes its own session.
+- **In the cockpit** (Mine), a task you coordinate looks like a plan does today: a card of
+  its own in In flight (its coordinator, where it stands, its work), in its plan's colour
+  under a one-line header for the plan (how far it is, its coordinator: a click opens it);
+  your work outside them last ("the rest of the plan"). Needs you and the terminals are
+  grouped the same way, and ◎ on the card focuses on that task alone
+  (`?focus=<plan>/T1`). A plan where you coordinate no task stays one card, as a private
+  plan always is. The Plans panel in Mine shows only your part of such a plan: each task
+  you coordinate with its parts, what else you hold there ("Also yours"), and the way to
+  the whole plan. The plan's structure is the Plans panel's in the whole plan: in a shared
+  plan it says whose each task is, ◆ marks a task someone coordinates (yours: a click
+  brings its card), Take on a top-level one nobody has. In flight is what happens now:
+  yours (Mine), or everyone's by person (the whole plan, V), where Needs you tags each item
+  with its top-level task.
 
 ### Coordinators kept current
 

@@ -3,7 +3,7 @@
 // on where the human clicked. v2 (SPEC §12): what the human writes goes to the
 // coordinator, which decides; only approving a review and finishing the human's own
 // tasks take effect directly.
-import { HUMAN, TERMINAL } from './core.mjs';
+import { HUMAN, TERMINAL, holdWithParts, partsSaid } from './core.mjs';
 import { transact, resolveActor, reviewEvents, loadPlan } from './store.mjs';
 import { answerPermission } from './permissions.mjs';
 import { currentPerson } from './person.mjs';
@@ -110,7 +110,10 @@ export function humanAction(root, planId, action, opts = {}, actor = humanActor(
       if (raw === 'me' && !me) return { ok: false, message: 'ATF does not know who you are (git user.email)' };
       if (who && !who.includes('@')) return { ok: false, message: `to whom? a person's email, not ${who}` };
       if (who === t.holder) return { ok: true, message: `${t.id} is already ${who ? (who === me ? 'yours' : `${who.split('@')[0]}'s`) : "nobody's"}` };
-      return write([{ type: 'task.held', task: t.id, data: { holder: who } }], who === me ? `${t.id} is yours now${t.holder ? ` (${t.holder.split('@')[0]} is told)` : ''}` : who ? `${t.id} is ${who.split('@')[0]}'s now` : `${t.id} is nobody's now`);
+      // with its parts nobody holds (docs/team-plans.md): its holder shapes and runs all of it
+      const held = holdWithParts(st, t.id, who);
+      const said = partsSaid(held);
+      return write(held.events, who === me ? `${t.id} is yours now${said}${t.holder ? ` (${t.holder.split('@')[0]} is told)` : ''}` : who ? `${t.id} is ${who.split('@')[0]}'s now${said}` : `${t.id} is nobody's now`);
     }
     case 'taken-seen': {
       const t = needTask();
