@@ -1,6 +1,7 @@
 // Files workspace, server part: the files of a place, a known project (root) or, where the
 // setting allows it (browse_anywhere), any folder (folder: an absolute path). Only inside
-// the place; never into .git or .atf.
+// the place; never into .git or .atf, but for each open plan's documents folder
+// (.atf/plans/<id>/docs: shown at the top of the project as "<title> · plan documents").
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,6 +9,12 @@ import { execFileSync } from 'node:child_process';
 
 const SKIP = new Set(['.git', '.atf', 'node_modules']);
 const MAX_UPLOAD = 50 << 20;
+/** Not to be written or deleted here: .git, and .atf but for what is in a plan's documents folder. */
+const guarded = (rel) => {
+  const parts = rel.split(path.sep);
+  if (parts.includes('.git')) return true;
+  return parts.includes('.atf') && !(parts[0] === '.atf' && parts.length > 4 && parts[1] === 'plans' && parts[3] === 'docs');
+};
 /** A path of the project, symlinks resolved; never outside it. */
 function inside(proj, rel) {
   const base = fs.realpathSync(proj);
@@ -54,6 +61,24 @@ export default function routes(atf) {
     }
     if (!fs.statSync(dir).isDirectory()) throw Object.assign(new Error(`${p.folder} is not a folder`), { status: 400 });
     return { dir, folder: true };
+  };
+  /**
+   * A project's open plans' documents folders (docs/team-plans.md, Documents), those there
+   * are: [{id, title, rel}], rel from the project folder.
+   */
+  const planDocs = (root) => {
+    if (!root) return [];
+    let plans = [];
+    try {
+      plans = atf.plans(root);
+    } catch {
+      return [];
+    }
+    const dir = atf.project(root).dir;
+    return plans
+      .filter((p) => p && !['completed', 'cancelled'].includes(p.status))
+      .map((p) => ({ id: p.id, title: p.title || p.id, rel: path.join('.atf', 'plans', p.id, 'docs') }))
+      .filter((p) => isDir(path.join(dir, p.rel)));
   };
   return {
     /** GET places: what can be browsed besides the projects (home; switched off: browse false). */
@@ -110,7 +135,12 @@ export default function routes(atf) {
       const all = withIgnored === '1';
       const key = `${proj}\0${all}`;
       const hit = lists.get(key);
-      if (hit && Date.now() - hit.at < 5000) return hit.out;
+      // the open plans' documents (in .atf, skipped otherwise): looked at each time, not kept
+      const withDocs = (out) => {
+        const docs = folder ? [] : planDocs(q.root).flatMap((d) => walk(path.join(proj, d.rel), proj, [], true).slice(0, 5000));
+        return docs.length ? { ...out, files: [...docs, ...out.files] } : out;
+      };
+      if (hit && Date.now() - hit.at < 5000) return withDocs(hit.out);
       const git = (args) => execFileSync('git', ['-C', proj, 'ls-files', '-z', ...args], { stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 256 << 20 }).toString().split('\0').filter(Boolean);
       const skip = (f) => f.split('/').some((x) => (all ? x === '.git' || x === '.atf' : SKIP.has(x)));
       let files;
@@ -139,7 +169,7 @@ export default function routes(atf) {
       ign = ign.slice(0, Math.max(0, 100000 - files.length));
       const out = { files: [...files, ...ign], ignored: ign, more: ign.length + files.length >= 100000 };
       lists.set(key, { at: Date.now(), out });
-      return out;
+      return withDocs(out);
     },
     /** GET download?root&path: a file of the project, as a download (inside the project only). */
     'GET download': (q) => {
@@ -161,7 +191,7 @@ export default function routes(atf) {
       const folder = inside(proj, b.dir || '');
       if (!fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory()) throw Object.assign(new Error(`no folder ${b.dir}`), { status: 404 });
       const rel = path.relative(proj, path.join(folder, name));
-      if (rel.split(path.sep).some((x) => x === '.git' || x === '.atf')) throw Object.assign(new Error('not into .git or .atf'), { status: 403 });
+      if (guarded(rel)) throw Object.assign(new Error("not into .git or .atf (a plan's documents folder excepted)"), { status: 403 });
       const data = Buffer.from(String(b.data || ''), 'base64');
       if (data.length > MAX_UPLOAD) throw Object.assign(new Error(`larger than ${MAX_UPLOAD >> 20} MB`), { status: 413 });
       const file = path.join(folder, name);
@@ -188,6 +218,9 @@ export default function routes(atf) {
       const file = path.resolve(fs.realpathSync(proj), rel); // the link itself, not what it points to
       const base = fs.realpathSync(proj);
       if (!file.startsWith(base + path.sep)) throw Object.assign(new Error('outside the project'), { status: 403 });
+      // in .atf only what is in a plan's documents folder, not the folder itself
+      const inAtf = path.relative(base, file).split(path.sep);
+      if (inAtf[0] === '.atf' && !(inAtf.length > 4 && inAtf[1] === 'plans' && inAtf[3] === 'docs')) throw Object.assign(new Error(inAtf.length === 4 && inAtf[3] === 'docs' ? "a plan's documents folder stays: delete what is in it" : "ATF's own files are not deleted here"), { status: 403 });
       // its folder resolved (a symlinked folder pointing elsewhere): still inside the project
       let parent;
       try {
@@ -197,7 +230,7 @@ export default function routes(atf) {
       }
       if (parent !== base && !parent.startsWith(base + path.sep)) throw Object.assign(new Error('outside the project'), { status: 403 });
       const inProj = path.relative(base, file);
-      if (inProj.split(path.sep).some((x) => x === '.git' || x === '.atf')) throw Object.assign(new Error('not in .git or .atf'), { status: 403 });
+      if (guarded(inProj)) throw Object.assign(new Error("not in .git or .atf (a plan's documents folder excepted)"), { status: 403 });
       const st = fs.lstatSync(file, { throwIfNoEntry: false });
       if (!st) throw Object.assign(new Error(`no file ${rel}`), { status: 404 });
       const dir = st.isDirectory();
@@ -244,7 +277,9 @@ export default function routes(atf) {
       const entries = ents
         .map((d) => ({ name: d.name, path: rel(d.name), dir: d.isDirectory() || (d.isSymbolicLink() && isDir(path.join(abs, d.name))), ignored: ignored.has(rel(d.name)) }))
         .sort((a, b) => b.dir - a.dir || a.name.localeCompare(b.name));
-      return { dir: path.relative(proj, abs), entries, more: ents.length >= MAX };
+      // a project's top: each open plan's documents folder first (in .atf, which is not listed)
+      const docs = !dir && q.root ? planDocs(q.root).map((d) => ({ name: `${d.title} · plan documents`, path: d.rel, dir: true, ignored: false, plan: d.id })) : [];
+      return { dir: path.relative(proj, abs), entries: [...docs, ...entries], more: ents.length >= MAX };
     },
   };
 }

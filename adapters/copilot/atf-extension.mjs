@@ -14,7 +14,8 @@ import { fileURLToPath } from 'node:url';
 import { driverInbox } from '../../src/core.mjs';
 import { loadPlan } from '../../src/store.mjs';
 import { harnessWhere } from '../../src/permissions.mjs';
-import { attachLive, attachStatus, permissionsVia } from './live.mjs';
+import { currentPerson, itemForMe } from '../../src/person.mjs';
+import { attachLive, attachStatus, attachWrites, permissionsVia } from './live.mjs';
 
 const ATF_CLI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../bin/atf.mjs');
 const NODE = process.env.ATF_NODE || 'node';
@@ -22,7 +23,7 @@ const LOG = process.env.ATF_COPILOT_LOG; // debugging: a file to log what the ex
 const log = (...a) => LOG && fs.appendFileSync(LOG, `${new Date().toISOString()} ${a.join(' ')}\n`);
 
 // as in adapters/pi/atf.ts
-const KIND_LABEL = { question: 'question', 'your-review': 'review', review: 'review', 'plan-question': 'question', 'plan-reply': 'answered', finished: 'finished', failed: 'failed' };
+const KIND_LABEL = { question: 'question', 'plan-question': 'question', 'your-review': 'review', review: 'review', 'coordinator-question': 'question', 'plan-reply': 'answered', finished: 'finished', failed: 'failed' };
 /** The first sentence of an agent's message (they are asked to lead with one). */
 const firstSentence = (s, max = 110) => {
   const flat = String(s ?? '').replace(/\s+/g, ' ').trim();
@@ -45,6 +46,8 @@ export default async function run({ joinSession }) {
     const perms = self ? permissionsVia(self.where, { coordinator: self.coordinator, log }) : null;
     const s = await joinSession(perms ? { onPermissionRequest: perms.onPermissionRequest } : {});
     perms?.attach(s);
+    // what it writes outside the code: recorded on its plan (src/writes.mjs)
+    if (self) attachWrites(s, self.where, { log });
     if (agent) {
       attachLive(s, { log });
       attachStatus(s, () => ({ root: process.env.ATF_DIR, plan: process.env.ATF_PLAN, actor: process.env.ATF_ACTOR }));
@@ -75,17 +78,20 @@ export default async function run({ joinSession }) {
     if (!arm) return { arm, items: [] };
     try {
       const s = loadPlan(arm.root, arm.plan);
-      const all = driverInbox(s).filter((i) => i.for === 'human' && !(i.kind === 'finished' && busy)); // (busy: it may be adding the next tasks)
+      const me = currentPerson(arm.root);
+      const all = driverInbox(s).filter((i) => itemForMe(i, me) && !(i.kind === 'finished' && busy)); // (busy: it may be adding the next tasks)
       // the plan's own requests (its questions, "finished") are one entry, `plan`: one reply
       // in the chat answers all open plan questions
-      const planIts = all.filter((i) => !i.task);
-      const qs = planIts.filter((i) => i.kind === 'plan-question');
+      // (a plan question, Q2, is an entry of its own, as a task's: /peek Q2)
+      const own = (i) => i.task || i.question;
+      const planIts = all.filter((i) => !own(i));
+      const qs = planIts.filter((i) => i.kind === 'coordinator-question');
       const items = all
-        .filter((i, k) => i.task || k === all.indexOf(planIts[0]))
+        .filter((i, k) => own(i) || k === all.indexOf(planIts[0]))
         .map((i) => {
-          const head = i.task ? i : qs[0] ?? i;
-          const more = !i.task && qs.length > 1 ? ` (+${qs.length - 1} more)` : '';
-          return { id: i.task ?? 'plan', label: KIND_LABEL[head.kind] ?? head.kind, text: firstSentence(head.message ?? (i.task ? s.tasks[i.task]?.title : '')) + more };
+          const head = own(i) ? i : qs[0] ?? i;
+          const more = !own(i) && qs.length > 1 ? ` (+${qs.length - 1} more)` : '';
+          return { id: i.task ?? i.question ?? 'plan', label: KIND_LABEL[head.kind] ?? head.kind, text: firstSentence(head.message ?? (i.task ? s.tasks[i.task]?.title : '')) + more };
         });
       return { arm, title: s.title, items };
     } catch (e) {
@@ -133,6 +139,7 @@ export default async function run({ joinSession }) {
   session = await joinSession({ commands, ...(perms ? { onPermissionRequest: perms.onPermissionRequest } : {}) });
   perms?.attach(session);
   attachStatus(session, readArm);
+  attachWrites(session, readArm, { log }); // what it writes outside the code: recorded on its plan
   log('joined', session.sessionId, 'arm', armFile);
   // the live view of what its background subagents run (SPEC §14): the plan from the env,
   // else the one `atf wait` armed (a coordinator may create its plan after it started)

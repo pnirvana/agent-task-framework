@@ -3,9 +3,11 @@
 // on where the human clicked. v2 (SPEC §12): what the human writes goes to the
 // coordinator, which decides; only approving a review and finishing the human's own
 // tasks take effect directly.
-import { HUMAN, TERMINAL } from './core.mjs';
+import { HUMAN, TERMINAL, holdWithParts, partsSaid } from './core.mjs';
 import { transact, resolveActor, reviewEvents, loadPlan } from './store.mjs';
 import { answerPermission } from './permissions.mjs';
+import { currentPerson } from './person.mjs';
+import { shareAnyway } from './docsync.mjs';
 
 /** The human's identity for writes (frontends write as the human, never as an agent). */
 export const humanActor = () => resolveActor({ id: HUMAN, role: 'human' });
@@ -24,7 +26,7 @@ export function saveCoordinatorHarness(root, planId, { kind, model, thinking }, 
   });
 }
 
-export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'plan-seen', 'finish', 'close-plan', 'reopen-plan', 'pause-plan', 'resume-plan', 'allow', 'deny'];
+export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'plan-seen', 'finish', 'close-plan', 'reopen-plan', 'pause-plan', 'resume-plan', 'allow', 'deny', 'answer-question', 'question-for', 'drop-question', 'task-for', 'hold', 'taken-seen', 'resolve-conflict', 'share-anyway'];
 
 /**
  * Do `action` on plan `planId` as the human. Returns {ok, message} (message: what to tell
@@ -41,6 +43,18 @@ export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'plan-seen', 
  *   allow      {id, session?}    an agent's permission request (src/permissions.mjs): it may run it
  *                                 (session: what the request names, for the rest of its session)
  *   deny       {id, message?}    it may not (the message: why, for the record)
+ *   answer-question {id, message}  a plan question (Q2): answered (docs/team-plans.md)
+ *   question-for {id, for}       who it is for: an email, `human` (you), or null (nobody's)
+ *   drop-question {id, message}  it no longer needs an answer (the message: why)
+ *   task-for   {task, for}       a team task (atf add --team), or a person's: for a
+ *                                 person (email, `human`), or nobody's again (null; team ones)
+ *   hold       {task, for}       a shared plan: who holds the task (only their coordinator
+ *                                 handles it): `me` (take it over), a person's email (give
+ *                                 it), or null (nobody's)
+ *   taken-seen {task}            you saw that someone took your task over: off "needs you"
+ *   resolve-conflict {id, message?}  a conflict (C1, src/sync.mjs): checked, settled
+ *   share-anyway {id}            a document or recorded write held back as a possible secret
+ *                                 (src/secrets.mjs; id: its path): no secret, shared as it is
  */
 export function humanAction(root, planId, action, opts = {}, actor = humanActor()) {
   const text = String(opts.message ?? '').trim();
@@ -81,6 +95,71 @@ export function humanAction(root, planId, action, opts = {}, actor = humanActor(
     case 'deny':
       if (!opts.id) return { ok: false, message: 'which request?' };
       return answerPermission(root, planId, String(opts.id), action, { by: actor, source: 'atf', message: text || null, session: action === 'allow' && !!opts.session });
+    case 'answer-question': {
+      const q = st.fquestions?.[String(opts.id ?? '')];
+      if (!q) return { ok: false, message: opts.id ? `unknown question ${opts.id}` : 'which question?' };
+      if (q.status !== 'open') return { ok: false, message: `${q.id} is already ${q.status}` };
+      if (!text) return { ok: false, message: 'what is the answer?' };
+      const waiting = st.order.filter((x) => st.tasks[x].status === 'blocked' && st.tasks[x].blocked_on.includes(q.id));
+      return write([{ type: 'question.answered', data: { id: q.id, message: text } }], `answered ${q.id}${waiting.length ? `: ${waiting.join(', ')} can go on` : ''}`);
+    }
+    case 'hold': {
+      const t = needTask();
+      if (!st.shared) return { ok: false, message: 'only a shared plan has holders' };
+      if (TERMINAL.has(t.status)) return { ok: false, message: `${t.id} is already ${t.status}` };
+      const me = currentPerson(root)?.email ?? null;
+      const raw = opts.for == null || opts.for === '' ? null : String(opts.for).trim().toLowerCase();
+      const who = raw === 'me' ? me : raw;
+      if (raw === 'me' && !me) return { ok: false, message: 'ATF does not know who you are (git user.email)' };
+      if (who && !who.includes('@')) return { ok: false, message: `to whom? a person's email, not ${who}` };
+      if (who === t.holder) return { ok: true, message: `${t.id} is already ${who ? (who === me ? 'yours' : `${who.split('@')[0]}'s`) : "nobody's"}` };
+      // with its parts nobody holds (docs/team-plans.md): its holder shapes and runs all of it
+      const held = holdWithParts(st, t.id, who);
+      const said = partsSaid(held);
+      return write(held.events, who === me ? `${t.id} is yours now${said}${t.holder ? ` (${t.holder.split('@')[0]} is told)` : ''}` : who ? `${t.id} is ${who.split('@')[0]}'s now${said}` : `${t.id} is nobody's now`);
+    }
+    case 'share-anyway': {
+      // its person looked: no secret. Shared as it is now (changed, it is checked again)
+      const h = shareAnyway(root, planId, String(opts.id ?? ''));
+      if (!h) return { ok: false, message: `nothing held back as ${opts.id}` };
+      if (h.reason === 'no-gitleaks') return { ok: false, message: 'not checked at all here: install gitleaks (or choose ATF\'s own checks: [team] secret_scan = "patterns")' };
+      return { ok: true, message: `${h.kind === 'doc' ? `docs/${h.path}` : h.rel ?? h.path} is shared with the team` };
+    }
+    case 'taken-seen': {
+      const t = needTask();
+      if (!t.taken) return { ok: true, message: 'nothing to dismiss' };
+      return write([{ type: 'task.held', task: t.id, data: { seen: true } }], 'seen');
+    }
+    case 'question-for':
+    case 'drop-question': {
+      const q = st.fquestions?.[String(opts.id ?? '')];
+      if (!q) return { ok: false, message: opts.id ? `unknown question ${opts.id}` : 'which question?' };
+      if (q.status !== 'open') return { ok: false, message: `${q.id} is already ${q.status}` };
+      if (action === 'drop-question') {
+        if (!text) return { ok: false, message: 'why does it no longer need an answer?' };
+        return write([{ type: 'question.dropped', data: { id: q.id, message: text } }], `dropped ${q.id}`);
+      }
+      const who = opts.for ? String(opts.for).trim().toLowerCase() : null;
+      if (who && who !== HUMAN && !who.includes('@')) return { ok: false, message: `for whom? a person's email, not ${who}` };
+      return write([{ type: 'question.updated', data: { id: q.id, for: who } }], who ? `${q.id} is ${who === HUMAN ? 'yours' : `for ${who.split('@')[0]}`} now` : `${q.id} is nobody's now`);
+    }
+    case 'task-for': {
+      const t = needTask();
+      if (TERMINAL.has(t.status)) return { ok: false, message: `${t.id} is already ${t.status}` };
+      const person = (x) => x === HUMAN || (typeof x === 'string' && x.includes('@'));
+      // a person's work only: an agent's task is the coordinator's to hand out
+      if (!t.team && !person(t.owner)) return { ok: false, message: `${t.id} is not a person's task (the coordinator hands it out)` };
+      const who = opts.for ? String(opts.for).trim().toLowerCase() : null;
+      if (who && !person(who)) return { ok: false, message: `for whom? a person's email, not ${who}` };
+      if (!who && !t.team) return { ok: false, message: `${t.id} is not a team task: it cannot be nobody's` };
+      return write([{ type: 'task.assigned', task: t.id, data: { assignee: who } }], who ? `${t.id} is ${who === HUMAN ? 'yours' : `for ${who.split('@')[0]}`} now` : `${t.id} is nobody's now`);
+    }
+    case 'resolve-conflict': {
+      const c = st.conflicts?.[String(opts.id ?? '')];
+      if (!c) return { ok: false, message: opts.id ? `unknown conflict ${opts.id}` : 'which conflict?' };
+      if (c.status !== 'open') return { ok: false, message: `${c.id} is already settled` };
+      return write([{ type: 'plan.conflict_resolved', data: { id: c.id, ...(text ? { message: text } : {}) } }], `${c.id} settled`);
+    }
     case 'plan-seen':
       if (!st.reply) return { ok: true, message: 'nothing to dismiss' };
       return write([{ type: 'plan.note', data: { message: 'seen', kind: 'seen' } }], 'reply marked as seen');

@@ -6,7 +6,8 @@
 // its own in the projects folder ([web] projects_dir, ~/atf/projects) for the plan's
 // documents and its agents' worktrees, named after the plan. Else another plan in a project
 // there is, or, the exception, any folder. The form keeps what you typed while the cockpit
-// refreshes.
+// refreshes. Or join a plan someone shared (docs/team-plans.md): the team's shared plans
+// listed, the same choice of where it goes on this devpod.
 import { h, api, toast } from './util.js';
 import { folderPicker } from './folders.js';
 
@@ -34,7 +35,7 @@ function build(v) {
         rt.info = d;
         // where: a new project in the projects folder (the project you are at: for "another plan")
         const at = ctx.currentRoot();
-        rt.f ??= { where: 'new', place: '', name: '', named: false, root: at ?? d.projects[0]?.root ?? '', dir: '', how: 'shape', text: '', title: '', goal: '', docs: '', kind: d.harness.default, model: '', thinking: '', start: true };
+        rt.f ??= { where: 'new', place: '', name: '', named: false, root: at ?? d.projects[0]?.root ?? '', dir: '', how: v.how === 'join' && ctx.teamOn?.() ? 'join' : 'shape', text: '', title: '', goal: '', docs: '', kind: d.harness.default, model: '', thinking: '', start: true, join: null };
       })
       .catch((e) => (rt.failed = e.message))
       .finally(() => ((rt.loading = null), redraw(v)));
@@ -46,16 +47,25 @@ function build(v) {
   const d = rt.info;
   const set = (k, redrawIt = false) => (e) => ((f[k] = e.target.type === 'checkbox' ? e.target.checked : e.target.value), redrawIt && redraw(v));
   const k = d.harness.kinds.find((x) => x.kind === f.kind) ?? d.harness.kinds[0];
+  const join = f.how === 'join';
+  if (join && !rt.shared && !rt.sharedLoading)
+    rt.sharedLoading = api('shared')
+      .then((r) => (rt.shared = r))
+      .catch((e) => (rt.shared = { ok: false, message: e.message, plans: [] }))
+      .finally(() => ((rt.sharedLoading = null), redraw(v)));
   return [
-    h('h1', {}, 'New plan'),
+    h('h1', {}, join ? 'Join a shared plan' : 'New plan'),
     // ---- how
     h('section', { class: 'sset' }, h('h2', {}, 'How'),
       h('div', { class: 'choices' },
         choice(f, 'how', 'shape', 'Start by shaping it (recommended)', 'the plan now, its first task: requirements, design and the implementation plan, with its coordinator; its questions come under Needs you', () => redraw(v)),
         choice(f, 'how', 'talk', 'Talk it through first', 'a coordinator in a terminal; it creates the plan once you agree', () => redraw(v)),
         choice(f, 'how', 'create', 'Create it as it is', 'a title and a goal, you know what it takes; its coordinator can start right away', () => redraw(v)),
+        !ctx.teamOn?.() ? '' : choice(f, 'how', 'join', 'Join a shared plan', 'one someone on your team shared: its log and documents, here; you work on it with them', () => ((rt.shared = null), redraw(v))),
       ),
-      f.how === 'shape'
+      join
+        ? sharedList(v)
+        : f.how === 'shape'
         ? [
             row('Title', h('input', { class: 'field', value: f.title, placeholder: 'e.g. Refunds', oninput: (e) => ((f.title = e.target.value), showWhere(v)) }), ''),
             row('What it is about', h('textarea', { class: 'field area', placeholder: 'A few sentences: what it is about, what matters, what you already know. The coordinator asks the rest, through ATF.', oninput: set('text') }, f.text), 'The plan’s description. T1 then shapes it with you: requirements, design, implementation plan, written into the plan’s documents; you approve it, then the work starts.'),
@@ -113,14 +123,54 @@ function build(v) {
             h('p', { class: 'meta np-else' }, h('a', { onclick: () => ((f.where = 'folder'), redraw(v)) }, 'Somewhere else: a folder you pick…')),
           ],
     ),
-    // ---- who runs it
-    h('section', { class: 'sset' }, h('h2', {}, 'Its coordinator'),
+    // ---- who runs it (joined: your coordinator is started from the plan, as for any plan)
+    join ? '' : h('section', { class: 'sset' }, h('h2', {}, 'Its coordinator'),
       row('Harness', h('select', { class: 'field', onchange: (e) => ((f.kind = e.target.value), (f.thinking = ''), redraw(v)) }, d.harness.kinds.map((x) => h('option', { value: x.kind, selected: x.kind === f.kind ? true : null }, x.kind + (x.kind === d.harness.default ? ' (yours)' : '')))), ''),
       row('Model', h('input', { class: 'field', value: f.model, disabled: k.model ? null : true, placeholder: k.config.model ? `${k.config.model} (yours)` : `${k.kind}’s own default`, spellcheck: 'false', oninput: set('model') }), ''),
       k.levels.length ? row('Thinking', h('select', { class: 'field', onchange: set('thinking') }, h('option', { value: '' }, k.config.thinking ? `${k.config.thinking} (yours)` : 'default'), k.levels.map((l) => h('option', { value: l, selected: l === f.thinking ? true : null }, l))), '') : '',
     ),
-    h('div', { class: 'savebar' }, h('span', {}), h('button', { class: 'btn primary', onclick: () => create(v) }, f.how === 'talk' ? 'Start the coordinator' : f.how === 'shape' ? 'Create the plan and start shaping it' : 'Create the plan')),
+    h('div', { class: 'savebar' }, h('span', {}), h('button', { class: 'btn primary', onclick: () => (join ? joinIt(v) : create(v)) }, join ? 'Join the plan' : f.how === 'talk' ? 'Start the coordinator' : f.how === 'shape' ? 'Create the plan and start shaping it' : 'Create the plan')),
   ];
+}
+
+/** The team's shared plans ([team]: Postgres), to pick one; those here already say where. */
+function sharedList(v) {
+  const { rt } = v;
+  const f = rt.f;
+  const s = rt.shared;
+  if (!s) return h('p', { class: 'meta' }, 'asking the team’s server…');
+  if (!s.ok) return h('p', { class: 'meta err' }, s.message, ' ', h('a', { onclick: () => ((rt.shared = null), redraw(v)) }, 'again'));
+  if (!s.plans.length) return h('p', { class: 'meta' }, 'Nobody on your team has shared a plan yet.');
+  return h('div', { class: 'choices np-shared' }, s.plans.map((p) =>
+    h('label', { class: `choice${f.join === p.plan ? ' on' : ''}${p.here ? ' off' : ''}` },
+      h('input', { type: 'radio', name: 'np-join', checked: f.join === p.plan ? true : null, disabled: p.here ? true : null, onchange: () => ((f.join = p.plan), (f.title = p.title), showWhere(v), redraw(v)) }),
+      h('b', {}, p.title),
+      h('span', {}, `${p.plan} · shared by ${p.by ?? '?'}${p.at ? ` · ${String(p.at).slice(0, 10)}` : ''} · ${p.events} events${p.here ? ` · here already: ${p.here}` : ''}`),
+    ),
+  ));
+}
+
+async function joinIt(v) {
+  const f = v.rt.f;
+  if (!f.join) return toast('which plan?', true);
+  if (f.where === 'new' && !f.name.trim()) return toast('a name for the project’s folder', true);
+  const where = f.where === 'new' ? { project: f.name.trim(), ...(f.place ? { place: f.place } : {}) } : f.where === 'project' ? { root: f.root } : { dir: f.dir.trim() };
+  toast('joining…');
+  try {
+    const r = await api('join', { plan: f.join, where });
+    if (!r.ok) return toast(r.message || 'it did not work', true);
+    toast(`joined ${r.title}: ${r.events} events, in ${r.dir}`);
+    // its plan page, once the cockpit has it (the server's next look at the projects)
+    for (let i = 0; i < 20; i++) {
+      await ctx.load();
+      if (ctx.openPlan(`${r.root}#${f.join}`)) return;
+      await new Promise((res) => setTimeout(res, 300));
+    }
+    console.warn('atf: joined, but its plan did not show', `${r.root}#${f.join}`);
+    ctx.close(v);
+  } catch (e) {
+    toast(e.message, true);
+  }
 }
 
 /** A folder name from what the plan is about: its first words, lowercase, with dashes. */

@@ -170,7 +170,7 @@ export function sessionStatus(x) {
 }
 
 /** A session as the launcher's agent: {name, actor, handle, role, task, plan, kind, status, since}. */
-export const sessionAgent = (x) => ({ name: x.meta?.name || x.name, actor: x.meta?.actor || x.meta?.name || x.name, handle: x.id, workspace: null, role: x.meta?.role || null, task: x.meta?.task || null, plan: x.meta?.plan || null, kind: x.meta?.kind || null, model: x.meta?.model || null, thinking: x.meta?.thinking || null, exited: !!x.exited, code: x.code ?? null, started: x.started ?? null, ...sessionStatus(x) });
+export const sessionAgent = (x) => ({ name: x.meta?.name || x.name, actor: x.meta?.actor || x.meta?.name || x.name, handle: x.id, workspace: null, role: x.meta?.role || null, task: x.meta?.task || null, focus: x.meta?.focus || null, plan: x.meta?.plan || null, kind: x.meta?.kind || null, model: x.meta?.model || null, thinking: x.meta?.thinking || null, exited: !!x.exited, code: x.code ?? null, started: x.started ?? null, ...sessionStatus(x) });
 
 /**
  * The daemon's sessions as a liveness source of src/attention.mjs, from a session list
@@ -255,10 +255,10 @@ export function sessionsBackend({ socket = socketPath(), list = null } = {}) {
       const spec = pending.get(handle);
       if (!spec) return text ? backend.prompt(handle, text) : true;
       pending.delete(handle);
-      const { role, name, actor, kind, kindCfg = {}, args, env, cwd, root, task, model, thinking } = spec;
+      const { role, name, actor, kind, kindCfg = {}, args, env, cwd, root, task, model, thinking, focus } = spec;
       const bin = kindCfg.bin || kind;
       const promptArgs = text && kindCfg.prompt ? kindCfg.prompt.map((a) => a.replace('{prompt}', () => text)) : [];
-      const meta = { root, plan: env.ATF_PLAN || null, name, actor: actor || name, role, kind, model: model || null, thinking: thinking || null, task: task || null };
+      const meta = { root, plan: env.ATF_PLAN || null, name, actor: actor || name, role, kind, model: model || null, thinking: thinking || null, task: task || null, ...(focus ? { focus } : {}) };
       call({
         op: 'create',
         id: handle,

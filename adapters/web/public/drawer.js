@@ -125,7 +125,8 @@ export function createDrawer({ host, render, head, onChange = () => {}, storeKey
   const busy = () => {
     if (pressing()) return afterPress(flush), true; // not under a click (util.js)
     const a = document.activeElement;
-    if (a && host.contains(a) && (/^(TEXTAREA|INPUT|SELECT)$/.test(a.tagName) || a.isContentEditable)) return true;
+    // typing (a radio or checkbox chosen is no typing: drawn at once)
+    if (a && host.contains(a) && (/^(TEXTAREA|SELECT)$/.test(a.tagName) || (a.tagName === 'INPUT' && !['radio', 'checkbox'].includes(a.type)) || a.isContentEditable)) return true;
     const s = getSelection();
     return !!s && !s.isCollapsed && (host.contains(s.anchorNode) || host.contains(s.focusNode));
   };

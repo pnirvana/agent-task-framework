@@ -22,6 +22,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { readConfigFile } from './toml.mjs';
 import { userConfigDir } from './config.mjs';
+import { findClone, workspaceDir, workspaceOf } from './workspace.mjs';
 
 export const CHANGE_MODES = ['snapshots', 'artifacts'];
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
@@ -122,7 +123,7 @@ async function snapshot(repo, { ref = null, message = 'atf snapshot' } = {}) {
     const commit = (await run(repo, ['commit-tree', tree, ...(head ? ['-p', head] : []), '-m', message], env))?.trim();
     if (!commit) return null;
     if (ref) await run(repo, ['update-ref', ref, commit]);
-    return { commit, head };
+    return { commit, head, tree };
   } finally {
     fs.rmSync(tmp, { force: true });
   }
@@ -149,16 +150,34 @@ export function snapshotDrafts({ root, planId, state, drafts, cfg }) {
     const phase = d.data?.status === 'in_progress' && from !== 'in_progress' ? (t.snapshots?.start ? null : 'start') : from === 'in_progress' && d.data?.status !== 'in_progress' ? 'end' : null;
     if (!phase) continue;
     try {
-      repos ??= findRepos(projDir);
       const recorded = [];
-      for (const repo of repos) {
+      for (const repo of taskRepos(root, state, t.id, (repos ??= findRepos(projDir)))) {
         const s = snapshotSync(repo, { ref: `refs/atf/${planId}/${t.id}/${phase}`, message: `atf ${planId} ${t.id} ${phase}` });
-        if (s) recorded.push({ path: relRepo(projDir, repo), commit: s.commit, head: s.head });
+        // its URL too: on another devpod the path is not where it is (src/workspace.mjs)
+        const url = gitSync(repo, ['remote', 'get-url', 'origin'])?.trim() || null;
+        if (s) recorded.push({ path: relRepo(projDir, repo), commit: s.commit, head: s.head, tree: s.tree, ...(url ? { url } : {}) });
       }
       if (recorded.length) out.push({ type: 'task.snapshot', task: t.id, data: { phase, repos: recorded } });
     } catch {}
   }
   return out;
+}
+
+/**
+ * The repositories a task's snapshots cover: its task directory's (the nearest up the
+ * tree: docs/team-plans.md), else the project's outside every task directory (another
+ * task's checkouts are not this one's work). A plan without task directories: all of them.
+ */
+function taskRepos(root, state, id, all) {
+  const ws = workspaceOf(state, id);
+  if (ws) {
+    const dir = real(workspaceDir(root, ws));
+    if (fs.existsSync(dir)) return findRepos(dir).filter((r) => r === dir || r.startsWith(dir + path.sep));
+  }
+  const dirs = Object.values(state.tasks)
+    .filter((t) => t.workspace)
+    .map((t) => real(workspaceDir(root, t.workspace)));
+  return dirs.length ? all.filter((r) => !dirs.some((d) => r === d || r.startsWith(d + path.sep))) : all;
 }
 
 /** snapshot(), synchronously (inside a transaction). */
@@ -177,7 +196,7 @@ function snapshotSync(repo, { ref, message }) {
     const commit = gitSync(repo, ['commit-tree', tree, ...(head ? ['-p', head] : []), '-m', message], env)?.trim();
     if (!commit) return null;
     if (ref) gitSync(repo, ['update-ref', ref, commit]);
-    return { commit, head };
+    return { commit, head, tree };
   } finally {
     fs.rmSync(tmp, { force: true });
   }
@@ -256,20 +275,25 @@ async function taskSnapshots(projDir, state, id, repos) {
   const fixed = end && (start.repos || []).every((s) => end.repos?.some((x) => x.path === s.path && x.commit));
   const key = fixed && JSON.stringify([projDir, id, start.repos, end.repos, t.artifacts.filter((a) => a.kind === 'file' && !a.live).map((a) => a.ref)]);
   if (key && doneCache.has(key)) return structuredClone(doneCache.get(key));
-  const sets = await snapshotSets(projDir, t, id, repos, start, end);
-  if (key) {
+  const sets = await snapshotSets(projDir, t, id, repos, start, end, workspaceOf(state, id));
+  if (key && !sets.some((x) => x.elsewhere)) {
     if (doneCache.size >= DONE_MAX) doneCache.delete(doneCache.keys().next().value);
     doneCache.set(key, structuredClone(sets));
   }
   return sets;
 }
-async function snapshotSets(projDir, t, id, repos, start, end) {
+async function snapshotSets(projDir, t, id, repos, start, end, ws = null) {
   const reported = t.artifacts.filter((a) => a.kind === 'file' && !a.live).map((a) => locate(repos, path.resolve(projDir, a.ref))).filter(Boolean);
   const [from, to] = [timeOf(start), end ? timeOf(end) : Infinity];
   const sets = [];
   for (const s of start.repos || []) {
     const repo = absRepo(projDir, s.path);
-    if (!fs.existsSync(repo)) continue;
+    // made on another devpod (its commits are only there): the task's pushed branch instead
+    if (!fs.existsSync(repo) || (await gitAsync(repo, ['cat-file', '-e', `${s.commit}^{commit}`])) === null) {
+      const b = await branchSet(projDir, t, id, s, ws);
+      if (b) sets.push(b);
+      continue;
+    }
     const e = end?.repos?.find((x) => x.path === s.path);
     const live = e ? null : await liveSnapshot(repo);
     const target = e?.commit ?? null;
@@ -278,6 +302,33 @@ async function snapshotSets(projDir, t, id, repos, start, end) {
     if (files.length) sets.push({ repo, rel: s.path, base: s.commit, target, live, files, tasks: [id], overlap: [], narrowed: false, mine, reported: reported.length > 0, at: { base: from, target: e ? to : null }, window: [from, to] });
   }
   return sets;
+}
+
+/**
+ * A task's changes in one repository from its pushed branch (atf/<plan>/<task>): its
+ * snapshots were made on another devpod, so their commits are not here. From where the
+ * task started (the HEAD its start snapshot recorded, when it is here) to the branch as
+ * pushed; found in a clone of the repository (its URL) in the task's directory here or in
+ * the project folder. Null when there is none, or nothing is pushed.
+ */
+async function branchSet(projDir, t, id, s, ws) {
+  if (!ws?.branch || !s.url) return null;
+  const root = path.join(projDir, '.atf');
+  const here = path.join(workspaceDir(root, ws), path.basename(s.path));
+  const repo = fs.existsSync(path.join(here, '.git')) ? here : findClone(projDir, s.url)[0];
+  if (!repo) return null;
+  await gitAsync(repo, ['fetch', '--quiet', 'origin', `${ws.branch}:refs/remotes/origin/${ws.branch}`]);
+  const target = (await gitAsync(repo, ['rev-parse', '--verify', '-q', `refs/remotes/origin/${ws.branch}`]))?.trim();
+  if (!target) return null;
+  let base = s.head && (await gitAsync(repo, ['cat-file', '-e', `${s.head}^{commit}`])) !== null ? s.head : null;
+  if (!base) {
+    const main = await defaultBranch(repo);
+    base = main ? (await gitAsync(repo, ['merge-base', main, target]))?.trim() : null;
+  }
+  if (!base) return null;
+  const files = await diffFiles(repo, base, target);
+  if (!files.length) return null;
+  return { repo: real(repo), rel: s.path, base, target, live: null, files, tasks: [id], overlap: [], narrowed: false, mine: [], reported: false, at: { base: null, target: null }, window: [0, 0], branch: ws.branch, elsewhere: true };
 }
 
 /**

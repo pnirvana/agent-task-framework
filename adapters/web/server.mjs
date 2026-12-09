@@ -8,13 +8,15 @@
 //   GET  /api/plan          ?root&plan   one plan (closed ones too)
 //   GET  /api/brief         ?root&plan[&task]   what to know to act on a task / the plan
 //   GET  /api/doc           ?root&plan&doc      a plan document
+//   GET  /api/written       ?root&plan&path[&version]  a file written outside the code, as
+//                           recorded (src/writes.mjs): its content as a download / inline
 //   GET  /api/log           ?root&plan[&n]      the plan's last events
 //   GET  /api/live          ?root&plan&task     a task's runs (builds, tests, pipelines)
 //   GET  /api/live/run      ?root&plan&task&ref[&raw][&item]  one run: its view, output, an item
 //   GET  /api/changes       ?root&plan          files each task changed, with line counts
 //   GET  /api/diff          ?root&plan[&task][&file]  the patch of a task / the plan / a file
 //   GET  /api/file          ?root&path          a file of the project (the file viewer)
-//   POST /api/action        {root, plan, action, task?, message?, status?, id?}  as the human (id: a permission request's)
+//   POST /api/action        {root, plan, action, task?, message?, status?, id?}  as the human (id: a permission request's, a question's)
 //   POST /api/coordinator   {root, plan, fresh?, kind?, model?, thinking?, save?}  start / resume /
 //                           replace it; save: the harness, model and level are kept on the plan
 //   GET  /api/settings      ?scope=user|herdr|project[&root]  a config file: its text, its
@@ -54,13 +56,13 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { knownRoots, listPlanIds, readEvents, eventsPath, readConfig, initRoot, resolveActor } from '../../src/store.mjs';
-import { brief, HUMAN } from '../../src/core.mjs';
+import { brief, HUMAN, isPersonId } from '../../src/core.mjs';
 import { attentionOf, liveAgent } from '../../src/attention.mjs';
 import { humanAction, ACTIONS, saveCoordinatorHarness } from '../../src/actions.mjs';
-import { AGENT_KINDS, modelMenu, launcherConfig, launchNewCoordinator, coordinatorName } from '../../src/launch.mjs';
+import { AGENT_KINDS, modelMenu, launcherConfig, launchNewCoordinator, coordinatorName, coordinatorFor } from '../../src/launch.mjs';
 import { shapeTask } from './starters.mjs';
 import { SETTINGS, SCOPES, harnessAt, readScope, checkChange, applyChanges, checkText, workspaceSettings, workspaceValues } from '../../src/settings.mjs';
 import { writeConfigFile } from '../../src/toml.mjs';
@@ -76,6 +78,15 @@ import { relay } from './relay.mjs';
 import { herdrSocket, herdrWatch } from './herdr.mjs';
 import { fork } from 'node:child_process';
 import { startStats } from './stats.mjs';
+import { recordedContent } from '../../src/writes.mjs';
+import { isShared, openRemote, pendingOf, remoteConfig, syncState } from '../../src/sync.mjs';
+import { recordedBlob } from '../../src/docsync.mjs';
+import { currentPerson, personName, showPersons } from '../../src/person.mjs';
+import { remoteFromArg } from '../../src/share.mjs';
+import { syncRunning } from '../../src/syncd.mjs';
+import { repositoriesOf, workspacesOf } from '../../src/workspace.mjs';
+import { startSync } from '../../src/syncd.mjs';
+import { teamEnabled } from '../../src/team.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(HERE, 'public');
@@ -274,7 +285,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
    * description beyond a line) left to /api/task when a task is opened; the plan's last
    * notes. A big plan is a few KB per task less on every refresh.
    */
-  const LITE = ['id', 'title', 'status', 'rollup_status', 'owner', 'assignee', 'reviewer', 'agent', 'parent', 'depth', 'path', 'children', 'deps', 'waiting_on', 'blocked_on', 'blocked_for', 'ready', 'steps', 'percent', 'last_message', 'acceptance', 'priority', 'labels', 'changes_requested', 'created_at', 'started_at', 'updated_at', 'finished_at'];
+  const LITE = ['id', 'title', 'status', 'rollup_status', 'owner', 'assignee', 'reviewer', 'agent', 'parent', 'depth', 'path', 'children', 'deps', 'waiting_on', 'waiting_via', 'blocked_on', 'blocked_for', 'ready', 'steps', 'percent', 'last_message', 'acceptance', 'priority', 'labels', 'changes_requested', 'created_at', 'started_at', 'updated_at', 'finished_at', 'owner_person', 'reviewer_person', 'blocked_person', 'workspace', 'holder', 'taken', 'team'];
   const RUN_KINDS = new Set(['maven', 'tests', 'pipeline', 'build', 'deploy', 'wait']);
   const PLAN_DROP = new Set(['tasks', 'actors', 'reviews', 'questions', 'human_input', 'meta', 'session', 'notes', 'permissions']); // permissions: open ones come as attention
   function slimPlan(root, id) {
@@ -285,6 +296,8 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         const x = {};
         for (const k of LITE) if (t[k] !== undefined) x[k] = t[k];
         x.description = t.description && t.description.length > 300 ? t.description.slice(0, 300) + '…' : t.description;
+        // where a task stands (a coordinator's checkpoint on its focus: the cockpit's card for it)
+        if (t.checkpoint) x.checkpoint = { message: t.checkpoint.message.slice(0, 600), ts: t.checkpoint.ts, actor: t.checkpoint.actor };
         x.artifacts_total = t.artifacts.length;
         x.history_total = t.history.length;
         tasks[tid] = x;
@@ -368,7 +381,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     const runs = activeRuns(root, id);
     for (const tid of st.order) {
       const t = st.tasks[tid];
-      if (t.status !== 'in_progress' || t.children.length || !t.owner || t.owner === HUMAN) continue;
+      if (t.status !== 'in_progress' || t.children.length || !t.owner || isPersonId(t.owner)) continue;
       if (liveAgent(lv, { ...st, root }, t.owner)) continue;
       const actor = st.actors[t.owner];
       if (actor && !lv.local(actor)) out[tid] = 'elsewhere';
@@ -382,7 +395,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     const st = plan(root, id);
     const key = `${root}#${id}`;
     const open = ['active', 'paused'].includes(st.status);
-    const att = open ? attentionOf(lv, { root, id, st, key }) : { mine: [], queued: [], todos: [], coord: { id: st.coordinator || null, live: null, away: false } };
+    const att = open ? attentionOf(lv, { root, id, st, key, person: currentPerson(root)?.email ?? null, coordName: st.shared ? coordinatorFor(st, root) : null }) : { mine: [], queued: [], todos: [], others: [], coord: { id: st.coordinator || null, live: null, away: false } };
     const runs = open ? activeRuns(root, id) : [];
     const lives = new Map();
     return {
@@ -391,13 +404,42 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       id,
       ...(open ? planSince(root, id, seq) : { st: slimPlan(root, id) }),
       open,
-      attention: { mine: att.mine.map(said), queued: att.queued.map(strip), todos: att.todos.map(said) },
+      attention: { mine: att.mine.map(said), queued: att.queued.map(strip), todos: att.todos.map(said), others: att.others.map((it) => ({ ...strip(it), nkey: `o|${keyOf(it)}${it.whose ? `|${it.whose}` : ''}` })) },
       live: open ? liveBadges(root, id, st, runs, lives) : {},
       glance: open ? liveGlances(root, id, st, runs, lives) : {},
       health: open ? healthOf(lv, root, id, st) : {},
       coordinator: { id: att.coord.id, live: att.coord.live, away: att.coord.away },
       agents: agentsOf(root, id),
+      // its coordinators, with the task each is set to (its focus) and whose each is
+      coordinators: Object.values(st.actors ?? {}).filter((a) => a.role === 'coordinator').map((a) => ({ id: a.id, focus: a.focus ?? null, person: a.person ?? null })),
+      team: teamOf(root, id, st),
     };
+  }
+
+  /**
+   * The people side of a plan (docs/team-plans.md): you, how to name the others (when it has
+   * any), whether and how it is shared, its task directories.
+   */
+  function teamOf(root, id, st) {
+    const me = currentPerson(root);
+    const emails = new Set();
+    for (const a of Object.values(st.actors ?? {})) if (a.person) emails.add(a.person);
+    for (const t of Object.values(st.tasks ?? {})) for (const k of ['owner_person', 'reviewer_person', 'blocked_person', 'holder']) if (t[k]) emails.add(t[k]);
+    for (const c of Object.values(st.conflicts ?? {})) for (const p of c.persons ?? []) emails.add(p);
+    if (me?.email) emails.add(me.email);
+    const names = Object.fromEntries([...emails].map((e) => [e, personName(e, me)]));
+    const cfg = isShared(root, id) ? remoteConfig(root, id) : null;
+    let shared = null;
+    if (cfg) {
+      const s = syncState(root, id);
+      shared = { kind: cfg.kind, where: cfg.kind === 'dir' ? cfg.path : cfg.host, by: st.shared?.person ?? null, at: st.shared?.ts ?? null, synced: s.synced ?? 0, syncedAt: s.at ?? null, error: s.error ?? null, since: s.since ?? null, pending: pendingOf(root, id).length, running: !!syncRunning(), off: !teamEnabled() };
+    }
+    const ws = workspacesOf(st, root);
+    // whose each actor is (an agent's, a coordinator's: the person it wrote as): whose work a task is
+    const persons = Object.fromEntries(Object.values(st.actors ?? {}).filter((x) => x.person).map((x) => [x.id, x.person]));
+    // where its tasks worked (docs/team-plans.md, Repositories), whether each is on this devpod
+    const repositories = repositoriesOf(st, root).map(({ key, ...r }) => r);
+    return { me: me?.email ?? null, names, show: showPersons(st, me), shared, workspaces: ws.list, sameRepo: ws.shared, persons, repositories };
   }
 
   /** `only`: the keys of the plans to send (the others the page has: {key, same: true}). */
@@ -423,7 +465,9 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       .filter((x) => !x.exited && x.meta?.role === 'new' && !x.meta.plan && x.meta.root)
       .filter((x) => !newPlanOf(x))
       .map((x) => ({ ...sessionAgent(x), dir: path.dirname(x.meta.root), root: real(x.meta.root) }));
-    return { human: HUMAN, now: Date.now(), home: os.homedir(), projects, shells: shellsOf(), drafts, sessions: sessions.length };
+    // who you are here (git's user.email / user.name, else [person] in your ATF config)
+    const you = currentPerson(os.homedir());
+    return { human: HUMAN, now: Date.now(), home: os.homedir(), team: teamEnabled(), person: you ? { email: you.email, name: you.name ?? null } : null, projects, shells: shellsOf(), drafts, sessions: sessions.length };
   }
 
   // ---------- shells: the user's own terminals on this machine, in the daemon too ----------
@@ -608,6 +652,9 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
   }, pollMs);
   const keepAlive = setInterval(() => streams.forEach((s) => s.write(': keep-alive\n\n')), 25_000);
 
+  // shared plans kept in sync while atf-web runs (src/syncd.mjs; one per machine: the
+  // session daemon's, or this one)
+  const syncing = startSync({ log: (m) => log(`sync: ${m}`) });
   const stopSupervisor = supervise ? startSupervisor(backend, { load: (root, id) => plans.get(real(root), id).st, onActions: (a) => a.forEach((x) => log(`supervisor: ${x}`)), onError: (e) => log(`supervisor: ${e.message}`) }) : () => {};
 
   // ---------- HTTP ----------
@@ -620,7 +667,10 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     const h = String(req.headers.host || '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '').toLowerCase();
     return ['localhost', '127.0.0.1', '::1'].includes(h) || h.endsWith('.localhost');
   };
-  const cookieOk = (req) => (req.headers.cookie || '').split(/;\s*/).includes(`atf_token=${token}`);
+  // the cookie is named after the port: browsers keep cookies per host, not per port, and two
+  // atf-webs on one machine (scripts/devpods.mjs) must not log each other out
+  const COOKIE = `atf_token_${port}`;
+  const cookieOk = (req) => (req.headers.cookie || '').split(/;\s*/).some((c) => c === `${COOKIE}=${token}` || c === `atf_token=${token}`);
   const sameOrigin = (req) => {
     const o = req.headers.origin;
     if (!o) return true;
@@ -651,10 +701,11 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     });
 
   /** Start / resume / replace a coordinator: in a child process (a handoff can take minutes). */
-  const coordinate = (root, id, { fresh, kind, model, thinking }) =>
+  const coordinate = (root, id, { fresh, kind, model, thinking, focus }) =>
     new Promise((resolve) => {
       const opt = (flag, v) => (v ? [flag, String(v)] : []);
-      const args = [SESSIONS_CLI, 'coordinate', '--plan', id, ...(fresh ? ['--fresh'] : []), ...opt('--kind', kind), ...opt('--model', model), ...opt('--thinking', thinking)];
+      // (focus: a coordinator of that task, its implementation plan)
+      const args = [SESSIONS_CLI, 'coordinate', '--plan', id, ...(fresh ? ['--fresh'] : []), ...opt('--kind', kind), ...opt('--model', model), ...opt('--thinking', thinking), ...(typeof focus === 'string' && /^[\w.-]{1,40}$/.test(focus) ? ['--focus', focus] : [])];
       const env = childEnv({ ATF_DIR: root, ATF_SESSIOND_SOCKET: socket });
       for (const k of ['ATF_PLAN', 'ATF_ACTOR', 'ATF_ROLE', 'ATF_BACKEND']) delete env[k];
       execFile(process.execPath, args, { cwd: path.dirname(root), env, timeout: 300_000 }, (err, stdout, stderr) => {
@@ -839,23 +890,45 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
    * ATF project if it is none; then a coordinator to talk it through (it creates the plan)
    * or the plan created (and its coordinator started).
    */
-  async function newPlan(b) {
-    // a start this server does not know (a page newer than the server: restart atf-web) is refused, never guessed
-    if (!HOWS.includes(b.how)) return { ok: false, message: `this atf-web does not know how to start a plan “${b.how}”: restart it (the page is newer than the server)` };
-    const w = b.where || {};
-    let dir;
+  /** Where a plan goes (New plan, Join plan): {dir} or {message}. */
+  function whereOf(w = {}) {
+    w ??= {};
     const name = w.project ?? w.name;
     if (w.project != null || w.place) {
       // a new project: a folder of its own, in the projects folder (or one of your places)
       const p = w.place ? readScope('user').data?.web?.places?.[w.place] : { dir: projectsDir() };
-      if (!p) return { ok: false, message: `no place ${w.place}` };
-      if (!/^[\w][\w.-]{0,80}$/.test(name || '')) return { ok: false, message: 'a name for the project’s folder: letters, digits, . - _' };
-      dir = path.join(path.resolve(tilde(p.dir)), name);
+      if (!p) return { message: `no place ${w.place}` };
+      if (!/^[\w][\w.-]{0,80}$/.test(name || '')) return { message: 'a name for the project’s folder: letters, digits, . - _' };
+      const dir = path.join(path.resolve(tilde(p.dir)), name);
       // a new one: never into a folder that is there already (that is "another plan in a project", or "somewhere else")
-      if (inUse(dir)) return { ok: false, message: `${dir} exists already: pick another name, or “Another plan in an existing project”` };
-    } else if (w.root) dir = path.dirname(known(w.root));
-    else if (typeof w.dir === 'string' && /^(~|\/)/.test(w.dir.trim())) dir = path.resolve(tilde(w.dir.trim()));
-    else return { ok: false, message: 'where should it go? a place and a name, a project, or a folder' };
+      if (inUse(dir)) return { message: `${dir} exists already: pick another name, or “Another plan in an existing project”` };
+      return { dir };
+    }
+    if (w.root) return { dir: path.dirname(known(w.root)) };
+    if (typeof w.dir === 'string' && /^(~|\/)/.test(w.dir.trim())) return { dir: path.resolve(tilde(w.dir.trim())) };
+    return { message: 'where should it go? a place and a name, a project, or a folder' };
+  }
+  /** The CLI, for this server's own writes (share, join): its JSON, or {error}. */
+  const atfCli = (args, { cwd, env = {} } = {}) =>
+    new Promise((resolve) => {
+      const e = childEnv(env);
+      for (const k of ['ATF_PLAN', 'ATF_BACKEND', 'ATF_DIR']) if (!(k in env)) delete e[k];
+      execFile(process.execPath, [ATF_CLI, ...args, '--json'], { cwd, env: e, timeout: 120_000 }, (err, out, errOut) => {
+        if (err) return resolve({ error: String(errOut || err.message).trim().replace(/^atf: /, '') });
+        try {
+          resolve(JSON.parse(out));
+        } catch {
+          resolve({ error: String(out).trim() });
+        }
+      });
+    });
+
+  async function newPlan(b) {
+    // a start this server does not know (a page newer than the server: restart atf-web) is refused, never guessed
+    if (!HOWS.includes(b.how)) return { ok: false, message: `this atf-web does not know how to start a plan “${b.how}”: restart it (the page is newer than the server)` };
+    const where = whereOf(b.where);
+    if (where.message) return { ok: false, message: where.message };
+    const { dir } = where;
     const kind = b.kind && AGENT_KINDS[b.kind] ? b.kind : null;
     const clean = (v) => (typeof v === 'string' && /^[\w.:/@+#-]{1,100}$/.test(v) ? v : null);
     const levels = kind ? AGENT_KINDS[kind].levels : null;
@@ -987,6 +1060,19 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         const t = fullTask(root, url.searchParams.get('plan'), url.searchParams.get('task'));
         return t ? json(res, 200, t) : json(res, 404, { error: 'no such task' });
       }
+      case 'GET /api/team-check': {
+        // Settings › Team › Check: atf team check, as it says (the saved settings)
+        const r = await new Promise((resolve) =>
+          execFile(process.execPath, [ATF_CLI, 'team', 'check', '--json'], { env: process.env, timeout: 90_000 }, (err, out, errOut) => {
+            try {
+              resolve(JSON.parse(out));
+            } catch {
+              resolve({ ok: false, steps: [{ ok: false, what: String(errOut || err?.message || 'no answer').trim().replace(/^atf: /, '') }] });
+            }
+          }),
+        );
+        return json(res, 200, r);
+      }
       case 'GET /api/settings': {
         const root = q.scope === 'project' ? known(q.root) : null;
         return json(res, 200, settingsView(q.scope, root));
@@ -1034,6 +1120,82 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         names.sort((a, b) => (a.startsWith('.') - b.startsWith('.')) || a.localeCompare(b));
         return json(res, 200, { path: dir, parent: path.dirname(dir) === dir ? null : path.dirname(dir), dirs: names.slice(0, 500), atf: fs.existsSync(path.join(dir, '.atf', 'plans')) });
       }
+      case 'POST /api/share': {
+        // a private plan shared with the team ([team]: Postgres), as `atf plan share`
+        const b = await readBody(req);
+        const root = known(b.root, b.plan);
+        const r = await atfCli(['plan', 'share', ...(typeof b.to === 'string' && b.to ? ['--to', b.to] : [])], { cwd: path.dirname(root), env: { ATF_DIR: root, ATF_PLAN: b.plan, ATF_ACTOR: HUMAN, ATF_ROLE: 'human' } });
+        poll().catch(() => {});
+        return json(res, r.error ? 400 : 200, r.error ? { ok: false, message: r.error } : { ok: true, ...r });
+      }
+      case 'GET /api/shared': {
+        // the team's shared plans, and whether each is here already (Join plan)
+        let remote, close;
+        try {
+          ({ remote, close } = await openRemote(await remoteFromArg(q.from || undefined)));
+        } catch (e) {
+          return json(res, 200, { ok: false, message: e.message, plans: [] });
+        }
+        try {
+          const here = new Map();
+          for (const root of roots()) for (const id of listPlanIds(root)) here.set(id, path.dirname(root));
+          const list = await remote.listPlans();
+          return json(res, 200, { ok: true, plans: list.map((p) => ({ ...p, by: p.by ? personName(p.by) : null, here: here.get(p.plan) ?? null })) });
+        } catch (e) {
+          return json(res, 200, { ok: false, message: e.message, plans: [] });
+        } finally {
+          close();
+        }
+      }
+      case 'POST /api/join': {
+        // a shared plan, here: the folder chosen as for New plan
+        const b = await readBody(req);
+        if (!/^[\w.-]{1,120}$/.test(String(b.plan || ''))) return json(res, 400, { ok: false, message: 'which plan?' });
+        const where = whereOf(b.where);
+        if (where.message) return json(res, 400, { ok: false, message: where.message });
+        const r = await atfCli(['plan', 'join', b.plan, '--dir', where.dir, ...(typeof b.from === 'string' && b.from ? ['--from', b.from] : [])], { cwd: os.homedir() });
+        if (r.error) return json(res, 400, { ok: false, message: r.error });
+        await poll().catch(() => {});
+        return json(res, 200, { ok: true, ...r, root: real(r.root) });
+      }
+      case 'GET /api/docvers': {
+        // a shared plan's document: its versions (who, when), newest last
+        const root = known(q.root, q.plan);
+        const vers = plan(root, q.plan).docvers?.[q.path] ?? [];
+        return json(res, 200, { path: q.path, versions: vers.map((v, i) => ({ n: i + 1, ...v })) });
+      }
+      case 'GET /api/docdiff': {
+        // between two versions of a document (b: a version, a: the one before it by default)
+        const root = known(q.root, q.plan);
+        const vers = plan(root, q.plan).docvers?.[q.path] ?? [];
+        const nb = Number(q.b) || vers.length;
+        const vb = vers[nb - 1];
+        if (!vb) return json(res, 404, { error: 'no such version' });
+        const va = vers[(q.a ? Number(q.a) : nb - 1) - 1] ?? null;
+        const cfg = remoteConfig(root, q.plan);
+        const { remote, close } = cfg ? await openRemote(cfg).catch(() => ({ remote: null, close: () => {} })) : { remote: null, close: () => {} };
+        try {
+          const get = async (v) => (v?.sha ? await recordedBlob(root, q.plan, v.sha, remote).catch(() => null) : Buffer.alloc(0));
+          const A = await get(va);
+          const B = await get(vb);
+          if (!A || !B) return json(res, 404, { error: 'its content is not here yet (not synced)' });
+          if ([A, B].some((x) => x.subarray(0, 8192).includes(0))) return json(res, 200, { binary: true, text: '', a: va?.size ?? 0, b: vb.size ?? 0 });
+          const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-docdiff-'));
+          try {
+            const fa = path.join(tmp, 'a');
+            const fb = path.join(tmp, 'b');
+            fs.writeFileSync(fa, A);
+            fs.writeFileSync(fb, B);
+            const r = spawnSync('git', ['diff', '--no-index', '--no-color', fa, fb], { encoding: 'utf8' });
+            const text = String(r.stdout || '').split(`a${fa}`).join(`a/${q.path}`).split(`b${fb}`).join(`b/${q.path}`).split(fa).join(q.path).split(fb).join(q.path);
+            return json(res, 200, { text });
+          } finally {
+            fs.rmSync(tmp, { recursive: true, force: true });
+          }
+        } finally {
+          close();
+        }
+      }
       case 'POST /api/plans': {
         const b = await readBody(req);
         const r = await newPlan(b);
@@ -1057,7 +1219,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
           for (const id of listPlanIds(root)) {
             const e = entry(root, id);
             if (['active', 'paused'].includes(e.st.status)) continue;
-            e.search ??= { key: `${root}#${id}`, title: e.st.title, status: e.st.status, docs: e.st.docs || [], tasks: e.st.order.map((tid) => ({ id: tid, title: e.st.tasks[tid].title, status: e.st.tasks[tid].status })) };
+            e.search ??= { key: `${root}#${id}`, title: e.st.title, status: e.st.status, docs: e.st.documents ?? e.st.docs ?? [], tasks: e.st.order.map((tid) => ({ id: tid, title: e.st.tasks[tid].title, status: e.st.tasks[tid].status })) };
             out.push(e.search);
           }
         return json(res, 200, { plans: out });
@@ -1100,7 +1262,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       case 'GET /api/changes': {
         const root = known(q.root, q.plan);
         const c = await changesOf(root, q.plan);
-        const sets = (list) => list.map((x) => ({ repo: x.repo, rel: x.rel, branch: x.branch ?? null, live: !!x.live && !x.target, files: x.files.map((f) => ({ ...f, project: projectPath(x, f) })) }));
+        const sets = (list) => list.map((x) => ({ repo: x.repo, rel: x.rel, branch: x.branch ?? null, live: !!x.live && !x.target, elsewhere: !!x.elsewhere, files: x.files.map((f) => ({ ...f, project: projectPath(x, f) })) }));
         const per = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, { sets: sets(v), totals: totals(v) }]));
         return json(res, 200, { mode: c.mode, tasks: per(c.tasks), groups: per(c.groups), plan: { sets: sets(c.plan), totals: totals(c.plan) } });
       }
@@ -1115,11 +1277,34 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         const root = known(q.root);
         return json(res, 200, readProjectFile(root, q.path));
       }
+      case 'GET /api/written': {
+        // only what the plan recorded, by its path; the content from the plan's own store
+        const root = known(q.root, q.plan);
+        const f = plan(root, q.plan).files?.[q.path];
+        if (!f) return json(res, 404, { error: 'not recorded on this plan' });
+        const v = f.versions[(q.version ? Number(q.version) : f.versions.length) - 1];
+        let buf = v?.stored ? recordedContent(root, q.plan, v.sha) : null;
+        if (v?.stored && !buf && remoteConfig(root, q.plan)) {
+          // written on another devpod: from the shared plan's remote (kept here from then on)
+          const { remote, close } = await openRemote(remoteConfig(root, q.plan)).catch(() => ({ remote: null, close: () => {} }));
+          try {
+            buf = remote ? await recordedBlob(root, q.plan, v.sha, remote).catch(() => null) : null;
+          } finally {
+            close();
+          }
+          if (!buf) return json(res, 404, { error: 'written on another devpod; its content is not here (not synced yet, or held back there as a possible secret)' });
+        }
+        if (!buf) return json(res, 404, { error: !v ? 'no such version' : v.withheld ? 'written where secrets live: its content was neither kept nor shared' : 'too big: its content was not kept' });
+        const binary = buf.subarray(0, 8192).includes(0);
+        const name = path.basename(f.path);
+        res.writeHead(200, { 'Content-Type': binary ? 'application/octet-stream' : 'text/plain; charset=utf-8', 'Content-Length': buf.length, 'Content-Disposition': `${binary ? 'attachment' : 'inline'}; filename="${name.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name)}`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+        return res.end(buf);
+      }
       case 'GET /api/doc': {
         const root = known(q.root, q.plan);
         const st = plan(root, q.plan);
         // only the plan's own documents, inside the project
-        if (!st.docs.includes(q.doc)) return json(res, 404, { error: 'not a document of this plan' });
+        if (!(st.documents ?? st.docs).includes(q.doc)) return json(res, 404, { error: 'not a document of this plan' });
         const file = path.resolve(path.dirname(root), q.doc);
         if (!file.startsWith(path.dirname(root) + path.sep)) return json(res, 403, { error: 'outside the project' });
         return json(res, 200, { doc: q.doc, text: fs.readFileSync(file, 'utf8') });
@@ -1128,7 +1313,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         const b = await readBody(req);
         if (!ACTIONS.includes(b.action)) return json(res, 400, { error: `unknown action ${b.action}` });
         const root = known(b.root, b.plan);
-        const r = humanAction(root, b.plan, b.action, { task: b.task, message: b.message, status: b.status, id: b.id, session: b.session === true });
+        const r = humanAction(root, b.plan, b.action, { task: b.task, message: b.message, status: b.status, id: b.id, session: b.session === true, for: b.for ?? null });
         poll().catch(() => {});
         return json(res, r.ok ? 200 : 409, r);
       }
@@ -1203,7 +1388,9 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     }
     if (url.searchParams.get('token') === token) {
       // a year: the token URL once per browser, then http://localhost:<port> is enough
-      res.writeHead(302, { 'Set-Cookie': `atf_token=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`, Location: '/' });
+      // (the rest of the URL kept: ?focus=, ?lens=)
+      url.searchParams.delete('token');
+      res.writeHead(302, { 'Set-Cookie': `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`, Location: `/${url.search}` });
       return res.end();
     }
     if (!cookieOk(req)) {
@@ -1297,6 +1484,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         hw?.stop();
         clearInterval(keepAlive);
         stopSupervisor();
+        syncing?.stop();
         daemon?.close();
         for (const s of streams) s.end();
         server.closeAllConnections?.();

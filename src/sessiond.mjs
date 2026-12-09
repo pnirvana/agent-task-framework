@@ -284,6 +284,8 @@ export function serve(file = socketPath()) {
     log('another daemon serves', file);
     return null;
   }
+  // shared plans kept in sync while the daemon runs (src/syncd.mjs; one per machine)
+  import('./syncd.mjs').then(({ startSync }) => startSync({ log: (m) => log('sync:', m) })).catch((e) => log('sync:', e.message));
   try {
     fs.unlinkSync(file);
   } catch {}

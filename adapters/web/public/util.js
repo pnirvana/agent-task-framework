@@ -108,3 +108,6 @@ addEventListener('dragend', release, true);
 addEventListener('drop', release, true);
 export const pressing = () => held;
 export const afterPress = (fn) => after.add(fn);
+
+/** A plan document as shown: a file in its documents folder by its name there (.atf/plans/<id>/docs/notes/x.md → notes/x.md). */
+export const docName = (d) => String(d).replace(/^\.atf\/plans\/[^/]+\/docs\//, "");

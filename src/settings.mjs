@@ -29,6 +29,8 @@ export const SCOPES = {
  */
 export const SETTINGS = [
   // ---- yours
+  { scope: 'user', group: 'You', path: ['person', 'email'], type: 'text', default: '', label: 'Your email', help: 'Recorded on every event of your plans: what you, your coordinator and your agents did. Only used when git has no user.email.' },
+  { scope: 'user', group: 'You', path: ['person', 'name'], type: 'text', default: '', label: 'Your name', help: 'Shown for you. Only used when git has no user.name.' },
   { scope: 'user', group: 'The web UI', path: ['web', 'theme'], type: 'choice', choices: 'themes', default: 'macchiato', label: 'Theme', help: 'The cockpit’s colours, in every browser. Applies at once.' },
   { scope: 'user', group: 'The web UI', path: ['web', 'vi_mode'], type: 'bool', default: false, label: 'vi keys', help: 'vi keys in the page’s text fields (esc → normal mode; there ⏎ sends, esc cancels). Applies at once. The board’s own: herdr’s vi keys.' },
   { scope: 'user', group: 'New plans', path: ['coordinator', 'name'], type: 'text', default: 'hannibal', label: 'Coordinators’ name', help: 'What the coordinators ATF starts are called: their name on the plan, in its log and in the terminals (lowercase letters, digits, - _). For plans from now on; a plan keeps the coordinator it has.' },
@@ -42,6 +44,18 @@ export const SETTINGS = [
   { scope: 'user', group: 'Notifications', path: ['notify', 'settle_seconds'], type: 'number', default: 5, min: 0, max: 600, label: 'Settle (seconds)', help: 'An agent waiting, or no coordinator, must hold this long before it is notified.' },
   { scope: 'user', group: 'Agents (the session daemon: atf-web, atf spawn outside herdr)', path: ['sessions', 'agent_kind'], type: 'choice', choices: KINDS, default: 'pi', label: 'Harness', help: 'What runs coordinators and agents, unless the plan or the project names one.' },
   { scope: 'user', group: 'Agents (the session daemon: atf-web, atf spawn outside herdr)', path: ['approvals', 'route'], type: 'choice', choices: ['human', 'coordinator', 'terminal'], default: 'human', label: 'Permission requests', help: 'When an agent’s harness asks whether it may run something (Copilot): human: you, under Needs you; coordinator: the plan’s coordinator first, which allows, denies or passes it to you; terminal: only the harness’s own prompt. The terminal’s prompt stays open either way: the first answer counts. For agents started from now on.' },
+  // the team's Postgres, for shared plans (docs/team-plans.md, Storage; atf team check), and
+  // how what you share is checked for secrets (Secrets; src/secrets.mjs)
+  { scope: 'user', group: 'Team (shared plans)', path: ['team', 'enabled'], type: 'bool', default: false, label: 'Team mode', help: 'Off: ATF is for you alone, as it always was: no plan is shared, joined or synced, nothing connects to a database, nothing of teams shows. On: plans can be shared with your team (its Postgres server, below) and sync. Applies at once (atf team on / off).' },
+  { scope: 'user', group: 'Team (shared plans)', path: ['team', 'host'], type: 'text', default: '', label: 'Postgres host', help: 'The team’s Postgres server for shared plans (at work: the Azure server, e.g. atf-team.postgres.database.azure.com).' },
+  { scope: 'user', group: 'Team (shared plans)', path: ['team', 'port'], type: 'number', default: 5432, min: 1, max: 65535, label: 'Port', help: 'Its port.' },
+  { scope: 'user', group: 'Team (shared plans)', path: ['team', 'database'], type: 'text', default: 'postgres', label: 'Database', help: 'The database the ATF tables are in (atf team setup, once per team).' },
+  { scope: 'user', group: 'Team (shared plans)', path: ['team', 'user'], type: 'text', default: '', label: 'Your login', help: 'Who you log in as: at work your Entra login (your email). The database stamps every event you push with it.' },
+  { scope: 'user', group: 'Team (shared plans)', path: ['team', 'token_command'], type: 'text', suggest: ['az account get-access-token --resource-type oss-rdbms --query accessToken -o tsv'], default: '', label: 'Login command', help: 'A command that prints the password: run again for every connection (an Entra token expires; at work: az account get-access-token --resource-type oss-rdbms --query accessToken -o tsv). Not set: $ATF_PG_PASSWORD.' },
+  { scope: 'user', group: 'Team (shared plans)', path: ['team', 'ssl'], type: 'choice', choices: ['verify-full', 'require'], default: 'verify-full', label: 'TLS', help: 'verify-full: TLS, the server’s certificate checked; require: TLS without checking it.' },
+  { scope: 'user', group: 'Team (shared plans)', path: ['team', 'secret_scan'], type: 'choice', choices: ['gitleaks', 'patterns'], labels: { gitleaks: 'nothing shared (gitleaks)', patterns: 'ATF’s own patterns (patterns)' }, default: 'gitleaks', label: 'Without gitleaks', help: 'Your shared plans’ documents and recorded files are checked for secrets before they go to the team: with gitleaks installed by gitleaks and ATF’s own patterns, whatever this says. Without it — gitleaks: they stay on this devpod until gitleaks is installed; patterns: they are checked by ATF’s own patterns alone and shared (fewer secrets recognised). Events are always checked.' },
+  { scope: 'user', group: 'Team (shared plans)', path: ['team', 'secret_patterns'], type: 'lines', regex: true, default: [], label: 'Your team’s own secrets', help: 'Regular expressions, one per line, checked on top: what only your team knows is secret (an internal host name, a token format). E.g. corp\\.internal or XYZ-[0-9a-f]{32}.' },
+  { scope: 'user', group: 'Team (shared plans)', path: ['team', '$check'], type: 'teamcheck', default: null, label: 'Check', help: 'atf team check: the login command, the connection, who you are there, the ATF tables, notifications, and how what you share is checked for secrets.' },
   { scope: 'user', group: 'Agents (the session daemon: atf-web, atf spawn outside herdr)', path: ['sessions', 'lifecycle'], type: 'choice', choices: ['ephemeral', 'persistent'], default: 'ephemeral', label: 'Finished agents', help: 'ephemeral: their sessions close once they finished; persistent: they stay.' },
   // ---- herdr's plugin
   { scope: 'herdr', group: 'Agents', path: ['agent_kind'], type: 'choice', choices: KINDS, default: 'pi', label: 'Harness', help: 'What atf-herdr spawn / coordinate start, unless the plan or the project names one.' },
@@ -169,6 +183,20 @@ export function checkChange(scope, { path: p, value }, { themes = [], extra = []
     if (typeof value !== 'string' || !value.trim() || value.length > 4000) throw bad('text: the secret, env:NAME or file:path');
     return value.trim();
   }
+  if (s?.type === 'lines') {
+    // a list of text, one per line (regular expressions: each must compile)
+    if (!Array.isArray(value) || value.length > 200 || !value.every((x) => typeof x === 'string' && x.trim() && x.length <= 500)) throw bad('a list of lines');
+    const lines = [...new Set(value.map((x) => x.trim()))];
+    if (s.regex)
+      for (const x of lines)
+        try {
+          new RegExp(x);
+        } catch (e) {
+          throw bad(`not a regular expression: ${x} (${e.message.replace(/^Invalid regular expression: /, '')})`);
+        }
+    return lines;
+  }
+  if (s?.type === 'teamcheck') throw bad('not a setting');
   if (s?.type === 'workspaces') {
     if (!Array.isArray(value) || !value.every((x) => typeof x === 'string' && /^[a-z0-9][a-z0-9-]{0,40}$/.test(x))) throw bad('a list of workspace names');
     return [...new Set(value)].sort();

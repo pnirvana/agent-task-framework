@@ -240,6 +240,9 @@ function fileSettings(v) {
 function settingRow(v, s) {
   if (s.type === 'places') return placesEditor(v, s);
   if (s.type === 'workspaces') return workspacesEditor(v, s);
+  // team mode off: of the Team section only its switch
+  if (s.path[0] === 'team' && s.path[1] !== 'enabled' && v.scope === 'user' && valueOf(v.rt, ['team', 'enabled']) !== true) return '';
+  if (s.type === 'teamcheck') return teamCheck(v, s);
   const rt = v.rt;
   const cur = valueOf(rt, s.path);
   const shown = cur === undefined ? s.default : cur;
@@ -261,6 +264,9 @@ function settingRow(v, s) {
     const hidden = cur === '••••••';
     ctl = h('span', { class: 'tx' }, h('input', { class: 'field', 'data-k': k, type: hidden ? 'password' : 'text', value: hidden ? '' : cur ?? '', placeholder: hidden ? 'set, in the file: type to replace' : 'env:NAME, file:~/path, or the value', spellcheck: 'false', autocomplete: 'off', onchange: (e) => e.target.value.trim() !== '' && set(e.target.value.trim()) }));
   } else if (s.type === 'number') ctl = h('input', { class: 'field num', 'data-k': k, type: 'number', min: s.min, max: s.max, value: cur ?? '', placeholder: String(s.default), onchange: (e) => set(e.target.value === '' ? null : Number(e.target.value)) });
+  else if (s.type === 'lines')
+    // one per line; saved when the field is left
+    ctl = h('textarea', { class: 'field lines', 'data-k': k, rows: Math.max(2, Math.min(8, (cur ?? []).length + 1)), spellcheck: 'false', placeholder: 'one per line', onchange: (e) => set(e.target.value.split('\n').map((x) => x.trim()).filter(Boolean)) }, (cur ?? []).join('\n'));
   else if (s.type === 'multi')
     ctl = h(
       'span',
@@ -272,6 +278,21 @@ function settingRow(v, s) {
     ctl = h('span', { class: 'tx' }, h('input', { class: 'field', 'data-k': k, value: cur ?? '', placeholder: s.default ? `default: ${s.default}` : '', list: s.suggest ? `dl-${keyOf(s.path)}` : null, spellcheck: 'false', onchange: (e) => set(e.target.value.trim() === '' ? null : e.target.value) }), list);
   }
   return row(s.label, ctl, st, st.err ?? s.help, cur !== undefined ? () => edit(v, s.path, null) : null, !!st.err);
+}
+/** Settings › Team › Check: atf team check, its steps as they came out (saved settings: save first). */
+function teamCheck(v, s) {
+  const rt = v.rt;
+  const r = rt.teamCheck;
+  const run = () => {
+    rt.teamCheck = 'running';
+    redraw(v);
+    api('team-check')
+      .then((x) => ((rt.teamCheck = x), redraw(v)))
+      .catch((e) => ((rt.teamCheck = { ok: false, steps: [{ ok: false, what: e.message }] }), redraw(v)));
+  };
+  const ctl = h('span', { class: 'tx' }, h('button', { class: 'btn', disabled: r === 'running' ? true : null, onclick: run }, r === 'running' ? 'Checking…' : 'Check'));
+  const steps = r && r !== 'running' ? h('ul', { class: 'checks' }, r.steps.map((x) => h('li', { class: x.ok ? 'ok' : 'err' }, `${x.ok ? '✓' : '✗'} ${x.what}`))) : '';
+  return h('div', {}, row(s.label, ctl, { src: r && r !== 'running' ? (r.ok ? 'all good' : 'see below') : '' }, s.help, null, false), steps);
 }
 /** Settings › Workspaces: each one found (where from, its version), a switch each; what did not load, and why. */
 function workspacesEditor(v, s) {
@@ -387,7 +408,7 @@ function themeOptions(s, cur) {
 }
 function label(s, c) {
   if (s.choices === 'themes' || s.path.at(-1) === 'theme') return ctx.themes.find((t) => t.id === c)?.name ?? c;
-  return String(c);
+  return s.labels?.[c] ?? String(c);
 }
 
 // ---- the harness settings: per harness, the coordinator's and agents' model and thinking level, the model menu

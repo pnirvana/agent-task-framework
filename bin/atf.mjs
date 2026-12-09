@@ -22,6 +22,13 @@ import {
   HUMAN,
   BLOCK_FOR,
   brief,
+  LINK_RELS,
+  isQuestionId,
+  notHeldBy,
+  inFocus,
+  focusesOf,
+  holdWithParts,
+  partsSaid,
 } from '../src/core.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -37,6 +44,9 @@ import {
   listPlanIds,
   getCurrentPlan,
   setCurrentPlan,
+  docsDir,
+  recordConflicts,
+  scratchDir,
   loadPlan,
   readEvents,
   transact,
@@ -61,6 +71,40 @@ import {
 import { readConfigFile, writeConfigFile } from '../src/toml.mjs';
 import { configPlaces, initConfigFile, pluginConfigDir, userConfigDir } from '../src/config.mjs';
 import { agentsFor, agentsText } from '../src/agents.mjs';
+import { currentPerson, resolvePerson, personName, showPersons } from '../src/person.mjs';
+import { recordedContent } from '../src/writes.mjs';
+import { isShared, remoteConfig, openRemote, syncPlan, syncState, pendingOf } from '../src/sync.mjs';
+import { startSync, syncRunning } from '../src/syncd.mjs';
+import { makeWorkspace, repositoriesOf, taskRepositories, workspaceDir, workspaceOf, workspacesOf } from '../src/workspace.mjs';
+import { sharePlan, joinPlan, remoteFromArg } from '../src/share.mjs';
+import { teamEnabled, TEAM_OFF, teamSettings } from '../src/team.mjs';
+import { syncShared, recordedBlob, heldOf, shareAnyway } from '../src/docsync.mjs';
+import { heldSaid, scanMode, gitleaksVersion, scanPatterns } from '../src/secrets.mjs';
+import { humanAction } from '../src/actions.mjs';
+
+/**
+ * The help with team mode off (src/team.mjs): without what only a team uses (sharing,
+ * syncing, conflicts, holders, team tasks), worded for one person, as before.
+ */
+function soloHelp(text) {
+  const TEAM = [/^  atf plan (share|join|sync)\b/, /^  atf sync\b/, /^  atf team\b/, /^  atf conflict\b/, /^  atf plan docs --share-anyway/, /^ {18}\[--(team|for PERSON)\]/, /^  atf (give|take)\b/, /^  --allow-secret\b/];
+  const out = [];
+  let skipping = false;
+  for (const line of text.split('\n')) {
+    const lead = line.length - line.trimStart().length;
+    if (skipping && lead >= 30) continue; // the dropped entry's own lines
+    skipping = TEAM.some((r) => r.test(line));
+    if (!skipping) out.push(line);
+  }
+  return out
+    .join('\n')
+    .replace('Plan questions (the team\'s, docs/team-plans.md; each answered on its own)', 'Plan questions (each answered on its own)')
+    .replace(/a question for the team: for a person, or nobody's\n {40}until someone takes it up \(Q1, Q2, …\)/, 'a question at the plan level (Q1, Q2, …)')
+    .replace(/your person/g, 'the human')
+    .replace(/ and, in a shared\n {40}plan, what is held back as a possible secret/, '')
+    .replace(' [--assignee WHO] [--team]', ' [--assignee WHO]')
+    .replace("(-: nobody's)", '(-: nobody)');
+}
 
 const HELP = `atf — Agent Task Framework
 
@@ -71,10 +115,44 @@ Setup / plans
                                         numbered under their parent (T6.2), unless --ids flat
                                         (--doc: the plan's documents, read by every new coordinator)
   atf plan list | use <id>
+  atf plan files [<path> [--version N]]  what coordinators and agents wrote outside the code
+                                        and the documents folder (recorded by their harness),
+                                        or one of them in full
+  atf workspace [<task> [--repo <repository>]… [--branch B] [--base REF] [--path]]
+                                        a task's directory: a worktree of each repository on one
+                                        branch (atf/<plan>/<task>), in the project folder; its
+                                        agents start there. Without --repo: rebuilds a recorded
+                                        one here (another devpod's task) from your clones and the
+                                        pushed branch. No task: the plan's task directories
+  atf plan share [--to postgres|dir:<path>]  share this plan with your team ([team] in your
+                                        config): its log is the shared plan's beginning
+  atf plan join <id> [--dir <folder>] [--from postgres|dir:<path>]
+                                        take part in a shared plan: where it lives here is
+                                        yours (default: a new project in your projects folder)
+  atf plan sync                         a shared plan, now: push what is pending, fetch what is
+                                        new (the sync process does it all along)
+  atf sync                              the sync process in the foreground (atf-web and
+                                        atf-sessions run it): pushes what is written here at once,
+                                        writes in what others push
+  atf team check                        the team's Postgres ([team] in your config): the token,
+                                        the connection, who you are there, LISTEN/NOTIFY, and
+                                        how what you share is checked for secrets (gitleaks)
+  atf team setup                        the SQL to run once per team (tables, atf_push)
+  atf conflict list [--all] | show <C> | resolve <C> [-m "…"]
+                                        what two people changed at once while out of sync: both
+                                        kept, shown to both; whoever checks it settles it
+  atf plan scratch [--path | --clear]   the plan's scratch folder: temporary artifacts, not plan
+                                        documents, not recorded, never shared; kept until cleared
+  atf plan docs [--path]               the plan's documents folder: whatever is written there
+                                        (any format, subfolders) is a plan document; with its
+                                        documents (--path: the folder only) and, in a shared
+                                        plan, what is held back as a possible secret
+  atf plan docs --share-anyway <file>   held back, and no secret: shared as it is now
   atf plan show [id]                    plan overview: structure, ownership, decisions, artifacts
   atf plan new <title> ... [--coordinator NAME]   (default: you become its coordinator)
   atf plan new <title> ... [--harness KIND] [--coordinator-model M] …   as for plan update
   atf plan update [--title T] [--goal G] [--desc D] [--doc PATH]... [--resume fresh|auto|resume]
+                  [--task-dirs on|off]       a directory per task implemented (new plans: on)
                   [--parent-review on|off]   parents with criteria are reviewed when their
                                         subtasks are done (new plans: on; older plans: off)
                   [--coordinator NAME]    (--doc replaces the list; --doc - clears it)
@@ -86,7 +164,11 @@ Setup / plans
                                         launcher's config [sessions.<kind>] (herdr: [<kind>])
   atf plan checkpoint "<where the plan stands, what you wait for, what is next>"
                                         (coordinator) handoff to the next coordinator session
-  atf plan ask "<question>"             (coordinator) a question for the human about the whole plan
+  atf plan ask "<question>" [--instead Q3]
+                                        (coordinator) a question for your person (Q4: theirs
+                                        alone); answered, or by their next plan note; no
+                                        longer needed: atf question drop; asking again:
+                                        --instead the old one (dropped, replaced)
   atf plan reply "<answer or result>"   (coordinator) your answer to the human, in a sentence or
                                         two: for their information, shown with the plan until
                                         they read it (a turn the human started that ends with
@@ -107,9 +189,26 @@ Tasks (coordinator)
                                    --agent, --review, labels): pass what it needs
                   [--review]       must go to review before done (--review=false clears it)
                   [--reviewer human]  who must review it (default: the coordinator; implies --review)
+                  [--team]         the team's, not part of anyone's work (docs/team-plans.md):
+                                   for a person (--assign), or nobody's until someone takes it
+                                   up; never dispatched or picked by \`atf next\` while nobody's
+                  [--for PERSON]   a shared plan: the person who holds it (only their
+                                   coordinator handles it; default: whoever's adds it)
+                  [--link rel:ID]...  links to tasks or questions: ${LINK_RELS.join(', ')}
+                                   (e.g. --link raised-by:T7); on edit they replace the
+                                   links, --link - clears them
   atf edit <task> [same flags as add; --dep/--accept/--label replace lists]
   atf assign <task> <who|->            assign / unassign. Assigning a parent task hands the
                                         whole subtree (work package) to that agent
+  atf give <task> <person|nobody>       a shared plan: who holds the task (only their
+                                        coordinator starts, reviews, approves or ends it).
+                                        A coordinator gives only what its person holds
+  atf take <task> [--relay "<their words>"]
+                                        you hold it now (taken from someone: they are told),
+                                        with its parts nobody holds (others' stay theirs;
+                                        giving it gives them too).
+                                        A coordinator: only when its person told it to
+                                        (--relay, required), and only a nobody's task
 
 Tasks (worker)
   atf next [--package] [-m msg]         start next ready task: assigned to you, then inside your
@@ -147,15 +246,19 @@ Tasks (worker)
                                         coordinator: start a new agent for the task in its own
                                         session (herdr pane, or ATF's sessions); it is assigned
                                         the task and given its prompt
-  atf coordinate [plan] [--fresh] [--kind K]
+  atf coordinate [plan] [--focus T3] [--fresh] [--kind K]
                                         start the plan's coordinator (resumes its session;
-                                        --fresh: a new one, after a checkpoint handoff)
+                                        --fresh: a new one, after a checkpoint handoff).
+                                        --focus: a coordinator of its own for that task, its
+                                        implementation plan (one per task, as per plan)
   atf dispatch <task> [--name N] [--early]  coordinator: assign it and print the prompt for a
                                         subagent of your own harness (it adds --as N to atf commands)
   atf block <task> -m <reason> [--on T8,T9]
                                         needs a decision: a question for the coordinator (write
                                         a checkpoint first, then end). --on: blocked on other
                                         tasks; the coordinator restarts it when they are done
+  atf block <task> -m <reason> --on Q4  waits on a plan question; can go on once
+                                        it is answered (or dropped)
   atf block <task> --for human -m "<question>" [--recommend "<your view>"]
                                         (coordinator) escalate a question (or a failed task) to
                                         the human; their answer comes back to you
@@ -180,6 +283,17 @@ Tasks (worker)
                                         As the human: a change request for the coordinator
   atf cancel | reopen | release <task> [-m msg]
 
+Plan questions (the team's, docs/team-plans.md; each answered on its own)
+  atf question ask "<question>" [--for WHO] [--link raised-by:T7]... [--instead Q3]
+                                        a question for the team: for a person, or nobody's
+                                        until someone takes it up (Q1, Q2, …). Promoting a
+                                        task's question: ask it here, linked raised-by the task
+  atf question answer <Q> "<answer>" [--relay "<their words>"]
+  atf question for <Q> <who|->          who it is for (-: nobody's)
+  atf question link <Q> --link rel:ID...  replaces its links (--link -: none)
+  atf question drop <Q> -m "<why>" | reopen <Q> [-m "<why>"]
+  atf question list [--all] | show <Q>  (atf brief Q2 too)
+
 Relaying the human's decisions (coordinator; the human said it in your chat)
   atf note <task> --relay "<their words>"        an answer / decision, verbatim
   atf done <task> --relay "<their words>"        their approval (also of a review for the human)
@@ -196,7 +310,7 @@ Permissions (an agent's harness asks whether it may run something; [approvals] r
 
 Viewing
   atf status [--watch]                  board summary (--watch: live-updating)
-  atf list [--status S] [--ready] [--mine] [--assignee WHO]   (--mine includes your packages)
+  atf list [--status S] [--ready] [--mine] [--assignee WHO] [--team]   (--mine includes your packages)
   atf show <task>
   atf log [-n N] [--follow]
   atf plans [--all] [--closed]          active plans in this project / all known projects
@@ -241,11 +355,12 @@ Global flags
   --role R      actor role          (default: $ATF_ROLE, e.g. coordinator|subagent)
   --json        machine-readable output
   --force       bypass transition/ownership checks
+  --allow-secret  a shared plan: write it though it looks like a secret (it is none)
 `;
 
 // ---------- args ----------
-const BOOL = new Set(['add', 'json', 'force', 'follow', 'ready', 'mine', 'help', 'all', 'watch', 'package', 'closed', 'fresh', 'early', 'review', 'new', 'live', 'active', 'no-refresh', 'open', 'patch', 'session']);
-const MULTI = new Set(['accept', 'dep', 'label', 'doc']);
+const BOOL = new Set(['add', 'json', 'force', 'follow', 'ready', 'mine', 'help', 'all', 'watch', 'package', 'closed', 'fresh', 'early', 'review', 'new', 'live', 'active', 'no-refresh', 'open', 'patch', 'session', 'team', 'path', 'clear', 'allow-secret']);
+const MULTI = new Set(['accept', 'dep', 'label', 'doc', 'link', 'repo']);
 const SHORT = { m: 'message', n: 'limit', h: 'help', j: 'json' };
 
 function parseArgs(argv) {
@@ -339,13 +454,33 @@ function scopeRoots() {
 }
 
 let FLAGS;
+// ---------- people (docs/team-plans.md) ----------
+let ROOT = null; // the project ctx() found: who "you" are is asked there (git config)
+let VIEW = null; // the plan being shown: whether agents carry their person
+const meHere = () => currentPerson(ROOT ?? process.cwd());
+const view = (state) => (state && (VIEW = state), state);
+/**
+ * An actor or person as shown: a person by email as their short name (greg), an agent
+ * with its person (greg/w1) once the plan has another person than you in it (or is not
+ * yours), else as written.
+ */
+function shown(id, person = null) {
+  if (!id) return id ?? '?';
+  if (String(id).includes('@')) return personName(id, meHere());
+  person ??= VIEW?.actors?.[id]?.person ?? null;
+  if (!person || !VIEW || !showPersons(VIEW, meHere())) return id;
+  const n = personName(person, meHere());
+  return id === HUMAN ? n : `${n}/${id}`;
+}
+
 function ctx({ needPlan = true } = {}) {
   const root = findRoot();
   if (!root) die('no .atf directory found (run `atf init`, or set ATF_DIR)');
+  ROOT = root;
   const planId = FLAGS.plan || getCurrentPlan(root);
   if (needPlan) {
     if (!planId) die('no current plan (use --plan, $ATF_PLAN, or `atf plan new`)');
-    if (!fs.existsSync(eventsPath(root, planId))) die(`plan not found: ${planId}`);
+    if (!fs.existsSync(eventsPath(root, planId)) && !isShared(root, planId)) die(`plan not found: ${planId}`); // (a shared plan not fetched yet: atf plan sync)
   }
   const actor = resolveActor({ id: FLAGS.as, role: FLAGS.role });
   if (actor.id === HUMAN && !FLAGS.role) actor.role = 'human'; // whatever $ATF_ROLE the shell has
@@ -429,6 +564,31 @@ function nextTaskId(state, parent = null) {
 
 /** An id as written by a person ("6.2", "t6") → the task's id, if there is one. */
 const canonId = (state, x) => (x && !state.tasks[x] ? [String(x).toUpperCase(), 'T' + x].find((y) => state.tasks[y]) ?? x : x);
+/** A task or a plan question (q4 → Q4). */
+const canonItem = (state, x) => (x && /^q\d+$/i.test(String(x)) ? String(x).toUpperCase() : canonId(state, x));
+/** --instead Q3 (asking again): drops Q3, replaced by the new question `id`. */
+function insteadOf(state, id) {
+  if (FLAGS.instead === undefined) return [];
+  const q = state.fquestions[canonItem(state, String(FLAGS.instead))] ?? die(`--instead: unknown question ${FLAGS.instead}`);
+  if (q.status !== 'open') die(`--instead: ${q.id} is already ${q.status}`);
+  return [{ type: 'question.dropped', data: { id: q.id, message: `asked again as ${id}`, replaced_by: id } }];
+}
+/**
+ * --link rel:ID ... (LINK_RELS; ID a task or a question): [{rel, to}]. `--link -` clears
+ * them. `self`: the item being written (it links to nothing of its own).
+ */
+function linksFromFlags(state, self = null) {
+  if (FLAGS.link === undefined) return undefined;
+  if (FLAGS.link.length === 1 && FLAGS.link[0] === '-') return [];
+  return FLAGS.link.flatMap((x) => String(x).split(',')).map((x) => x.trim()).filter(Boolean).map((x) => {
+    const m = x.match(/^([a-z-]+):(.+)$/);
+    if (!m || !LINK_RELS.includes(m[1])) die(`--link ${x}: give rel:ID, rel one of ${LINK_RELS.join(', ')} (e.g. --link raised-by:T7)`);
+    const to = canonItem(state, m[2].trim());
+    if (!state.tasks[to] && !state.fquestions[to]) die(`--link ${x}: no task or question ${to}`);
+    if (to === self) die(`--link ${x}: an item does not link to itself`);
+    return { rel: m[1], to };
+  });
+}
 
 function taskFieldsFromFlags(f, state, selfId) {
   f = { ...f };
@@ -453,6 +613,10 @@ function taskFieldsFromFlags(f, state, selfId) {
   }
   if (f.reviewer !== undefined) d.reviewer = f.reviewer === '-' || f.reviewer === '' ? null : f.reviewer;
   if (f.review !== undefined) d.review = !!f.review;
+  // the team's (docs/team-plans.md), not part of anyone's work: --team=false takes it back
+  if (f.team !== undefined) d.team = !!f.team;
+  const links = linksFromFlags(state, selfId);
+  if (links) d.links = links;
   if (f.from !== undefined) {
     if (!state.tasks[f.from]) die(`unknown task in --from: ${f.from}`);
     d.origin = f.from;
@@ -500,8 +664,8 @@ function treeOrder(state) {
   return treeRows(state).map((r) => r.id);
 }
 function ownerLabel(t) {
-  if (t.assignee) return cyan(`@${t.assignee}`);
-  if (t.owner) return dim(cyan(`@${t.owner}`)); // inherited from the work package
+  if (t.assignee) return cyan(`@${shown(t.assignee)}`);
+  if (t.owner) return dim(cyan(`@${shown(t.owner)}`)); // inherited from the work package
   return '';
 }
 function renderTaskLine(t, state, prefix = '') {
@@ -512,20 +676,24 @@ function renderTaskLine(t, state, prefix = '') {
     const done = t.children.filter((c) => (state.tasks[c].rollup_status ?? state.tasks[c].status) === 'done').length;
     bits.push(dim(`[${done}/${leaves}${t.rollup_percent != null ? ` · ${t.rollup_percent}%` : ''}]`));
   }
+  if (t.team) bits.push(yellow(t.owner ? 'team' : "team · nobody's yet"));
   const who = ownerLabel(t);
   if (who) bits.push(t.children.length && t.assignee ? `${who}${dim(' (package)')}` : who);
   if (t.status === 'in_progress' && t.percent != null) bits.push(yellow(`${t.percent}%`));
   if (t.changes_requested) bits.push(magenta(`↺ attempt ${t.attempts?.length ?? t.feedback.length + 1}`));
   else if ((t.attempts?.length ?? 1) > 1) bits.push(dim(`attempt ${t.attempts.length}`));
   else if (t.ready) bits.push(green('ready'));
-  if (t.status === 'todo' && t.waiting_on.length) bits.push(dim(`waits on ${t.waiting_on.join(',')}`));
-  if (t.status === 'blocked' && t.blocked_on.length) bits.push(t.can_resume ? green(`can resume (${t.blocked_on.join(',')} done)`) : dim(`blocked on ${t.blocked_on.join(',')}`));
+  if (t.status === 'todo' && t.waiting_on.length) bits.push(dim(`waits on ${t.waiting_on.map((d) => (t.waiting_via?.[d] ? `${d} (via ${t.waiting_via[d]})` : d)).join(',')}`));
+  if (t.status === 'blocked' && t.blocked_on.length) bits.push(t.can_resume ? green(`can resume (${t.blocked_on.join(',')} ${t.blocked_on.some(isQuestionId) ? 'settled' : 'done'})`) : dim(`blocked on ${t.blocked_on.join(',')}`));
   return `${dim(prefix)}${bold(t.id)} ${badge(st)}  ${t.children.length ? bold(t.title) : t.title}  ${bits.join(' ')}`;
 }
 function breadcrumb(t, state) {
   return t.path.map((id) => `${id} ${state.tasks[id].title}`).join(' › ');
 }
-function renderStatus(state) {
+function renderStatus(state, focus = null) {
+  view(state);
+  const ft = focus && state.tasks[focus];
+  if (ft) return renderFocusStatus(state, ft);
   const pct = Math.round(state.progress * 100);
   const width = 24;
   const fill = Math.round((pct / 100) * width);
@@ -538,6 +706,7 @@ function renderStatus(state) {
     '',
     ...treeRows(state).map((r) => renderTaskLine(state.tasks[r.id], state, r.prefix)),
   ].filter((l) => l !== null);
+  lines.push(...planLines(state));
   const attention = state.order
     .map((id) => state.tasks[id])
     // a task blocked --on other tasks just waits for them: not a matter for anyone
@@ -561,12 +730,50 @@ function renderStatus(state) {
   }
   return lines.join('\n');
 }
+/**
+ * A coordinator's focus (docs/team-plans.md): its task as its implementation plan, the
+ * task's subtree and what needs attention in it, then the rest of the plan in a line (--all: it all).
+ */
+function renderFocusStatus(state, ft) {
+  const ids = new Set(state.order.filter((id) => inFocus(state, id, ft.id)));
+  const leaves = [...ids].filter((id) => !state.tasks[id].children.length);
+  const done = leaves.filter((id) => state.tasks[id].status === 'done').length;
+  const lines = [
+    `${bold(`${ft.id} ${ft.title}`)} ${dim(`your focus, in plan "${state.title}" [${state.id}]`)} ${badge(ft.rollup_status ?? ft.status)}`,
+    ft.description && ft.description !== ft.title ? dim(`goal: ${ft.description.split('\n')[0].slice(0, 200)}`) : null,
+    ft.checkpoint?.message ? dim(`checkpoint: ${ft.checkpoint.message.split('\n')[0].slice(0, 200)}`) : null,
+    ft.waiting_on?.length ? yellow(`waits on ${ft.waiting_on.join(', ')}: its parts start once ${ft.waiting_on.length === 1 ? 'it is' : 'they are'} done; shape it meanwhile`) : null,
+    `${done} of ${leaves.length} done`,
+    '',
+    ...treeRows(state).filter((r) => ids.has(r.id)).map((r) => renderTaskLine(state.tasks[r.id], state, r.prefix)),
+  ].filter((l) => l !== null);
+  const attention = [...ids].map((id) => state.tasks[id]).filter((t) => (t.status === 'blocked' && !t.blocked_on.length && !t.answered) || t.status === 'review' || t.human_input?.length);
+  const asked = (state.questions ?? []).filter((q) => q.question && state.fquestions[q.question]?.links?.some((l) => l.to === ft.id));
+  if (attention.length || asked.length) {
+    lines.push('', bold('needs attention:'));
+    for (const q of asked) lines.push(`  ${bold(q.question)} ${red('question')}${magenta(' for your person')} ${q.message}`);
+    for (const t of attention) lines.push(`  ${t.id} ${badge(t.status)} ${t.human_input?.length ? magenta(`human input: ${t.human_input.map((n) => n.message).join(' | ')}`) : t.last_message || ''}`);
+  }
+  const top = state.order.filter((id) => !state.tasks[id].parent);
+  const open = (state.open_team_questions ?? []).length;
+  lines.push('', dim(`the plan: ${top.length} top-level task${top.length === 1 ? '' : 's'}${open ? `, ${open} open question${open === 1 ? '' : 's'}` : ''} (atf status --all)`));
+  return lines.join('\n');
+}
+/**
+ * The plan level (docs/team-plans.md): its open questions (its tasks are in the tree,
+ * marked `team`; atf list --team lists them).
+ */
+function planLines(state) {
+  const qs = (state.open_questions ?? []).map((id) => state.fquestions[id]);
+  if (!qs.length) return [];
+  return ['', bold('open questions (plan level):'), ...qs.map((q) => '  ' + renderQuestionLine(q))];
+}
 function renderActorLine(a, state) {
   const owned = a.owned.map((id) => state.tasks[id]);
   const done = owned.filter((t) => t.status === 'done').length;
   const active = owned.filter((t) => !TERMINAL.has(t.status) && t.status !== 'todo').map((t) => `${t.id}(${t.status})`);
   const pk = a.packages.length ? ` packages ${a.packages.join(',')}` : '';
-  return `  ${cyan(a.id)} ${dim(a.role || '')}${pk} · ${done}/${owned.length} done${active.length ? ' · ' + active.join(' ') : ''} ${a.last_seen ? dim(`seen ${ago(a.last_seen)}`) : dim('not started')}`;
+  return `  ${cyan(shown(a.id, a.person))} ${dim(a.role || '')}${pk} · ${done}/${owned.length} done${active.length ? ' · ' + active.join(' ') : ''} ${a.last_seen ? dim(`seen ${ago(a.last_seen)}`) : dim('not started')}`;
 }
 /**
  * The plan's harness after --harness / --coordinator-model / --coordinator-thinking /
@@ -600,25 +807,97 @@ const harnessText = (h) =>
     ? ''
     : [h.kind, ...['coordinator', 'agent'].map((r) => (h[r] && Object.keys(h[r]).length ? `${r}: ${[h[r].model, h[r].thinking && `thinking ${h[r].thinking}`].filter(Boolean).join(', ')}` : null))].filter(Boolean).join(' · ');
 
+/** A plan question in one line: Q2 open for greg · the question · its links. */
+function renderQuestionLine(q) {
+  const st = { open: yellow('open'), answered: green('answered'), dropped: dim('dropped') }[q.status];
+  const links = (q.links ?? []).map((l) => `${l.rel} ${l.to}`).join(', ');
+  const by = (a) => (a.relayed ? `${magenta(shown(a.relayed.from, a.person))} ${dim('via ' + shown(a.actor, a.person))}` : cyan(shown(a.actor, a.person)));
+  return `${bold(q.id)} ${st}${q.for ? magenta(` for ${shown(q.for)}`) : dim(" nobody's yet")}  ${q.message}${links ? dim(`  (${links})`) : ''}${q.answer ? `\n   ${dim(q.status === 'dropped' ? 'dropped by' : 'answered by')} ${by(q.answer)}: ${q.answer.message}` : ''}`;
+}
+/** Links of an item, both ways: "raised-by T7 …", "T9 answers this …". */
+function linkLines(item, state) {
+  const title = (id) => state.tasks[id]?.title ?? state.fquestions?.[id]?.message ?? '';
+  const status = (id) => (state.tasks[id] ? state.tasks[id].rollup_status ?? state.tasks[id].status : state.fquestions?.[id]?.status ?? '?');
+  return [
+    ...(item.links ?? []).map((l) => `  ${l.rel} ${bold(l.to)} ${dim(`${status(l.to)} · ${title(l.to).slice(0, 80)}`)}`),
+    ...(item.linked_from ?? []).map((l) => `  ${bold(l.from)} ${l.rel} this ${dim(`${status(l.from)} · ${title(l.from).slice(0, 80)}`)}`),
+  ];
+}
+function renderQuestion(q, state) {
+  view(state);
+  const L = [renderQuestionLine(q), dim(`asked by ${shown(q.actor, q.person)}, ${ago(q.ts)}`)];
+  const ll = linkLines(q, state);
+  if (ll.length) L.push('', bold('links:'), ...ll);
+  const waiting = state.order.filter((id) => state.tasks[id].blocked_on.includes(q.id));
+  if (waiting.length) L.push('', `${bold('waiting on it:')} ${waiting.join(', ')}`);
+  if (q.history.length) L.push('', bold('history:'), ...q.history.map((h) => `  ${dim(h.ts.slice(0, 16).replace('T', ' '))} ${cyan(shown(h.actor, h.person))} ${h.type === 'for' ? `for ${h.for ? shown(h.for) : 'nobody'}` : 'reopened'}${h.message ? dim(' — ' + h.message) : ''}`));
+  return L.join('\n');
+}
+
+/** Repositories (src/workspace.mjs, repositoriesOf): one line each, its tasks, whether it is here. */
+function renderRepos(repos, { tasksToo = true } = {}) {
+  return repos.map((r) => {
+    const tasks = r.tasks.map((x) => `${x.task}${x.how === 'changed' ? '' : ' (directory)'}${x.person && VIEW && showPersons(VIEW, meHere()) ? ` ${shown(x.person)}` : ''}${x.branch ? dim(` ⎇ ${x.branch}`) : ''}`).join(', ');
+    return `  ${bold(r.name)}${r.url ? dim(` ${r.url}`) : ''}${tasksToo ? ` · ${tasks}` : ''}${r.here === false ? yellow(' · not on this devpod') : ''}`;
+  });
+}
+
+/** The plan's task directories, and repositories several open tasks change. */
+function renderWorkspaces(state, root) {
+  const { list, shared } = workspacesOf(state, root);
+  if (!list.length) return '';
+  return [
+    ...list.map((w) => `  ${bold(w.task)} ${w.name} ${dim(`· ${w.branch} · ${w.repos.map((r) => r.name).join(', ') || 'no repositories'} · ${shown(w.by, w.person)}${w.here === false ? ' · not on this devpod (atf workspace ' + w.task + ')' : ''}${TERMINAL.has(w.status) ? ' · ' + w.status : ''}`)}`),
+    ...shared.map((x) => yellow(`  ${x.repo}: changed by ${x.tasks.map((t) => `${t.task}${t.person ? ` (${shown(null, t.person)})` : ''}`).join(' and ')} at the same time`)),
+  ].join('\n');
+}
+
 function renderPlan(state) {
+  view(state);
   const L = [renderStatus(state).split('\n').slice(0, 3).join('\n')];
   L.push(dim(`created ${state.created_at?.slice(0, 16).replace('T', ' ')} by ${state.created_by ?? '?'} · updated ${ago(state.updated_at)} · ${state.parent_review ? 'parent_review: parents with criteria are reviewed when their subtasks are done' : 'parents are containers (atf plan update --parent-review on)'}`));
+  // a shared plan (src/sync.mjs): since when it is not synced, and conflicts to check
+  if (ROOT && state.id && isShared(ROOT, state.id)) {
+    const s = syncState(ROOT, state.id);
+    if (state.shared) L.push(dim(`shared ${state.shared.ts.slice(0, 10)} by ${shown(state.shared.actor, state.shared.person)}`));
+    const waiting = pendingOf(ROOT, state.id).length;
+    if (!teamEnabled()) L.push(yellow('shared · not synced: team mode is off (atf team on)'));
+    else L.push(
+      s.error
+        ? yellow(`shared · not synced since ${s.since?.slice(0, 16).replace('T', ' ')}: ${s.error}`)
+        : dim(`shared · synced up to #${s.synced}${s.at ? ` ${ago(s.at)}` : ''}${waiting ? ` · ${waiting} to push` : ''}`),
+    );
+    if (teamEnabled() && !syncRunning()) L.push(yellow('the sync process is not running: what you write stays here, what others write does not come in') + dim(' (atf sync, or atf-web / atf-sessions start)'));
+  }
+  const dirs = renderWorkspaces(state, ROOT);
+  if (state.task_dirs || dirs) L.push('', bold('task directories:') + dim(state.task_dirs ? ' (a task you implement gets one: atf workspace <task> --repo …; its agents start there)' : ' (atf plan update --task-dirs on: for every task implemented)'), dirs || dim('  none yet'));
+  // where its tasks worked (docs/team-plans.md, Repositories), here or not
+  const repos = repositoriesOf(state, ROOT);
+  if (repos.length) L.push('', bold('repositories:') + dim(' (where its tasks worked: changed, or a task directory with it)'), ...renderRepos(repos));
+  const openConflicts = Object.values(state.conflicts ?? {}).filter((c) => c.status === 'open');
+  if (openConflicts.length) L.push(yellow(`conflicts: ${openConflicts.map((c) => `${c.id} ${c.item}`).join(', ')}`) + dim(' (changed by two people at once: atf conflict show <C>)'));
   if (state.status_message) L.push('', bold('status: ') + state.status_message);
   if (state.description) L.push('', state.description);
-  if (state.docs?.length) L.push('', bold('documents:') + dim(' (read these first: the plan\'s design and approach)'), ...state.docs.map((d) => `  ${d}`));
+  const docs = state.documents ?? state.docs ?? [];
+  if (docs.length) L.push('', bold('documents:') + dim(' (read these first: the plan\'s design and approach; atf plan docs: its documents folder)'), ...docs.map((d) => `  ${d}`));
+  const written = Object.values(state.files ?? {});
+  if (written.length) L.push('', bold('written outside the plan\'s documents:') + dim(' (atf plan files: they are not plan documents unless moved into its documents folder)'), ...written.slice(-10).map((f) => `  ${f.rel ?? f.path}${dim(` · ${shown(f.versions.at(-1).actor, f.versions.at(-1).person)} · ${ago(f.versions.at(-1).ts)}`)}`));
   if (state.checkpoint) L.push('', bold('plan checkpoint') + dim(` (${state.checkpoint.actor ?? '?'}, ${ago(state.checkpoint.ts)}):`), state.checkpoint.message);
   if (state.questions?.length) L.push('', bold('open questions for the human:'), ...state.questions.map((q) => `  ${q.message}`));
   const pnotes = state.notes.filter((n) => n.kind !== 'checkpoint' && !(state.questions ?? []).includes(n));
-  if (pnotes.length) L.push('', bold('plan notes:'), ...pnotes.slice(-10).map((n) => `  ${n.kind !== 'info' ? yellow(`[${n.kind}] `) : ''}${cyan(n.actor ?? '?')}: ${n.message}`));
+  if (pnotes.length) L.push('', bold('plan notes:'), ...pnotes.slice(-10).map((n) => `  ${n.kind !== 'info' ? yellow(`[${n.kind}] `) : ''}${cyan(shown(n.actor, n.person))}: ${n.message}`));
   if (state.harness?.kind) L.push('', `${bold('harness:')} ${harnessText(state.harness)}`);
-  if (state.session) L.push('', `${bold('coordinator session:')} ${cyan(state.session.actor ?? '?')} ${state.session.kind ?? ''} ${dim(state.session.ref)}`);
+  if (state.session) L.push('', `${bold('coordinator session:')} ${cyan(shown(state.session.actor))} ${state.session.kind ?? ''} ${dim(state.session.ref)}`);
+  L.push(...planLines(state));
+  const settled = (state.forder ?? []).map((id) => state.fquestions[id]).filter((q) => q.status !== 'open');
+  if (settled.length) L.push('', bold('settled questions:'), ...settled.map((q) => '  ' + renderQuestionLine(q)));
   L.push('', bold('structure:'), ...treeRows(state).map((r) => '  ' + renderTaskLine(state.tasks[r.id], state, r.prefix)));
   const actors = Object.values(state.actors).filter((a) => a.owned.length || a.packages.length);
   if (actors.length) L.push('', bold('ownership:'), ...actors.map((a) => renderActorLine(a, state)));
   const notes = state.order.flatMap((id) => state.tasks[id].notes.map((n) => ({ ...n, task: id })));
   for (const [kind, title] of [['decision', 'decisions'], ['question', 'open questions'], ['warning', 'warnings']]) {
     const ns = notes.filter((n) => n.kind === kind);
-    if (ns.length) L.push('', bold(title + ':'), ...ns.map((n) => `  ${n.task} ${cyan(n.actor ?? '')}: ${n.message}`));
+    if (ns.length) L.push('', bold(title + ':'), ...ns.map((n) => `  ${n.task} ${cyan(shown(n.actor, n.person))}: ${n.message}`));
   }
   const arts = state.order.flatMap((id) => state.tasks[id].artifacts.map((x) => ({ ...x, task: id })));
   if (arts.length) L.push('', bold('artifacts:'), ...arts.map((x) => `  ${x.task} ${x.kind}: ${x.ref}${x.description ? dim(' — ' + x.description) : ''}`));
@@ -656,25 +935,30 @@ function liveLines(t, runs, indent = '  ') {
   return L;
 }
 function renderTask(t, state) {
+  view(state);
   const L = [];
   if (t.path.length) L.push(dim(breadcrumb(t, state) + ' ›'));
   L.push(`${bold(t.id)} ${badge(t.rollup_status ?? t.status)}  ${bold(t.title)}`);
-  if (t.assignee) L.push(`assignee: ${cyan(t.assignee)}${t.children.length ? dim(' (owns this work package)') : ''}`);
+  if (t.assignee) L.push(`assignee: ${cyan(shown(t.assignee))}${t.children.length ? dim(' (owns this work package)') : ''}`);
   if (t.agent) L.push(`agent:    ${magenta(t.agent)} ${dim('(agent definition to run it with)')}`);
   if (t.model || t.thinking) L.push(`model:    ${magenta([t.model, t.thinking && `thinking ${t.thinking}`].filter(Boolean).join(', '))} ${dim('(from the model menu: atf models)')}`);
   if (t.reviewer) L.push(`reviewer: ${magenta(t.reviewer)} ${dim('(must approve it, not the coordinator)')}`);
   else if (t.review) L.push(`review:   ${magenta('required')} ${dim(`(finish with atf review ${t.id} -m "what to check", not done)`)}`);
+  if (t.team) L.push(`team:     ${yellow(t.owner ? 'the team\'s' : 'the team\'s, nobody\'s yet')} ${dim('(a person\'s to do, not part of anyone\'s work)')}`);
   if (t.origin) L.push(`follow-up of: ${t.origin} ${dim(state.tasks[t.origin]?.title ?? '')}`);
-  if (!t.assignee && t.owner) L.push(`owner:    ${cyan(t.owner)} ${dim(`(via package ${[...t.path].reverse().find((id) => state.tasks[id].assignee)})`)}`);
+  if (!t.assignee && t.owner) L.push(`owner:    ${cyan(shown(t.owner))} ${dim(`(via package ${[...t.path].reverse().find((id) => state.tasks[id].assignee)})`)}`);
   if (t.followups?.length) L.push(`follow-ups:   ${t.followups.map((id) => `${id}(${state.tasks[id].status})`).join(', ')}`);
   if (t.children.length)
     L.push(`subtasks: ${t.children.map((id) => `${id}(${state.tasks[id].rollup_status ?? state.tasks[id].status}${state.tasks[id].owner && state.tasks[id].owner !== t.owner ? ' @' + state.tasks[id].owner : ''})`).join(', ')}`);
-  if (t.status === 'blocked' && !t.blocked_on.length) L.push(`question for: ${t.blocked_for === 'human' ? magenta('the human') : 'the coordinator'}${t.answered ? green('  (answered)') : ''}`);
+  if (t.status === 'blocked' && !t.blocked_on.length) L.push(`question for: ${t.blocked_for === 'human' ? magenta(t.blocked_person && VIEW && showPersons(VIEW, meHere()) ? shown(HUMAN, t.blocked_person) : 'the human') : 'the coordinator'}${t.answered ? green('  (answered)') : ''}`);
   if (t.recommend) L.push(`recommended: ${t.recommend} ${dim('(the coordinator)')}`);
   if (t.human_input?.length) L.push(`human input: ${magenta(t.human_input.map((n) => n.message).join(' | '))} ${dim('(for the coordinator, not handled yet)')}`);
-  if (t.blocked_on.length) L.push(`blocked on: ${t.blocked_on.map((d) => `${d}(${state.tasks[d]?.rollup_status ?? state.tasks[d]?.status ?? '?'})`).join(', ')}${t.can_resume ? green('  → can resume') : ''}`);
+  if (t.blocked_on.length) L.push(`blocked on: ${t.blocked_on.map((d) => `${d}(${state.tasks[d]?.rollup_status ?? state.tasks[d]?.status ?? state.fquestions?.[d]?.status ?? '?'})`).join(', ')}${t.can_resume ? green('  → can resume') : ''}`);
   if (t.deps.length) L.push(`deps:     ${t.deps.map((d) => `${d}(${state.tasks[d]?.rollup_status ?? state.tasks[d]?.status ?? '?'})`).join(', ')}`);
   if (t.labels.length) L.push(`labels:   ${t.labels.join(', ')}`);
+  // where it worked (its parts' included): docs/team-plans.md, Repositories
+  const repos = taskRepositories(state, t.id, ROOT);
+  if (repos.length) L.push(`worked in: ${repos.map((r) => `${r.name}${r.changed ? '' : dim(' (directory)')}${t.children.length ? dim(` (${r.tasks.map((x) => x.task).join(', ')})`) : ''}${r.here === false ? yellow(' not on this devpod') : ''}`).join(', ')}${(() => { const b = [...new Set(repos.flatMap((r) => r.tasks.map((x) => x.branch)).filter(Boolean))]; return b.length ? dim(` · ${b.join(', ')}`) : ''; })()}`);
   if (t.percent != null && !t.children.length) L.push(`progress: ${t.percent}%`);
   if (t.rollup_percent != null) L.push(`progress: ${t.rollup_percent}% (rolled up)`);
   if (t.attempts?.length > 1 || t.attempts?.[0]?.instructions) {
@@ -683,11 +967,13 @@ function renderTask(t, state) {
     for (const a of t.attempts) {
       const cur = a === t.attempts[t.attempts.length - 1];
       if (a.instructions) L.push(`  ${bold(`${a.n}.`)} ${dim(`instructions from ${a.by ?? '?'}:`)} ${cur && t.changes_requested ? magenta(a.instructions) : a.instructions}`);
-      const who = a.actors.length ? a.actors.join(', ') : null;
+      const who = a.actors.length ? a.actors.map((x) => shown(x)).join(', ') : null;
       const end = a.ended ? (a.ended.stopped ? `stopped while ${a.ended.status}` : a.ended.status) : a.started_at ? 'in progress' : 'not started';
       L.push(`  ${a.instructions ? '   ' : bold(`${a.n}.`) + ' '}${who ? cyan(who) + ' ' : ''}${end === 'failed' ? red(end) : dim(end)}${a.ended?.message ? dim(' — ') + a.ended.message : ''}`);
     }
   }
+  const ll0 = linkLines(t, state);
+  if (ll0.length) L.push('', bold('links:'), ...ll0);
   if (t.steps?.length) L.push('', ...stepsText(t).split('\n').map((l, i) => (i ? l : bold('steps') + dim(l.slice(t.id.length + 6)))));
   if (t.description) L.push('', t.description);
   if (t.acceptance.length) L.push('', bold('acceptance criteria:'), ...t.acceptance.map((a) => `  - [${t.status === 'done' ? 'x' : ' '}] ${a}`));
@@ -695,26 +981,28 @@ function renderTask(t, state) {
     L.push('', bold('checkpoint') + dim(` (${t.checkpoint.actor ?? '?'}, ${ago(t.checkpoint.ts)}):`), t.checkpoint.message);
   if (t.result) L.push('', bold('result:'), t.result);
   const sess = Object.values(t.sessions || {});
-  if (sess.length || t.resume) L.push('', bold('agent context:') + dim(` resume policy ${t.resume_policy}`), ...sess.map((x) => `  ${cyan(x.actor ?? '?')} ${x.kind ?? ''} session ${dim(x.ref)}`));
+  if (sess.length || t.resume) L.push('', bold('agent context:') + dim(` resume policy ${t.resume_policy}`), ...sess.map((x) => `  ${cyan(shown(x.actor))} ${x.kind ?? ''} session ${dim(x.ref)}`));
   const outputs = t.artifacts.filter((a) => !a.live && !a.cmd); // live files and runs: under live
   if (outputs.length) L.push('', bold('artifacts:'), ...outputs.map((a) => `  ${a.kind}: ${a.ref}${a.description ? dim(' — ' + a.description) : ''}`));
   const ll = liveLines(t, state.runs || []);
   if (ll.length) L.push('', bold('live:'), ...ll);
-  if (t.notes.length) L.push('', bold('notes:'), ...t.notes.map((n) => `  ${dim(n.ts.slice(11, 19))} ${n.kind !== 'info' ? yellow(`[${n.kind}] `) : ''}${n.relayed ? quoteOf(n.relayed) + (n.message !== n.relayed.quote ? dim(' → ') + n.message : '') : (n.actor ? cyan(n.actor) + ': ' : '') + n.message}`));
+  if (t.notes.length) L.push('', bold('notes:'), ...t.notes.map((n) => `  ${dim(n.ts.slice(11, 19))} ${n.kind !== 'info' ? yellow(`[${n.kind}] `) : ''}${n.relayed ? quoteOf(n.relayed) + (n.message !== n.relayed.quote ? dim(' → ') + n.message : '') : (n.actor ? cyan(shown(n.actor, n.person)) + ': ' : '') + n.message}`));
   const hist = t.history.slice(-8);
   if (hist.length) {
     L.push('', bold('recent activity:'));
     for (const h of hist) {
       const what =
         h.type === 'status' ? `${h.from} → ${h.to}` : h.type === 'assigned' ? `assigned ${h.assignee ?? '(none)'}` : h.type === 'step' || h.type === 'steps' ? h.type : `progress${h.percent != null ? ` ${h.percent}%` : ''}`;
-      L.push(`  ${dim(h.ts.slice(11, 19))} ${h.relayed ? magenta('human') + dim(' via ') + cyan(h.actor) + ' ' : h.actor ? cyan(h.actor) + ' ' : ''}${what}${h.relayed ? dim(` — “${h.relayed.quote}”`) : ''}${h.message && h.message !== h.relayed?.quote ? dim(' — ' + h.message) : ''}`);
+      L.push(`  ${dim(h.ts.slice(11, 19))} ${h.relayed ? magenta(shown(HUMAN, h.person)) + dim(' via ') + cyan(shown(h.actor, h.person)) + ' ' : h.actor ? cyan(shown(h.actor, h.person)) + ' ' : ''}${what}${h.relayed ? dim(` — “${h.relayed.quote}”`) : ''}${h.message && h.message !== h.relayed?.quote ? dim(' — ' + h.message) : ''}`);
     }
   }
   return L.join('\n');
 }
 function renderEvent(e) {
   const d = e.data || {};
-  if (e.type === 'plan.review') return `${dim(`#${e.seq} ${e.ts.slice(11, 19)}`)} ${cyan(e.actor?.id ?? '?')} ${bold('review submitted')} ${d.summary ?? ''}`;
+  if (e.type.startsWith('question.')) return `${dim(`#${e.seq} ${e.ts.slice(11, 19)}`)} ${cyan(shown(e.actor?.id, e.actor?.person))} ${bold(e.type)} ${d.id} ${[d.for !== undefined ? `for ${d.for ? shown(d.for) : 'nobody'}` : null, d.links?.length ? d.links.map((l) => `${l.rel} ${l.to}`).join(', ') : null, d.relayed ? `the human: “${d.relayed.quote}”` : null, d.message].filter(Boolean).join(' · ')}`;
+  if (e.type === 'plan.file') return `${dim(`#${e.seq} ${e.ts.slice(11, 19)}`)} ${cyan(shown(e.actor?.id, e.actor?.person))} ${bold('wrote')} ${d.rel ?? d.path} ${dim(`${d.size} bytes${d.tool ? ' · ' + d.tool : ''}`)}`;
+  if (e.type === 'plan.review') return `${dim(`#${e.seq} ${e.ts.slice(11, 19)}`)} ${cyan(shown(e.actor?.id, e.actor?.person))} ${bold('review submitted')} ${d.summary ?? ''}`;
   const upd = e.type === 'task.updated' ? Object.entries(d).map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(',') : typeof v === 'object' && v ? JSON.stringify(v) : v}`).join(' ') : null;
   const bits = [
     d.status,
@@ -726,7 +1014,7 @@ function renderEvent(e) {
     d.fresh ? 'fresh' : null,
     d.early?.length ? `early (${d.early.join(',')} not done)` : null,
     d.percent != null ? `${d.percent}%` : null,
-    d.assignee !== undefined ? `→ ${d.assignee ?? '(none)'}` : null,
+    d.assignee !== undefined ? `→ ${d.assignee ? shown(d.assignee) : '(none)'}` : null,
     upd,
     e.type === 'task.updated' ? null : d.title,
     d.phase ? `snapshot ${d.phase}: ${(d.repos || []).map((r) => r.path).join(', ')}` : null,
@@ -735,7 +1023,7 @@ function renderEvent(e) {
     d.message,
   ]
     .filter((x) => x !== undefined && x !== null && x !== '');
-  return `${dim(`#${e.seq} ${e.ts.slice(11, 19)}`)} ${cyan(e.actor?.id ?? '?')} ${bold(e.type)}${e.task ? ' ' + e.task : ''} ${bits.join(' · ')}`;
+  return `${dim(`#${e.seq} ${e.ts.slice(11, 19)}`)} ${cyan(shown(e.actor?.id, e.actor?.person))} ${bold(e.type)}${e.task ? ' ' + e.task : ''} ${bits.join(' · ')}`;
 }
 
 // ---------- briefs (§13.5) ----------
@@ -785,7 +1073,7 @@ function renderBrief(b) {
     return L.join('\n');
   }
   const t = b.task;
-  const label = { question: 'question', review: 'review', 'your-review': 'review for you', failed: 'failed', 'plan-question': 'plan question', 'plan-reply': 'the coordinator answered', finished: 'finished', task: t.status }[b.kind] ?? b.kind;
+  const label = { question: 'question', review: 'review', 'your-review': 'review for you', failed: 'failed', 'coordinator-question': 'your coordinator asks', 'plan-reply': 'the coordinator answered', finished: 'finished', task: t.status }[b.kind] ?? b.kind;
   L.push(`${t.path.length ? dim(t.path.join(' › ') + ' › ') : ''}${bold(t.id)} ${bold(t.title)}  ${magenta(label)}${b.for ? dim(' for ' + b.for) : ''}`);
   if (b.question) {
     const q = b.question;
@@ -876,6 +1164,7 @@ function statusCmd(target, msgRequired) {
           for (const d of String(FLAGS.on).split(',').map((x) => x.trim()).filter(Boolean))
             if (st.tasks[d] && TERMINAL.has(st.tasks[d].rollup_status ?? st.tasks[d].status))
               die(`${d} is already ${st.tasks[d].rollup_status ?? st.tasks[d].status}: nothing to wait for (use --force)`);
+            else if (st.fquestions[d] && st.fquestions[d].status !== 'open') die(`${d} is already ${st.fquestions[d].status}: nothing to wait for (use --force)`);
       }
       const evs = [];
       if (target === 'in_progress' && t.assignee !== actor.id && (!t.assignee || FLAGS.force || t.owner === actor.id))
@@ -891,8 +1180,8 @@ function statusCmd(target, msgRequired) {
       if (relay) data.relayed = relay;
       if (FLAGS.on) {
         if (target !== 'blocked') die('--on only applies to block');
-        data.on = FLAGS.on.split(',').map((x) => x.trim()).filter(Boolean);
-        for (const d of data.on) if (!st.tasks[d]) die(`unknown task in --on: ${d}`);
+        data.on = FLAGS.on.split(',').map((x) => canonItem(st, x.trim())).filter(Boolean);
+        for (const d of data.on) if (!st.tasks[d] && !st.fquestions[d]) die(`unknown task or question in --on: ${d}`);
       }
       evs.push({ type: 'task.status', task: t.id, data });
       return evs;
@@ -983,12 +1272,196 @@ const commands = {
       // a coordinator ATF started for a new plan (ATF_AGENT_KIND: its harness): the plan is in it
       else if (!harness && process.env.ATF_ROLE === 'coordinator' && AGENT_KINDS[process.env.ATF_AGENT_KIND]) data.harness = { kind: process.env.ATF_AGENT_KIND, coordinator: {}, agent: {} };
       data.parent_review = true; // §5.2: parents with criteria of their own are reviewed against them
+      data.task_dirs = true; // a directory per task implemented (src/workspace.mjs); older plans: off
       // §5.3: a subtask's id is numbered under its parent (T6.2); --ids flat: T1, T2, … as before
       if (FLAGS.ids !== undefined && !['flat', 'outline'].includes(FLAGS.ids)) die('--ids must be flat or outline');
       data.outline_ids = FLAGS.ids !== 'flat';
       transact(root, id, actor, () => [{ type: 'plan.created', data }]);
+      fs.mkdirSync(docsDir(root, id), { recursive: true }); // its documents folder
+      fs.mkdirSync(scratchDir(root, id), { recursive: true }); // and its scratch folder
       setCurrentPlan(root, id);
       return out({ ok: true, plan: id }, `created plan ${bold(id)} (now current)\n${dim(`export ATF_PLAN=${id}`)}`);
+    }
+    // sharing, joining, syncing: team mode's (src/team.mjs)
+    if (['share', 'join', 'sync'].includes(sub) && !teamEnabled()) die(`atf plan ${sub}: ${TEAM_OFF}`);
+    if (sub === 'share') {
+      // a private plan made shared (docs/team-plans.md): with the team's Postgres, or dir:<path>
+      if (pos[0]) FLAGS.plan = pos[0];
+      const { root, planId, actor } = ctx();
+      return (async () => {
+        let r;
+        try {
+          r = await sharePlan({ root, planId, remoteCfg: await remoteFromArg(FLAGS.to), actor });
+        } catch (e) {
+          die(e.message);
+        }
+        return out(
+          { ok: true, plan: planId, ...r },
+          [
+            `${bold(planId)} is shared: ${r.pushed} events pushed. Others join it with ${bold(`atf plan join ${planId}`)}.`,
+            ...r.copied.map((c) => dim(`  ${c.from} copied into its documents folder: ${c.to}`)),
+            ...r.missing.map((m) => yellow(`  ${m}: listed, but not found here: not copied`)),
+            syncRunning() ? '' : yellow('the sync process is not running: what you write now stays here (atf sync, or atf-web / atf-sessions start)'),
+          ]
+            .filter(Boolean)
+            .join('\n'),
+        );
+      })();
+    }
+    if (sub === 'join') {
+      // a shared plan, here: in --dir (a project), else a new project in your projects folder
+      const id = pos[0] ?? die('atf plan join <plan id> [--dir <folder>] [--from dir:<path>]');
+      return (async () => {
+        let r;
+        try {
+          r = await joinPlan({ planId: id, remoteCfg: await remoteFromArg(FLAGS.from), dir: FLAGS.dir ?? null });
+        } catch (e) {
+          die(e.message);
+        }
+        return out({ ok: true, plan: id, ...r }, `joined ${bold(r.title)} (${id}): ${r.events} events, in ${r.dir}\n${dim(`cd ${r.dir}; the sync process keeps it current (atf sync, or atf-web / atf-sessions start)`)}`);
+      })();
+    }
+    if (sub === 'sync') {
+      // a shared plan, now: push what is pending, fetch what is new (the sync process does
+      // this all along: src/syncd.mjs)
+      if (pos[0]) FLAGS.plan = pos[0];
+      const { root, planId, actor } = ctx();
+      const cfg = remoteConfig(root, planId);
+      if (!cfg) return out({ ok: true, private: true }, dim('a private plan: nothing to sync'));
+      return (async () => {
+        let r;
+        const { remote, close } = await openRemote(cfg).catch((e) => ({ remote: { push: () => Promise.reject(e), pull: () => Promise.reject(e) }, close: () => {} }));
+        try {
+          r = await syncShared(root, planId, remote, actor, currentPerson(root)); // the log and the documents
+        } finally {
+          close();
+        }
+        const s = syncState(root, planId);
+      if (!r.ok) return out({ ...r, since: s.since }, yellow(`not synced since ${s.since}: ${r.error}`) + (r.pending ? dim(` (${r.pending} events wait to be pushed)`) : ''));
+      return out({ ...r, synced: s.synced }, `synced up to #${s.synced}${r.pushed ? ` · pushed ${r.pushed}` : ''}${r.fetched ? ` · fetched ${r.fetched}` : ''}${r.conflicts?.length ? yellow(` · ${r.conflicts.length} conflict(s): atf conflict list`) : ''}`);
+      })();
+    }
+    if (sub === 'scratch') {
+      // temporary artifacts: not documents, not recorded, local to this machine (docs/team-plans.md)
+      if (pos[0]) FLAGS.plan = pos[0];
+      const { root, planId } = ctx();
+      const dir = scratchDir(root, planId);
+      if (FLAGS.clear) {
+        fs.rmSync(dir, { recursive: true, force: true });
+        fs.mkdirSync(dir, { recursive: true });
+        return out({ dir, cleared: true }, `cleared ${dir}`);
+      }
+      fs.mkdirSync(dir, { recursive: true });
+      if (FLAGS.path) return out({ dir }, dir);
+      const files = [];
+      const walk = (d) => {
+        for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+          const p = path.join(d, e.name);
+          if (e.isDirectory()) walk(p);
+          else files.push(path.relative(dir, p));
+        }
+      };
+      walk(dir);
+      files.sort();
+      return out(
+        { dir, files },
+        [
+          `${bold('scratch folder:')} ${dir}`,
+          dim('  temporary artifacts: not plan documents, not recorded, not shared; kept until cleared (atf plan scratch --clear)'),
+          ...(files.length ? files.slice(0, 50).map((f) => `  ${f}`) : [dim('  (empty)')]),
+          ...(files.length > 50 ? [dim(`  … ${files.length - 50} more`)] : []),
+        ].join('\n'),
+      );
+    }
+    if (sub === 'files') {
+      // what coordinators and agents wrote outside the code (src/writes.mjs), with its content
+      const { root, planId } = ctx();
+      const st = loadPlan(root, planId);
+      const files = Object.values(st.files ?? {});
+      if (pos[0]) {
+        const want = path.resolve(pos[0]);
+        const f = files.find((x) => x.path === want || x.rel === pos[0] || x.path.endsWith(path.sep + pos[0])) ?? die(`not recorded: ${pos[0]} (atf plan files lists what is)`);
+        const n = FLAGS.version !== undefined ? Number(FLAGS.version) : f.versions.length;
+        const v = f.versions[n - 1] ?? die(`${f.rel ?? f.path} has versions 1–${f.versions.length}`);
+        let buf = v.stored ? recordedContent(root, planId, v.sha) : null;
+        if (v.stored && !buf && remoteConfig(root, planId)) {
+          // written on another devpod: its content from the shared plan's remote (kept here)
+          return (async () => {
+            const { remote, close } = await openRemote(remoteConfig(root, planId));
+            try {
+              buf = await recordedBlob(root, planId, v.sha, remote);
+            } finally {
+              close();
+            }
+            if (!buf) die(`${f.rel ?? f.path} version ${n}: its content is not here (written on another devpod: not synced yet, or held back there as a possible secret)`);
+            if (FLAGS.json) return out({ ...f, version: n, content: buf.subarray(0, 8192).includes(0) ? null : buf.toString('utf8') });
+            return process.stdout.write(buf.toString('utf8'));
+          })();
+        }
+        if (FLAGS.json) return out({ ...f, version: n, content: buf && !buf.subarray(0, 8192).includes(0) ? buf.toString('utf8') : null });
+        if (!buf) return out(null, dim(`${f.rel ?? f.path} version ${n}: ${v.size} bytes, not kept (${v.withheld ? 'where secrets live: what was written is neither kept nor shared' : 'too big'})`));
+        if (buf.subarray(0, 8192).includes(0)) return out(null, dim(`${f.rel ?? f.path} version ${n}: a binary file of ${v.size} bytes`));
+        return process.stdout.write(buf.toString('utf8'));
+      }
+      view(st);
+      return out(
+        files,
+        files.length
+          ? [
+              bold('written outside the code and the documents folder') + dim(' (atf plan files <path> shows one; --version N an earlier one)'),
+              ...files.map((f) => {
+                const v = f.versions.at(-1);
+                return `  ${f.rel ?? f.path}  ${dim(`${f.versions.length > 1 ? `${f.versions.length} versions · ` : ''}${v.size} bytes · ${shown(v.actor, v.person)} · ${ago(v.ts)}`)}`;
+              }),
+            ].join('\n')
+          : dim('nothing written outside the code and the documents folder'),
+      );
+    }
+    if (sub === 'docs') {
+      // the plan's documents folder (docs/team-plans.md): whatever is written there is a plan document
+      if (pos[0]) FLAGS.plan = pos[0];
+      const { root, planId, actor } = ctx();
+      const top = docsDir(root, planId);
+      // a coordinator with a focus: its task's own folder (docs/T3/); --all: the plan's.
+      // --promote <file>: one of the task's documents moved up to the plan's
+      const focus = !FLAGS.all && actor.focus ? actor.focus : FLAGS.task ? String(FLAGS.task) : null;
+      const dir = focus ? path.join(top, focus) : top;
+      fs.mkdirSync(dir, { recursive: true });
+      if (FLAGS.promote) {
+        if (!focus) die('--promote: a document of a task (your focus, or --task T3) moves up to the plan');
+        const from = path.resolve(dir, String(FLAGS.promote));
+        if (!from.startsWith(dir + path.sep) || !fs.existsSync(from)) die(`--promote: no ${FLAGS.promote} in ${dir}`);
+        const to = path.join(top, path.relative(dir, from));
+        if (fs.existsSync(to)) die(`--promote: the plan already has ${path.relative(top, to)}`);
+        fs.mkdirSync(path.dirname(to), { recursive: true });
+        fs.renameSync(from, to);
+        return out({ ok: true, from, to }, `${path.relative(top, from)} → ${path.relative(top, to)} ${dim('(a document of the plan now)')}`);
+      }
+      if (FLAGS.path) return out({ dir }, dir);
+      // held back from the team (a possible secret; no gitleaks here): --share-anyway <file>
+      // when it is none (src/secrets.mjs)
+      if (FLAGS['share-anyway']) {
+        const h = shareAnyway(root, planId, String(FLAGS['share-anyway']));
+        if (!h) die(`--share-anyway: nothing held back as ${FLAGS['share-anyway']} (atf plan docs lists what is)`);
+        if (h.reason === 'no-gitleaks') die('--share-anyway: not checked at all here: install gitleaks (or choose ATF\'s own checks: [team] secret_scan = "patterns" in your config)');
+        return out({ ok: true, ...h }, `${h.kind === 'doc' ? `docs/${h.path}` : h.rel ?? h.path} is shared with the team ${dim('(as it is now: changed, it is checked again)')}`);
+      }
+      const held = remoteConfig(root, planId) ? heldOf(root, planId) : [];
+      const heldLines = held.length ? ['', bold('not shared with the team') + dim(' (take the secret out, or atf plan docs --share-anyway <file> if it is none):'), ...held.map((h) => `  ${h.kind === 'doc' ? h.path : h.rel ?? h.path}  ${dim(heldSaid(h))}`)] : [];
+      const st = loadPlan(root, planId);
+      const proj = path.dirname(root);
+      const listed = (st.docs ?? []).filter((d) => !path.resolve(proj, d).startsWith(dir + path.sep));
+      const inFolder = st.documents.filter((d) => path.resolve(proj, d).startsWith(dir + path.sep));
+      return out(
+        { dir, documents: st.documents, listed, folder: inFolder, held },
+        [
+          `${bold('documents folder:')} ${dir}`,
+          dim('  write the plan\'s documents here (any format, subfolders as you like): everything in it is a plan document'),
+          ...(inFolder.length ? inFolder.map((d) => `  ${path.relative(dir, path.resolve(proj, d))}`) : [dim('  (empty)')]),
+          ...(listed.length ? ['', bold('listed documents') + dim(' (atf plan update --doc):'), ...listed.map((d) => `  ${d}`)] : []),
+          ...heldLines,
+        ].join('\n'),
+      );
     }
     if (sub === 'list') {
       const { root } = ctx({ needPlan: false });
@@ -1010,7 +1483,7 @@ const commands = {
       if (pos[0]) FLAGS.plan = pos[0];
       const { root, planId } = ctx();
       const state = loadPlan(root, planId);
-      return out(state, renderPlan(state));
+      return out({ ...state, repositories: repositoriesOf(state, root) }, renderPlan(state));
     }
     if (sub === 'update') {
       const { root, planId, actor } = ctx();
@@ -1023,6 +1496,11 @@ const commands = {
       if (FLAGS.resume) {
         if (!RESUME_POLICIES.includes(FLAGS.resume)) die(`--resume must be one of ${RESUME_POLICIES.join(', ')}`);
         data.resume = FLAGS.resume;
+      }
+      if (FLAGS['task-dirs'] !== undefined) {
+        // a plan made before task directories opts in (src/workspace.mjs)
+        if (!['on', 'off'].includes(FLAGS['task-dirs'])) die('--task-dirs must be on or off');
+        data.task_dirs = FLAGS['task-dirs'] === 'on';
       }
       if (FLAGS['parent-review'] !== undefined) {
         // §5.2: an older plan (its parents are containers) opts in to parent reviews
@@ -1041,7 +1519,26 @@ const commands = {
       const toReview = state.order.filter((id) => state.tasks[id].children.length && state.tasks[id].status === 'review' && before.tasks[id].status !== 'review');
       return out({ ok: true, review: toReview, ...(data.harness ? { harness: state.harness } : {}) }, `plan updated${data.harness ? ` · harness: ${harnessText(state.harness) || 'none (the launcher’s default)'}` : ''}${toReview.length ? `; in review now (their subtasks are done): ${toReview.join(', ')}` : ''}`);
     }
-    if (sub === 'note' || sub === 'ask' || sub === 'reply' || sub === 'checkpoint') {
+    if (sub === 'ask') {
+      // a coordinator's question to its person (docs/team-plans.md): a Q item of its own, for
+      // them alone; answered (or by their next note on the plan), dropped with a reason, or
+      // replaced (--instead Q3: that one is dropped)
+      const { root, planId, actor } = ctx();
+      const message = pos.join(' ') || FLAGS.message;
+      if (!message) die('usage: atf plan ask "<question>" [--instead Q3]');
+      if (!['coordinator', 'human'].includes(actor.role) && !FLAGS.force) die('atf plan ask is the coordinator\'s (as an agent: atf block <task> --for human -m "…")');
+      let id;
+      const { state } = transact(root, planId, actor, (st) => {
+        id = `Q${st.forder.length + 1}`;
+        const me = st.shared ? currentPerson(root)?.email ?? null : null;
+        // (a coordinator with a focus: about its task, linked to it)
+        const links = actor.focus && st.tasks[actor.focus] ? [{ rel: 'raised-by', to: actor.focus }] : [];
+        return [...insteadOf(st, id), { type: 'question.asked', data: { id, message, for: me ?? HUMAN, own: true, links } }];
+      });
+      const q = state.fquestions[id];
+      return out({ ok: true, question: q }, `${bold(id)} asked ${q.for === HUMAN ? 'the human' : shown(q.for)} ${dim(`(shown under "needs you"; their answer wakes you. No longer needed: atf question drop ${id} -m "<why>"; asking again: atf plan ask "…" --instead ${id})`)}`);
+    }
+    if (sub === 'note' || sub === 'reply' || sub === 'checkpoint') {
       // plan-level notes: `ask` = a question for the human about the whole plan;
       // `checkpoint` = where the plan stands (the coordinator's handoff to its next session)
       const { root, planId, actor } = ctx();
@@ -1049,12 +1546,20 @@ const commands = {
       const relay = sub === 'note' ? relayed(actor) : FLAGS.relay !== undefined ? die('--relay applies to plan note') : null;
       const message = pos.join(' ') || FLAGS.message || relay?.quote;
       if (!message) die(`usage: atf plan ${sub} "<text>"${sub === 'note' ? ' [--kind info|question|decision|warning|checkpoint] [--for human] [--relay "<the human\'s words>"]' : ''}`);
-      const kind = sub === 'ask' ? 'question' : sub === 'reply' ? 'reply' : sub === 'checkpoint' ? 'checkpoint' : FLAGS.kind || (relay ? 'decision' : 'info');
+      const kind = sub === 'reply' ? 'reply' : sub === 'checkpoint' ? 'checkpoint' : FLAGS.kind || (relay ? 'decision' : 'info');
       if (!NOTE_KINDS.includes(kind)) die(`--kind must be one of ${NOTE_KINDS.join(', ')}`);
-      const forWho = sub === 'ask' || sub === 'reply' ? 'human' : FLAGS.for;
+      const forWho = sub === 'reply' ? 'human' : FLAGS.for;
       if (forWho && !BLOCK_FOR.includes(forWho)) die(`--for must be one of ${BLOCK_FOR.join(', ')}`);
+      // a coordinator with a focus: its checkpoint is its task's (its implementation plan)
+      if (sub === 'checkpoint' && actor.focus) {
+        const st = loadPlan(root, planId);
+        if (st.tasks[actor.focus]) {
+          transact(root, planId, actor, () => [{ type: 'task.note', task: actor.focus, data: { kind: 'checkpoint', message } }]);
+          return out({ ok: true, task: actor.focus }, dim(`checkpoint on ${actor.focus} (your focus)`));
+        }
+      }
       transact(root, planId, actor, () => [{ type: 'plan.note', data: { kind, message, ...(forWho ? { for: forWho } : {}), ...(relay ? { relayed: relay } : {}) } }]);
-      return out({ ok: true }, sub === 'ask' ? `asked the human ${dim('(shown under "needs you"; their answer wakes the coordinator)')}` : sub === 'reply' ? `told the human ${dim('(for their information, shown with the plan until they read it)')}` : dim('ok'));
+      return out({ ok: true }, sub === 'reply' ? `told the human ${dim('(for their information, shown with the plan until they read it)')}` : dim('ok'));
     }
     if (sub === 'session') {
       // the coordinator's session, so the plan can be resumed with it (launchers record it)
@@ -1077,6 +1582,240 @@ const commands = {
     die(`unknown plan subcommand: ${sub}`);
   },
 
+  workspace(pos) {
+    // a directory per task (docs/team-plans.md): a worktree per repository, one branch
+    const { root, planId, actor } = ctx();
+    const st = loadPlan(root, planId);
+    view(st);
+    const id = pos[0] ? canonItem(st, pos[0]) : null;
+    if (!id) {
+      const { list, shared } = workspacesOf(st, root);
+      return out({ workspaces: list, shared }, renderWorkspaces(st, root) || dim('no task directories (atf workspace <task> --repo <repository>)'));
+    }
+    const t = st.tasks[id] ?? die(`unknown task: ${pos[0]}`);
+    const repos = FLAGS.repo ? (Array.isArray(FLAGS.repo) ? FLAGS.repo : [FLAGS.repo]) : [];
+    const own = t.workspace;
+    if (!own) {
+      const up = workspaceOf(st, id);
+      if (up && !repos.length) return out({ task: id, in: up.task, dir: workspaceDir(root, up) }, FLAGS.path ? workspaceDir(root, up) : `${id} works in ${up.task}'s directory: ${workspaceDir(root, up)}`);
+      if (!repos.length) die(`${id} has no directory: atf workspace ${id} --repo <repository> [--repo …] (a worktree of each, on one branch)`);
+    }
+    if (FLAGS.path && !repos.length) return out({ dir: workspaceDir(root, own) }, workspaceDir(root, own));
+    let r;
+    try {
+      r = makeWorkspace({ root, planId, task: t, recorded: own ?? null, repos, branch: FLAGS.branch ?? null, base: FLAGS.base ?? null });
+    } catch (e) {
+      die(String(e.message).split('\n')[0]);
+    }
+    const changed = JSON.stringify(own ? { name: own.name, branch: own.branch, repos: own.repos } : null) !== JSON.stringify(r.record);
+    if (changed) transact(root, planId, actor, () => [{ type: 'task.workspace', task: id, data: r.record }]);
+    return out(
+      { task: id, ...r },
+      [
+        `${bold(id)} ${r.dir} ${dim(`branch ${r.record.branch}`)}`,
+        ...r.made.map((m) => `  ${green('✓')} ${m.name} ${dim(m.how)}`),
+        ...r.missing.map((m) => `  ${yellow('✗')} ${m.name} ${dim(`no clone of ${m.url} in ${path.dirname(root)}: clone it there, or atf workspace ${id} --repo <your clone>`)}`),
+        dim(`agents for ${id} and its subtasks start here`),
+      ].join('\n'),
+    );
+  },
+
+  async sync() {
+    // the sync process in the foreground (atf-web and the session daemon run it themselves)
+    if (!teamEnabled()) die(`atf sync: ${TEAM_OFF}`);
+    const other = syncRunning();
+    if (other) return out({ ok: false, running: other }, `the sync process runs already (pid ${other})`);
+    const say = (m) => process.stdout.write(`${new Date().toLocaleTimeString()} ${m}\n`);
+    const s = startSync({ log: say, ...(process.env.ATF_SYNC_RESCAN_MS ? { rescanMs: Number(process.env.ATF_SYNC_RESCAN_MS) } : {}) });
+    if (!s) return out({ ok: false }, 'the sync process runs already');
+    // it runs until ctrl-c, shared plans or not: its timers do not keep a process alive (atf-web
+    // runs it too), and a plan shared or joined later is picked up by its next look (10 s)
+    const alive = setInterval(() => {}, 1 << 30);
+    await s.ready;
+    say(s.entries.size ? `syncing ${s.entries.size} shared plan(s); ctrl-c ends` : 'no shared plan yet: one shared or joined is synced from then on; ctrl-c ends');
+    await new Promise((res) => process.once('SIGINT', res).once('SIGTERM', res));
+    clearInterval(alive);
+    await s.stop();
+    process.exit(0);
+  },
+
+  async team(pos) {
+    // the team's Postgres (docs/team-plans.md, Storage): [team] in your config
+    const sub = pos.shift() || 'check';
+    if (sub === 'on' || sub === 'off') {
+      // team mode (src/team.mjs): [team] enabled in your config
+      const r = readConfigFile(userConfigDir());
+      if (r.error) die(`${r.file}: ${r.error}`);
+      const data = r.data ?? {};
+      data.team = { ...(data.team ?? {}), enabled: sub === 'on' };
+      const file = writeConfigFile(userConfigDir(), data, 'config', r.file ? '' : "# Your settings (atf config shows the files in use)\n\n");
+      const env = process.env.ATF_TEAM ? ` (ATF_TEAM=${process.env.ATF_TEAM} in this shell is over it)` : '';
+      return out({ ok: true, enabled: sub === 'on', file }, sub === 'on' ? `team mode on (${file})${env}: shared plans sync; atf team check tries the team's server` : `team mode off (${file})${env}: nothing is shared, joined or synced; shared plans stay here as they are`);
+    }
+    const pg = await import('../src/remotes/postgres.mjs');
+    if (sub === 'setup') {
+      // what someone allowed to create tables runs once per team (psql -f, or paste it)
+      return process.stdout.write(pg.schemaSql());
+    }
+    if (sub === 'check') {
+      // the first contact: who the database says you are, how far it is, whether it tells of new events
+      const steps = [];
+      const step = (ok, what) => (steps.push({ ok, what }), process.stdout.write(FLAGS.json ? '' : `${ok ? green('✓') : red('✗')} ${what}\n`));
+      step(teamEnabled(), teamEnabled() ? 'team mode is on' : TEAM_OFF);
+      let s = null;
+      try {
+        s = pg.pgSettings({ host: FLAGS.host, port: FLAGS.port, database: FLAGS.database, user: FLAGS.user, ssl: FLAGS.ssl });
+      } catch (e) {
+        step(false, e.message); // not set up yet: the secret scan is still said below
+      }
+      let c = null;
+      if (s) try {
+        let t0 = Date.now();
+        const token = await pg.fetchToken(s);
+        step(true, `token_command printed a token (${token.length} characters, ${Date.now() - t0} ms)`);
+        t0 = Date.now();
+        let heard = null;
+        const { connect } = await import('../src/pg/client.mjs');
+        c = await connect({ host: s.host, port: Number(s.port ?? 5432), user: s.user, database: s.database ?? 'postgres', password: token, ssl: s.ssl, ...(s.ca ? { ca: fs.readFileSync(s.ca) } : {}), onNotify: (ch, p) => (heard = p) });
+        step(true, `connected to ${s.host} as ${s.user} (${s.ssl ?? 'verify-full'}, ${Date.now() - t0} ms)`);
+        t0 = Date.now();
+        await c.query('select 1');
+        step(true, `a round trip: ${Date.now() - t0} ms`);
+        const who = (await c.query("select session_user::text as role, (select atf_person()) as person, to_regclass('atf_events') is not null as schema")).rows[0];
+        step(!!who.person, who.person ? `ATF knows you as ${who.person}` : `the database does not know who ${who.role} is in ATF: atf_people, or a role named by email`);
+        step(who.schema, who.schema ? 'the ATF tables are there' : 'no ATF tables yet: atf team setup (once per team)');
+        await c.listen('atf_check');
+        await c.query("select pg_notify('atf_check', 'hello')");
+        await new Promise((r) => setTimeout(r, 300));
+        step(heard === 'hello', heard === 'hello' ? 'LISTEN/NOTIFY works: new events arrive at once' : 'no notification arrived: events would only come in by catching up');
+      } catch (e) {
+        step(false, e.message);
+      } finally {
+        c?.close();
+      }
+      // what this devpod shares is checked for secrets first (src/secrets.mjs)
+      const mode = scanMode();
+      if (mode === 'gitleaks') step(true, `gitleaks ${gitleaksVersion()}: documents, recorded writes and events are checked for secrets (gitleaks and ATF's own patterns)`);
+      else if (mode === 'patterns') step(true, `no gitleaks; you chose ATF's own patterns alone (secret_scan = "patterns"): fewer secrets are recognised`);
+      else step(false, 'gitleaks is not installed: documents and recorded writes stay on this devpod, not shared (install gitleaks, or choose ATF\'s own patterns alone: [team] secret_scan = "patterns")');
+      const own = pg.teamConfig().secret_patterns;
+      const bad = (Array.isArray(own) ? own : []).filter((x) => {
+        try {
+          new RegExp(x);
+          return false;
+        } catch {
+          return true;
+        }
+      });
+      if (bad.length) step(false, `[team] secret_patterns: not a regular expression: ${bad.join(', ')}`);
+      if (Array.isArray(own) && own.length - bad.length > 0) step(true, `your team's own patterns: ${own.length - bad.length}, checked too`);
+      if (FLAGS.json) return out({ ok: steps.every((x) => x.ok), steps });
+      process.exitCode = steps.every((x) => x.ok) ? 0 : 1;
+      return;
+    }
+    die('atf team check | setup');
+  },
+
+  conflict(pos) {
+    // what two people changed at once while out of sync (src/sync.mjs): shown, never resolved by ATF
+    const sub = pos.shift() || 'list';
+    const { root, planId, actor } = ctx();
+    const st = loadPlan(root, planId);
+    view(st);
+    const all = Object.values(st.conflicts ?? {});
+    if (sub === 'list') {
+      const open = FLAGS.all ? all : all.filter((c) => c.status === 'open');
+      return out(
+        open,
+        open.length
+          ? open.map((c) => `${bold(c.id)} ${c.item} ${dim(`${c.persons.map((p) => shown(p)).join(' and ')} · ${ago(c.ts)}${c.status === 'open' ? '' : ' · settled'}`)}${c.note ? `\n  ${c.note}` : ''}`).join('\n')
+          : dim('no conflicts'),
+      );
+    }
+    if (sub === 'show') {
+      const c = st.conflicts?.[String(pos[0] ?? '').toUpperCase()] ?? die(`unknown conflict: ${pos[0] ?? '(none given)'} (atf conflict list)`);
+      const evs = readEvents(root, planId).filter((e) => c.events.includes(e.id));
+      return out({ ...c, events: evs }, [`${bold(c.id)} ${c.item}: changed by ${c.persons.map((p) => shown(p)).join(' and ')} at the same time, out of sync`, ...evs.map((e) => '  ' + renderEvent(e)), c.status === 'open' ? dim('check it is as it should be, then: atf conflict resolve ' + c.id + ' [-m "what you did"]') : dim(`settled${c.note ? ': ' + c.note : ''}`)].join('\n'));
+    }
+    if (sub === 'resolve') {
+      const id = String(pos[0] ?? '').toUpperCase();
+      const r = humanAction(root, planId, 'resolve-conflict', { id, message: FLAGS.message }, actor);
+      if (!r.ok) die(r.message);
+      return out({ ok: true, id }, r.message);
+    }
+    die(`atf conflict list [--all] | show <C> | resolve <C> [-m "…"]`);
+  },
+
+  question(pos) {
+    // plan questions (docs/team-plans.md): the team's, with an id (Q1); for a person
+    // or nobody's until someone takes them up; each answered on its own
+    const sub = pos.shift() || 'list';
+    const { root, planId, actor } = ctx();
+    const qOf = (st, id) => st.fquestions[canonItem(st, id)] ?? die(`unknown question: ${id ?? '(none given)'} (atf question list)`);
+    // a person: an email, a short name you gave ([people] in your config), or human (you)
+    const forArg = (v) => (v === undefined ? undefined : v === '-' || v === '' || v === true ? null : resolvePerson(String(v)));
+    if (sub === 'list') {
+      const st = loadPlan(root, planId);
+      const qs = st.forder.map((id) => st.fquestions[id]).filter((q) => FLAGS.all || q.status === 'open');
+      return out(qs, qs.length ? qs.map((q) => renderQuestionLine(q)).join('\n') : dim(FLAGS.all ? 'no questions' : 'no open questions (--all: answered ones too)'));
+    }
+    if (sub === 'show') {
+      const st = loadPlan(root, planId);
+      const q = qOf(st, pos[0]);
+      return out(q, renderQuestion(q, st));
+    }
+    if (sub === 'ask') {
+      const message = pos.join(' ') || FLAGS.message;
+      if (!message) die('usage: atf question ask "<question>" [--for WHO] [--link raised-by:T7]...');
+      if (!['coordinator', 'human'].includes(actor.role) && !FLAGS.force) die('plan questions are asked by a coordinator or a person (as an agent: ask your coordinator, atf block <task> -m "…")');
+      let id;
+      const { state } = transact(root, planId, actor, (st) => {
+        id = `Q${st.forder.length + 1}`;
+        const links = linksFromFlags(st) ?? [];
+        const who = forArg(FLAGS.for);
+        return [...insteadOf(st, id), { type: 'question.asked', data: { id, message, ...(who ? { for: who } : {}), links } }];
+      });
+      return out({ ok: true, question: state.fquestions[id] }, renderQuestionLine(state.fquestions[id]));
+    }
+    let qid;
+    const { state } = transact(root, planId, actor, (st) => {
+      const q = qOf(st, pos.shift());
+      qid = q.id;
+      const relay = relayed(actor);
+      const msg = pos.join(' ') || FLAGS.message || relay?.quote;
+      const extra = relay ? { relayed: relay } : {};
+      if (sub === 'answer') {
+        if (!msg) die('usage: atf question answer Q1 "<answer>" [--relay "<their words>"]');
+        if (q.status !== 'open') die(`${q.id} is already ${q.status} (atf question reopen ${q.id})`);
+        return [{ type: 'question.answered', data: { id: q.id, message: msg, ...extra } }];
+      }
+      if (sub === 'drop') {
+        if (!msg) die(`usage: atf question drop ${q.id} -m "<why it no longer needs an answer>"`);
+        if (q.status !== 'open') die(`${q.id} is already ${q.status}`);
+        return [{ type: 'question.dropped', data: { id: q.id, message: msg, ...extra } }];
+      }
+      if (sub === 'reopen') {
+        if (q.status === 'open') die(`${q.id} is open`);
+        return [{ type: 'question.reopened', data: { id: q.id, ...(msg ? { message: msg } : {}), ...extra } }];
+      }
+      if (sub === 'for') {
+        // who it is for: a person, or nobody (-): the team's until someone takes it up
+        const who = forArg(pos[0] ?? FLAGS.for);
+        if (who === undefined) die(`usage: atf question for ${q.id} <who|->`);
+        return [{ type: 'question.updated', data: { id: q.id, for: who, ...(FLAGS.message ? { message: FLAGS.message } : {}) } }];
+      }
+      if (sub === 'link') {
+        const links = linksFromFlags(st, q.id);
+        if (!links) die(`usage: atf question link ${q.id} --link rel:ID... (replaces its links; --link - clears them)`);
+        return [{ type: 'question.updated', data: { id: q.id, links } }];
+      }
+      die(`unknown question subcommand: ${sub} (ask, answer, for, link, drop, reopen, list, show)`);
+    });
+    const q = state.fquestions[qid];
+    const waiting = state.order.filter((id) => state.tasks[id].status === 'blocked' && state.tasks[id].blocked_on.includes(q.id));
+    out({ ok: true, question: q, ...(waiting.length && q.status !== 'open' ? { unblocks: waiting } : {}) }, renderQuestionLine(q) + (waiting.length && q.status !== 'open' ? dim(`\n${waiting.join(', ')} waited on it: can go on now`) : ''));
+  },
+
   add(pos) {
     const { root, planId, actor } = ctx();
     const title = pos.join(' ');
@@ -1088,7 +1827,12 @@ const commands = {
       if (st.tasks[id]) die(`task exists: ${id}`);
       if (fields.deps?.includes(id)) die('task cannot depend on itself');
       const data = { title, ...fields };
-      if (FLAGS.assign) data.assignee = FLAGS.assign;
+      if (FLAGS.assign) data.assignee = resolvePerson(FLAGS.assign); // greg (a short name you gave) → greg@…
+      if (FLAGS.for) {
+        const who = resolvePerson(FLAGS.for);
+        if (!String(who).includes('@')) die(`--for: a person (an email, or a name ATF knows), not ${FLAGS.for}`);
+        data.holder = who;
+      }
       // agents add tasks inside their own work package (to split work), not elsewhere
       if (!FLAGS.force && actor.role !== 'coordinator' && actor.role !== 'human') {
         const parent = data.parent && st.tasks[data.parent];
@@ -1121,13 +1865,60 @@ const commands = {
 
   assign(pos) {
     const { root, planId, actor } = ctx();
-    const who = pos[1] === '-' || pos[1] === undefined ? null : pos[1];
+    const who = pos[1] === '-' || pos[1] === undefined ? null : resolvePerson(pos[1]);
     const { state } = transact(root, planId, actor, (st) => {
       const t = requireTask(st, pos[0]);
       return [{ type: 'task.assigned', task: t.id, data: { assignee: who } }];
     });
     const t = requireTask(state, pos[0]);
-    out({ ok: true, task: t }, `${t.id} → ${who ?? '(unassigned)'}`);
+    view(state);
+    out({ ok: true, task: t }, `${t.id} → ${who ? shown(who) : '(unassigned)'}`);
+  },
+
+  give(pos) {
+    const { root, planId, actor } = ctx();
+    if (!pos[0] || !pos[1]) die('usage: atf give <task> <person|nobody>');
+    const to = pos[1] === 'nobody' || pos[1] === '-' ? null : resolvePerson(pos[1]);
+    if (to && !String(to).includes('@')) die(`a person (an email, or a name ATF knows), not ${pos[1]}`);
+    const me = currentPerson(root)?.email ?? null;
+    let gave = { parts: [], others: [] };
+    const { state } = transact(root, planId, actor, (st) => {
+      const t = requireTask(st, pos[0]);
+      if (!st.shared) die('only a shared plan has holders: everything here is yours');
+      if (actor.role !== 'human' && t.holder !== me) die(`${t.id} is not your person's (${t.holder ? shown(t.holder) : 'nobody'}'s): only its holder gives it away`);
+      if (t.holder === to) die(`${t.id} is already ${to ? shown(to) : 'nobody'}'s`);
+      // with its parts nobody holds, as taking it
+      gave = holdWithParts(st, t.id, to);
+      return gave.events;
+    });
+    view(state);
+    out({ ok: true, task: state.tasks[pos[0]], parts: gave.parts }, `${pos[0]} is ${to ? `${shown(to)}'s` : "nobody's"} now${partsSaid(gave, shown)}`);
+  },
+
+  take(pos) {
+    const { root, planId, actor } = ctx();
+    if (!pos[0]) die('usage: atf take <task>');
+    // a person takes a task, or their coordinator when they told it to (--relay: their words;
+    // nobody's only: taking one over from someone is the person's own act)
+    if (!['human', 'coordinator'].includes(actor.role)) die('a task is taken by a person or their coordinator: ask your coordinator');
+    const relay = relayed(actor);
+    if (actor.role === 'coordinator' && !relay) die(`taking a task is your person's decision: only when they told you to, with their words (\`atf take ${pos[0]} --relay "<their words>"\`); else leave it open (they take it in atf-web)`);
+    const me = currentPerson(root)?.email;
+    if (!me) die('ATF does not know who you are: set git user.email, or [person] in your ATF config');
+    // with its parts nobody holds: its holder shapes and runs all of it (others' stay theirs)
+    let took = { parts: [], others: [] };
+    const { state } = transact(root, planId, actor, (st) => {
+      const t = requireTask(st, pos[0]);
+      if (!st.shared) die('only a shared plan has holders: everything here is yours');
+      if (t.holder === me) die(`${t.id} is already ${actor.role === 'human' ? 'yours' : `${shown(me)}'s`}`);
+      if (TERMINAL.has(t.status)) die(`${t.id} is already ${t.status}`);
+      if (t.holder && actor.role !== 'human') die(`${t.id} is ${shown(t.holder)}'s: taking it over is ${shown(me)}'s own decision (atf-web: Take over, or \`atf take ${t.id}\` in their shell); or ask ${shown(t.holder)} to give it (atf give)`);
+      took = holdWithParts(st, t.id, me, relay ? { relayed: relay } : {});
+      return took.events;
+    });
+    view(state);
+    const t = state.tasks[pos[0]];
+    out({ ok: true, task: t, parts: took.parts, others: Object.fromEntries(took.others) }, `${t.id} is ${actor.role === 'human' ? 'yours' : `${shown(me)}'s`} now${partsSaid(took, shown)}${t.taken ? ` (${shown(t.taken.from)} is told)` : ''}`);
   },
 
   next() {
@@ -1138,7 +1929,7 @@ const commands = {
       // 1. tasks assigned to me, 2. unassigned tasks inside my work packages, 3. unowned tasks
       const mine = ready.filter((t) => t.assignee === actor.id);
       const pkg = ready.filter((t) => !t.assignee && t.owner === actor.id);
-      const free = ready.filter((t) => !t.owner);
+      const free = ready.filter((t) => !t.owner && !t.team); // the team's: taken up by a person, not picked
       const pool = (mine.length ? mine : pkg.length ? pkg : FLAGS.package ? [] : free).sort((a, b) => (b.priority || 0) - (a.priority || 0));
       picked = pool[0];
       if (!picked) return [];
@@ -1556,7 +2347,11 @@ const commands = {
     const leaf = isPackage
       ? fresh.order.map((id) => fresh.tasks[id]).find((x) => !x.children.length && x.path.includes(t.id) && (x.ready || x.can_resume || x.answered)) || fresh.tasks[t.id]
       : fresh.tasks[t.id];
-    const prompt = buildPrompt({ s: fresh, t: leaf, name, mode: 'fresh', pkg: isPackage ? fresh.tasks[t.id] : null, kindCfg: { nativeSkill: true }, early: !!FLAGS.early, inSession: true });
+    // its task's directory: the subagent shares the coordinator's shell, so the prompt names it
+    const ws = workspaceOf(fresh, leaf.id);
+    const wsDir = ws && fs.existsSync(workspaceDir(root, ws)) ? workspaceDir(root, ws) : null;
+    if (!ws && fresh.task_dirs) process.stderr.write(dim(`note: ${t.id} has no task directory. If it changes code: atf workspace ${t.id} --repo <repository>\n`));
+    const prompt = buildPrompt({ s: fresh, t: leaf, name, mode: 'fresh', pkg: isPackage ? fresh.tasks[t.id] : null, kindCfg: { nativeSkill: true }, early: !!FLAGS.early, inSession: true, dir: wsDir });
     out(
       { ok: true, task: t.id, name, prompt },
       `${dim(`${t.id} assigned to ${name}. Start a background subagent named ${name} with this prompt, unchanged:`)}\n\n${prompt}`,
@@ -1614,11 +2409,17 @@ const commands = {
         const st = loadPlan(root, id);
         if (st.status !== 'active') continue;
         // what needs someone now, then the human's own tasks (theirs to do, listed after)
-        for (const it of [...driverInbox(st), ...humanTasks(st)]) if (!FLAGS.for || it.for === FLAGS.for) items.push({ project: projectName(root), root, plan: id, plan_title: st.title, title: it.task ? st.tasks[it.task].title : null, ...it });
+        const me = currentPerson(root)?.email;
+        // --for human: yours (`human` or your email); --for greg: theirs
+        // --for human: yours (`human` is the writer's person: another person's is theirs)
+        const wanted = (it) => !FLAGS.for || (FLAGS.for === HUMAN ? (it.for === HUMAN && (!it.person || !me || it.person === me)) || (me && it.for === me) : it.for === resolvePerson(FLAGS.for) || (it.for === HUMAN && it.person === resolvePerson(FLAGS.for)));
+        // held back from the team on this devpod (src/secrets.mjs): yours
+        const held = st.shared ? heldOf(root, id).map((h) => ({ kind: 'held', for: HUMAN, task: null, ts: h.ts, message: `${h.kind === 'doc' ? `docs/${h.path}` : h.rel ?? h.path} not shared: ${heldSaid(h)}` })) : [];
+        for (const it of [...driverInbox(st), ...held, ...humanTasks(st, me)]) if (wanted(it)) items.push({ project: projectName(root), root, plan: id, plan_title: st.title, title: it.task ? st.tasks[it.task].title : null, ...it });
       }
     items.sort((a, b) => (a.kind === 'your-task') - (b.kind === 'your-task') || (a.ts || '').localeCompare(b.ts || ''));
-    const color = { permission: yellow, review: magenta, 'your-review': magenta, question: red, 'plan-question': red, 'plan-reply': cyan, failed: red, finished: green, 'your-task': cyan };
-    const line = (i) => `${(color[i.kind] || String)(i.kind.padEnd(13))} ${(i.for === 'coordinator' ? dim : magenta)(('for ' + i.for).padEnd(16))} ${dim(i.project + ' / ' + i.plan_title)}  ${i.task ? bold(i.task) + ' ' + i.title : ''}${i.kind === 'your-task' ? (i.waiting.length ? dim(` — ${i.waiting.join(', ')} wait${i.waiting.length === 1 ? 's' : ''} on it`) : '') : i.message ? dim(' — ' + i.message) : ''} ${dim(ago(i.ts))}`;
+    const color = { permission: yellow, review: magenta, 'your-review': magenta, question: red, 'coordinator-question': red, 'plan-question': red, 'plan-reply': cyan, failed: red, held: yellow, finished: green, 'your-task': cyan };
+    const line = (i) => `${(color[i.kind] || String)(i.kind.padEnd(16))} ${(i.for === 'coordinator' ? dim : magenta)(('for ' + (i.for === HUMAN && i.person && i.person !== currentPerson(i.root)?.email ? personName(i.person, meHere()) : String(i.for).includes('@') ? personName(i.for, meHere()) : i.for)).padEnd(16))} ${dim(i.project + ' / ' + i.plan_title)}  ${i.task ? bold(i.task) + ' ' + i.title : i.question ? bold(i.question) : ''}${i.kind === 'your-task' ? (i.waiting.length ? dim(` — ${i.waiting.join(', ')} wait${i.waiting.length === 1 ? 's' : ''} on it`) : '') : i.message ? dim(' — ' + i.message) : ''} ${dim(ago(i.ts))}`;
     out(items, items.map(line).join('\n') || 'inbox empty');
   },
 
@@ -1627,6 +2428,10 @@ const commands = {
     // open questions): the same content for every frontend (pi peek, Copilot /atf, …)
     const { root, planId } = ctx();
     const state = loadPlan(root, planId);
+    if (pos[0] && isQuestionId(canonItem(state, pos[0]))) {
+      const q = state.fquestions[canonItem(state, pos[0])] ?? die(`unknown question: ${pos[0]}`);
+      return out({ kind: 'plan-question', question: q }, renderQuestion(q, state));
+    }
     const which = pos[0] && pos[0] !== 'plan' ? requireTask(state, pos[0]).id : null;
     const b = brief(state, which);
     if (b.artifacts) b.files = fileStats(path.dirname(root), b.artifacts);
@@ -1663,6 +2468,7 @@ const commands = {
       L.push(dim(`  ${s.rel === '.' ? path.basename(s.repo) : s.rel}: ${s.base.slice(0, 8)}..${s.target ? s.target.slice(0, 8) : 'working tree'}${s.branch ? ` (branch ${s.branch})` : ''}`));
       for (const f of s.files) L.push(`    ${f.status} ${projectPath(s, f)} ${f.binary ? dim('binary') : `${green('+' + f.added)} ${red('-' + f.removed)}`}${(!id || state.tasks[id].children.length) && f.tasks?.length ? dim('  ' + f.tasks.join(',')) : ''}`);
       if (s.overlap?.length) L.push(yellow(`    overlaps ${s.overlap.join(', ')} in time: ${s.narrowed ? 'narrowed to the files it reported' : 'may include their changes'}`));
+      if (s.elsewhere) L.push(dim(`    worked on another devpod: its pushed branch ${s.branch} (not the start and end of each subtask)`));
     }
     out({ ok: true, mode, task: id, totals: tot, sets }, L.join('\n'));
   },
@@ -1715,9 +2521,11 @@ const commands = {
   },
 
   status() {
-    const { root, planId } = ctx();
+    const { root, planId, actor } = ctx();
     const state = loadPlan(root, planId);
-    if (!FLAGS.watch) return out(state, renderStatus(state));
+    // a coordinator with a focus: its task (--all: the whole plan)
+    const focus = !FLAGS.all && actor.focus && state.tasks[actor.focus] ? actor.focus : null;
+    if (!FLAGS.watch) return out(state, renderStatus(state, focus));
     const draw = () => process.stdout.write('\x1b[H\x1b[2J' + renderStatus(loadPlan(root, planId)) + '\n' + dim(`\nwatching ${planId} · ctrl+c to exit`) + '\n');
     draw();
     fs.watchFile(eventsPath(root, planId), { interval: 300 }, draw);
@@ -1734,8 +2542,9 @@ const commands = {
     }
     if (FLAGS.ready) ts = ts.filter((t) => t.ready);
     if (FLAGS.mine) ts = ts.filter((t) => t.owner === actor.id);
-    if (FLAGS.assignee) ts = ts.filter((t) => t.assignee === FLAGS.assignee);
-    const filtered = FLAGS.status || FLAGS.ready || FLAGS.mine || FLAGS.assignee;
+    if (FLAGS.assignee) ts = ts.filter((t) => t.assignee === resolvePerson(FLAGS.assignee));
+    if (FLAGS.team) ts = ts.filter((t) => t.team);
+    const filtered = FLAGS.status || FLAGS.ready || FLAGS.mine || FLAGS.assignee || FLAGS.team;
     const prefixes = Object.fromEntries(treeRows(state).map((r) => [r.id, r.prefix]));
     // filtered lists lose the tree shape, so show each task's path instead
     const line = (t) => (filtered ? renderTaskLine(t, state) + (t.path.length ? dim(`  in ${t.path.join(' › ')}`) : '') : renderTaskLine(t, state, prefixes[t.id]));
@@ -1747,7 +2556,7 @@ const commands = {
     const state = loadPlan(root, planId);
     const t = requireTask(state, pos[0]);
     state.runs = activeRuns(root, planId);
-    out(t, renderTask(t, state));
+    out({ ...t, repositories: taskRepositories(state, t.id, root) }, renderTask(t, state));
   },
 
   log() {
@@ -1755,6 +2564,7 @@ const commands = {
     const n = Number(FLAGS.limit || 30);
     const p = eventsPath(root, planId);
     const evs = readEvents(root, planId);
+    view(loadPlan(root, planId));
     const print = (list) => {
       for (const e of list) process.stdout.write((FLAGS.json ? JSON.stringify(e) : renderEvent(e)) + '\n');
     };
@@ -1792,9 +2602,42 @@ const commands = {
       } catch {}
     };
     const seen = onlyNew || wake ? readSeen(root, planId, actor.id) : null;
-    const ALL_DONE = 'all tasks are finished: if the results call for more work in this plan, add the next tasks now; if what comes next is the human\'s choice, ask them (atf plan ask); else ask the human whether to close the plan (closing is their decision)';
-    if (onlyNew) registerWaiter(root, planId, actor.id);
     const now0 = loadPlan(root, planId);
+    // a coordinator with a focus (docs/team-plans.md): its task is its plan
+    const focus = actor.role === 'coordinator' && actor.focus && now0.tasks[actor.focus] ? actor.focus : null;
+    const ALL_DONE = focus
+      ? `all of ${focus}'s work is finished: check ${focus} against its goal, finish it (its review, or \`atf done ${focus}\`) and tell your person`
+      : 'all tasks are finished: if the results call for more work in this plan, add the next tasks now; if what comes next is the human\'s choice, ask them (atf plan ask); else ask the human whether to close the plan (closing is their decision)';
+    if (onlyNew) registerWaiter(root, planId, actor.id);
+    // a shared plan: this coordinator is its person's (docs/team-plans.md, One person holds a
+    // task); woken for what that person holds and says, told the rest as a summary
+    const me = actor.role === 'coordinator' && now0.shared ? currentPerson(root)?.email ?? null : null;
+    const heldHere = (st, id) => {
+      const t = id && st.tasks[id];
+      if (!t) return true;
+      if (me && t.holder !== me) return false;
+      // its focus's subtree; without one, what is not another of its person's coordinators' focus
+      if (actor.role !== 'coordinator') return true;
+      return focus ? inFocus(st, id, focus) : !focusesOf(st, me, actor.id).some((f) => inFocus(st, id, f));
+    };
+    const ownWords = (e) => !me || e.actor?.person === me;
+    // what others did meanwhile (not waking it): a line each, about people, not coordinators
+    const elsewhereOf = (st, evs) => {
+      if (!me) return [];
+      const who = (e) => shown(e.actor?.person ?? e.actor?.id ?? '?');
+      const lines = [];
+      for (const e of evs) {
+        if (e.actor?.person === me) continue;
+        const t = e.task && st.tasks[e.task];
+        if (e.type === 'task.created') lines.push(`${who(e)} added ${e.task} ${t?.title ?? ''}${t?.holder && t.holder !== e.actor?.person ? ` (for ${shown(t.holder)})` : ''}`);
+        else if (e.type === 'task.status' && ['done', 'failed', 'cancelled', 'review', 'blocked'].includes(e.data?.status) && !heldHere(st, e.task)) lines.push(`${shown(t?.holder ?? e.actor?.person)}'s ${e.task} ${e.data.status}`);
+        else if (e.type === 'task.held') lines.push(`${who(e)}: ${e.task} is ${e.data?.holder ? `${shown(e.data.holder)}'s` : "nobody's"} now`);
+        else if (e.type === 'question.asked') lines.push(`${who(e)} asked ${e.data?.id ?? 'a question'}: ${String(e.data?.message ?? '').slice(0, 100)}`);
+        else if (e.type === 'question.answered') lines.push(`${who(e)} answered ${e.data?.id}`);
+        else if (e.type === 'plan.note' && e.actor?.id === HUMAN && e.data?.kind !== 'seen') lines.push(`${who(e)} wrote on the plan (to their coordinator)`);
+      }
+      return lines.length ? [dim(`elsewhere (others' work, for your judgement; not yours to handle):`), ...lines.slice(-12).map((l) => dim(`  ${l}`))] : [];
+    };
     // Where to report from. Explicit --since wins. Otherwise (default mode) from this
     // actor's cursor, i.e. where its previous wait left off, so nothing that happened
     // between two waits is lost; first time: from the actor's own last action.
@@ -1813,13 +2656,14 @@ const commands = {
       if (actor.role !== 'coordinator' || explicit) return null;
       let spoke = 0, answered = 0;
       for (const e of readEvents(root, planId)) {
-        const human = e.actor?.id === HUMAN || e.data?.relayed?.from === HUMAN;
+        const human = (e.actor?.id === HUMAN || e.data?.relayed?.from === HUMAN) && ownWords(e) && (!focus || (e.task && inFocus(now0, e.task, focus)));
         if (human && ['task.note', 'plan.note', 'task.status', 'plan.status'].includes(e.type) && e.data?.kind !== 'seen') spoke = e.seq;
         else if (e.actor?.id === actor.id && ((e.type === 'plan.note' && ['reply', 'question'].includes(e.data?.kind)) || (e.type === 'task.status' && e.data?.status === 'blocked' && e.data?.for === 'human'))) answered = e.seq;
       }
       return spoke > answered ? 'the human spoke to you and has no answer through ATF yet: before you end your turn, `atf plan reply "<your answer or result, in a sentence or two>"`, or, for a question, ask (`atf block <task> --for human` / `atf plan ask`): your chat alone is easily missed' : null;
     })();
     const finish = (st, attention, events, note) => {
+      view(st);
       fs.unwatchFile(p);
       if (!explicit) {
         writeCursor(root, planId, actor.id, st.last_seq); // seen up to here
@@ -1835,11 +2679,14 @@ const commands = {
         ...attention.map((a) =>
           a.reason === 'permission'
             ? (({ actor: who, text, intention, session } = st.permissions[a.permission]) => `${bold(a.permission)} ${yellow('permission')}  ${who}${a.task ? ` on ${a.task}` : ''} asks to run: ${text}${intention ? dim(` (${intention})`) : ''} ${dim(`— atf permission allow ${a.permission}${session ? ` [--session: ${session}]` : ''} | deny ${a.permission} -m "<why>" | human ${a.permission} (not yours to decide)`)}`)()
+            : a.question
+            ? `${bold(a.question)} ${magenta(a.reason)}  ${st.fquestions[a.question]?.message?.slice(0, 120) ?? ''} ${dim(`— ${a.reason}: ${st.fquestions[a.question]?.answer?.message ?? ''}`)}`
             : a.reason === 'human' && !a.task
-            ? `${bold('plan')} ${magenta('human')}  ${st.human_input.map((n) => n.message).join(' | ')} ${dim('(the human wrote on the plan)')}`
+            ? `${bold('plan')} ${magenta('human')}  ${st.notes.filter((n) => n.actor === HUMAN && (!me || n.person === me)).slice(-3).map((n) => n.message).join(' | ')} ${dim(`(${me ? shown(me) : 'the human'} wrote on the plan)`)}`
             : `${bold(a.task)} ${['ready', 'unblocked', 'dispatch'].includes(a.reason) ? green(a.reason) : magenta(a.reason)}${a.reason === 'changes' ? dim(' (see atf show: feedback)') : ''}  ${st.tasks[a.task]?.title ?? ''}${a.reason === 'unblocked' ? dim(` (was blocked on ${st.tasks[a.task].blocked_on.join(',')}: start a new agent for it)`) : ''}${a.reason === 'human' ? dim(` (the human wrote: ${st.tasks[a.task].human_input.map((n) => n.message).join(' | ').slice(0, 200)}; decide and act, then reply or note on the task)`) : ''}`,
         ),
         ...events.map(renderEvent),
+        ...(explicit ? [] : elsewhereOf(st, readEvents(root, planId).filter((e) => e.seq > startSeq))),
         next,
       ].filter(Boolean);
       out({ ok: true, attention, events, cursor: st.last_seq, ...(note ? { note } : {}), ...(replyReminder ? { reminder: replyReminder } : {}), ...(wake && !explicit ? { armed: true } : {}) }, human.join('\n'));
@@ -1864,7 +2711,7 @@ const commands = {
         return finish(st, [], [], 'subagents do not wait: finish your task with `atf done`, `atf review` or `atf block` (write a checkpoint note first if work is left), then end. The coordinator starts a new agent when there is more to do.');
       // paused by the human: nothing to do until it is resumed (that event wakes it)
       if (st.status === 'paused') return;
-      const attention = attentionFor(st, actor.id, actor.role);
+      const attention = attentionFor(st, actor.id, actor.role, me, focus);
       // An event about a task counts as handled once this actor wrote anything about that
       // task afterwards (e.g. it was woken by a message and acted): do not repeat it.
       const ownLastOnTask = {};
@@ -1872,15 +2719,23 @@ const commands = {
       const hits = evs.filter((e) => !(e.task && (ownLastOnTask[e.task] ?? 0) > e.seq)).filter(
         (e) =>
           e.actor?.id !== actor.id &&
+          // a shared plan: another person's task, or another person's words, do not wake it
+          (!e.task || heldHere(st, e.task) || st.tasks[e.task]?.owner === actor.id) &&
+          (e.actor?.id !== HUMAN || ownWords(e)) &&
+          // a plan question: its asker's, or one its person is to answer
+          (!me || !e.type.startsWith('question.') || [st.actors[st.fquestions[e.data?.id]?.actor]?.person, st.fquestions[e.data?.id]?.for].includes(me) || e.data?.id === undefined) &&
           // a dependency block (`block --on`) is the owner's business, not a decision for the coordinator
           ((isCoord && e.type === 'task.status' && ['done', 'failed'].includes(e.data?.status)) ||
             // reviews for someone else (e.g. the human) are not the coordinator's to handle
             (isCoord && e.type === 'task.status' && e.data?.status === 'review' && !reviewRefusal(st.tasks[e.task] ?? { id: e.task }, actor)) ||
             (isCoord && e.type === 'task.status' && e.data?.status === 'blocked' && !e.data?.on?.length && e.data?.for !== 'human') ||
             (isCoord && e.type === 'plan.review') ||
+            // plan questions settled by someone else (a task may wait on one)
+            (isCoord && ['question.answered', 'question.dropped', 'question.reopened'].includes(e.type)) ||
             (isCoord && e.type === 'plan.status' && e.data?.status === 'active') ||
             // the human talks to the coordinator: answers, change requests, remarks (§12.5)
-            (isCoord && e.actor?.id === HUMAN && ['task.note', 'plan.note'].includes(e.type) && e.data?.kind !== 'seen') ||
+            // (one with a focus is talked to on its task, not on the plan)
+            (isCoord && e.actor?.id === HUMAN && ['task.note', 'plan.note'].includes(e.type) && e.data?.kind !== 'seen' && !(focus && e.type === 'plan.note')) ||
             // events on tasks this actor owns; an approval (done by someone else) leaves it
             // nothing to do, so it is not reported (cancel/fail by others are: stop working)
             (e.task && st.tasks[e.task]?.owner === actor.id && ['task.status', 'task.note', 'task.assigned', 'task.updated'].includes(e.type) && !(e.type === 'task.status' && e.data?.status === 'done'))),
@@ -1889,7 +2744,8 @@ const commands = {
       const lastStatus = {};
       for (const e of hits) if (e.type === 'task.status') lastStatus[e.task] = e.seq;
       const news = hits.filter((e) => e.type !== 'task.status' || lastStatus[e.task] === e.seq);
-      const allDone = isCoord && leaves(st).length && leaves(st).every((t) => TERMINAL.has(t.status));
+      const mine = focus ? leaves(st).filter((t) => inFocus(st, t.id, focus)) : leaves(st);
+      const allDone = isCoord && mine.length && mine.every((t) => TERMINAL.has(t.status)) && (focus ? st.tasks[focus].status !== 'done' : !st.open_team_questions?.length);
       if (onlyNew) {
         // wake for news, or for an attention item the last report did not have; the report
         // then lists everything that needs the actor, old and new
@@ -1944,7 +2800,7 @@ const commands = {
         // finished then and sent back later (review) is normal
         const doneSeq = [...t.history].reverse().find((h) => h.type === 'status' && h.to === 'done')?.seq ?? Infinity;
         const finishedBefore = (d) => (state.tasks[d]?.children.length ? true : state.tasks[d]?.history.some((h) => h.type === 'status' && TERMINAL.has(h.to) && h.seq < doneSeq));
-        const bad = t.waiting_on.filter((d) => !finishedBefore(d));
+        const bad = t.waiting_on.filter((d) => !t.waiting_via?.[d] && !finishedBefore(d));
         if (bad.length) problems.push(`${t.id}: done while deps unfinished (${bad.join(',')})`);
       }
     }
@@ -1973,15 +2829,53 @@ function viaBackend(cmd) {
   die(`atf ${cmd} needs a place to run agents in: herdr (run inside herdr) or ATF's session daemon (atf-sessions start). Without either, delegate to your harness's own subagents: atf dispatch <task> --name <agent>`);
 }
 
+/**
+ * A shared plan: a coordinator handles only the tasks its person holds (docs/team-plans.md,
+ * One person holds a task). Refuses the rest, saying whose it is and what to do instead.
+ * Adding to a task (notes, questions) stays open to everyone.
+ */
+const HANDLING = new Set(['start', 'block', 'review', 'done', 'fail', 'cancel', 'reopen', 'changes', 'feedback', 'release', 'assign', 'edit', 'dispatch', 'spawn', 'steps', 'step', 'progress']);
+function onlyWhatIsHeld(cmd, pos) {
+  if (!HANDLING.has(cmd) && !(cmd === 'add' && FLAGS.parent)) return;
+  const root = findRoot();
+  const planId = root && (FLAGS.plan || getCurrentPlan(root));
+  if (!planId || !fs.existsSync(eventsPath(root, planId))) return;
+  const actor = resolveActor({ id: FLAGS.as, role: FLAGS.role });
+  const st = loadPlan(root, planId);
+  const role = FLAGS.role || (process.env.ATF_ROLE && (!FLAGS.as || FLAGS.as === process.env.ATF_ACTOR) ? process.env.ATF_ROLE : inferRole(st, actor.id).role);
+  if (role !== 'coordinator' || !st.shared) return;
+  const id = cmd === 'add' ? FLAGS.parent : cmd === 'feedback' ? (['approve', 'change', 'note'].includes(pos[0]) ? pos[1] : null) : pos[0];
+  const t = id && st.tasks[id];
+  const me = currentPerson(root)?.email ?? null;
+  const no = notHeldBy(st, t, me);
+  if (!no || (cmd === 'add' && no.why === 'nobody')) return; // a nobody's task: anyone adds parts (nobody's too)
+  ROOT = root;
+  VIEW = st;
+  if (no.why === 'nobody') die(`${t.id} is nobody's yet: someone takes it first. ${shown(me)} takes it (atf-web: Take), or tells you to (\`atf take ${t.id} --relay "<their words>"\`). Until then it is the team's: you may add notes, questions and parts to it.`);
+  die(`${t.id} is ${shown(no.holder)}'s: only their coordinator ${cmd === 'add' ? 'adds parts to it' : 'handles it'}. Add a note or a question to it, tell your person, or raise a plan question (atf question ask --link raised-by:${t.id}); ${shown(no.holder)} can give it away (atf give), or your person can take it over.`);
+}
+
 // ---------- main ----------
 try {
   // their arguments are the backend's (atf-herdr's flags): passed on as given, not parsed here
-  if (['spawn', 'coordinate'].includes(process.argv[2]) && !['--help', '-h'].includes(process.argv[3])) viaBackend(process.argv[2]);
+  if (['spawn', 'coordinate'].includes(process.argv[2]) && !['--help', '-h'].includes(process.argv[3])) {
+    // (the backend's flags are not ours: only --plan / --as / --role and the task are read)
+    if (process.argv[2] === 'spawn') {
+      const a = process.argv.slice(3);
+      const val = (f) => (a.includes(f) ? a[a.indexOf(f) + 1] : undefined);
+      FLAGS = { plan: val('--plan'), as: val('--as'), role: val('--role') };
+      onlyWhatIsHeld('spawn', [a.find((x) => !x.startsWith('-'))]);
+    }
+    viaBackend(process.argv[2]);
+  }
   const { pos, flags } = parseArgs(process.argv.slice(2));
   FLAGS = flags;
+  // a shared plan's events are checked for secrets (src/secrets.mjs): not one, written anyway
+  if (flags['allow-secret']) process.env.ATF_ALLOW_SECRET = '1';
   const cmd = pos.shift();
+  if (commands[cmd]) onlyWhatIsHeld(cmd, pos);
   if (!cmd || flags.help || cmd === 'help') {
-    process.stdout.write(HELP);
+    process.stdout.write(teamEnabled() ? HELP : soloHelp(HELP));
     process.exit(0);
   }
   const handler = commands[cmd];

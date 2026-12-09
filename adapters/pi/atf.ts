@@ -25,13 +25,16 @@ import { Text, matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-w
 import { driverInbox, humanTasks, brief } from "../../src/core.mjs";
 import { closeDue } from "../../src/attention.mjs";
 import { loadPlan, eventsPath } from "../../src/store.mjs";
+import { currentPerson, itemForMe } from "../../src/person.mjs";
+import { writtenFile, recordWrite } from "../../src/writes.mjs";
+import { harnessWhere } from "../../src/permissions.mjs";
 import { writeAgentStatus } from "../../src/live.mjs";
 
 const ATF_CLI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../bin/atf.mjs");
 const NODE = "node"; // inside some harnesses process.execPath is the harness binary, not node
 
 type Arm = { root: string; plan: string; actor: string; role?: string };
-type Item = { n: number; id: string; task: string | null; kind: string; label: string; text: string };
+type Item = { n: number; id: string; task: string | null; question?: string | null; kind: string; label: string; text: string };
 
 /** "T1 dispatch · T3 review": the items of an `atf wait` report, for a one-line display. */
 function summarize(report: string): string {
@@ -172,22 +175,26 @@ export default function (pi: any) {
 		} catch {
 			planState = null;
 		}
-		const its = planState ? driverInbox(planState).filter((i: any) => i.for === "human" && (i.kind !== "finished" || closeDue(planState, { status: idle ? "idle" : "working", since: idleAt }))) : [];
-		todos = planState ? humanTasks(planState) : [];
+		const me = currentPerson(arm.root);
+		const its = planState ? driverInbox(planState).filter((i: any) => itemForMe(i, me) && (i.kind !== "finished" || closeDue(planState, { status: idle ? "idle" : "working", since: idleAt }))) : [];
+		todos = planState ? humanTasks(planState, me?.email ?? null) : [];
 		// the plan's own requests (its questions, "finished") are one entry, `plan`: one reply
 		// in the chat answers all open plan questions
-		const planIts = its.filter((i: any) => !i.task);
+		// (a feature-level question, Q2, is an entry of its own, as a task's)
+		const own = (i: any) => i.task || i.question;
+		const planIts = its.filter((i: any) => !own(i));
 		const qs = planIts.filter((i: any) => i.kind === "plan-question");
-		const merged = its.filter((i: any, k: number) => i.task || k === its.indexOf(planIts[0]));
+		const merged = its.filter((i: any, k: number) => own(i) || k === its.indexOf(planIts[0]));
 		items = merged.slice(0, 9).map((i: any, k: number) => {
-			const head = i.task ? i : qs[0] ?? i;
+			const head = own(i) ? i : qs[0] ?? i;
 			return {
 				n: k + 1,
-				id: i.task ?? "plan",
+				id: i.task ?? i.question ?? "plan",
 				task: i.task ?? null,
+				question: i.question ?? null,
 				kind: head.kind,
 				label: KIND_LABEL[head.kind] ?? head.kind,
-				text: firstSentence(head.message ?? (i.task ? planState.tasks[i.task]?.title : "")) + (!i.task && qs.length > 1 ? ` (+${qs.length - 1} more)` : ""),
+				text: firstSentence(head.message ?? (i.task ? planState.tasks[i.task]?.title : "")) + (!own(i) && qs.length > 1 ? ` (+${qs.length - 1} more)` : ""),
 			};
 		});
 		render();
@@ -195,7 +202,7 @@ export default function (pi: any) {
 
 	/** A few lines of an item's brief, for peek-on-type (from the plan only: instant). */
 	const expandLines = (it: Item, theme: any, width: number): string[] => {
-		const b: any = planState ? brief(planState, it.task) : null;
+		const b: any = planState ? brief(planState, it.task ?? it.question ?? null) : null;
 		if (!b) return [];
 		const out: string[] = [];
 		const wrap = (s: string, style = (x: string) => x, prefix = "     ") =>
@@ -800,6 +807,23 @@ export default function (pi: any) {
 		refresh();
 		startWait();
 	});
+	// what the session writes outside the code: recorded on its plan (src/writes.mjs); the
+	// coordinator's plan is the one `atf wait` armed, an agent's from its environment
+	const writing = new Map<string, { file: string; tool: string }>();
+	const self = harnessWhere();
+	pi.on("tool_execution_start", async (e: any) => {
+		const file = writtenFile(e?.toolName, e?.args, process.cwd());
+		if (file) writing.set(e.toolCallId, { file, tool: e.toolName });
+	});
+	pi.on("tool_execution_end", async (e: any) => {
+		const w = writing.get(e?.toolCallId);
+		if (!w) return;
+		writing.delete(e.toolCallId);
+		if (e.isError) return;
+		const at: any = (process.env.ATF_ROLE === "coordinator" ? readArm() : null) ?? self?.where();
+		if (at?.plan) recordWrite({ root: at.root, plan: at.plan, actor: at.actor, role: at.role }, w.file, { tool: w.tool });
+	});
+
 	pi.on("session_shutdown", async (e: any) => {
 		stopWait();
 		if (e?.reason !== "reload") reportStatus(null);

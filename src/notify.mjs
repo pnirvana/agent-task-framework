@@ -7,7 +7,7 @@
 export const LIVE_KINDS = new Set(['prompt', 'no-coordinator', 'coordinator', 'stale']);
 
 /** An item's identity: the same question / review / waiting agent keeps its key. */
-export const keyOf = (it) => [it.root, it.plan, it.kind, it.task ?? '', LIVE_KINDS.has(it.kind) ? (it.actor ?? '') : (it.ts ?? '')].join('|');
+export const keyOf = (it) => [it.root, it.plan, it.kind, it.task ?? '', LIVE_KINDS.has(it.kind) ? (it.actor ?? '') : (it.ts ?? ''), ...(it.question ? [it.question] : []), ...(it.conflict ? [it.conflict] : []), ...(it.kind === 'held' ? [it.path] : [])].join('|');
 
 export const firstLine = (s, n = 140) => {
   const t = String(s ?? '').split('\n')[0].trim();
@@ -29,10 +29,14 @@ export function describe(it) {
       return `${it.task} in review${title}`;
     case 'failed':
       return `${it.task} failed: ${firstLine(it.message)}`;
-    case 'plan-question':
+    case 'coordinator-question':
       return `the coordinator asks you: ${firstLine(it.message)}`;
     case 'plan-reply':
       return `the coordinator answered: ${firstLine(it.message)}`;
+    case 'plan-question':
+      return `${it.question} for you: ${firstLine(it.message)}`;
+    case 'conflict':
+      return `${it.conflict}: ${firstLine(it.message)}`;
     case 'finished':
       return 'all tasks finished: more work, or close the plan?';
     case 'no-coordinator':
@@ -45,6 +49,8 @@ export function describe(it) {
       return `${it.task}: ${firstLine(it.message)}`;
     case 'permission':
       return `${it.actor} asks to run: ${firstLine(it.message, 100)}`;
+    case 'held':
+      return `not shared: ${it.doc ? `docs/${it.path}` : it.path} (${it.reason === 'no-gitleaks' ? 'gitleaks is not installed' : 'it may hold a secret'})`;
     default:
       return `${it.kind}${it.task ? ' ' + it.task : ''}`;
   }

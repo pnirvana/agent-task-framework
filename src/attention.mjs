@@ -13,8 +13,12 @@
 //
 // `blocked` means the agent waits for the human in its own terminal (a tool approval, a
 // question in its prompt); `idle`/`done` that it finished its turn.
-import { TERMINAL, driverInbox, humanTasks, pendingPermissions, HUMAN } from './core.mjs';
+import { teamEnabled } from './team.mjs';
+import { TERMINAL, driverInbox, humanTasks, personTasks, pendingPermissions, HUMAN } from './core.mjs';
 import { hasLiveWaiter } from './store.mjs';
+import { currentPerson, itemForMe, isPerson } from './person.mjs';
+import { heldOf } from './docsync.mjs';
+import { heldSaid } from './secrets.mjs';
 
 export const STALE_MS = 90_000; // task in_progress but its agent idle for this long => flag
 export const WAITING_MS = 8000; // coordinator idle this long while its plan is active => waits for you
@@ -70,8 +74,13 @@ export function agentFor(lv, st, t) {
   return { ...a, stale };
 }
 
-export function coordinatorOf(lv, st) {
-  const id = st.coordinator || Object.values(st.actors).find((a) => a.role === 'coordinator')?.id || null;
+export function coordinatorOf(lv, st, person = null, named = null) {
+  let id = st.coordinator || Object.values(st.actors).find((a) => a.role === 'coordinator' && !a.focus)?.id || null;
+  // a shared plan: each person's own coordinator (another's, running on their devpod, does
+  // not handle what is yours); none of yours yet: none (its name comes when it starts)
+  if (person && st.shared && id && st.actors[id]?.person && st.actors[id].person !== person)
+    // (one started but silent so far: by the name it was given, `named`)
+    id = Object.values(st.actors).find((a) => a.role === 'coordinator' && !a.focus && a.person === person)?.id ?? named ?? null;
   return { id, live: id ? liveAgent(lv, st, id) : null, away: !!id && elsewhere(lv, st, id) };
 }
 
@@ -95,15 +104,18 @@ export function inboxOf(lv, p) {
  * A plan's attention items, split into what needs the human (`mine`) and what its live
  * coordinator handles (`queued`), plus the human's own tasks (`todos`). Without liveness
  * nothing is known to run: all of it is the human's. p: {root, id, st, key}.
+ * `others`: what waits for other people, or for nobody yet (the whole plan's view, not
+ * yours to act on): each with `whose`, an email or null (nobody's: a question nobody took up).
  */
 export function attentionOf(lv, p) {
   const st = p.st;
   // a paused plan is set aside: nothing of it needs anyone until it is resumed
-  if (st.status === 'paused') return { mine: [], queued: [], coord: coordinatorOf(lv, st), todos: [] };
+  if (st.status === 'paused') return { mine: [], queued: [], coord: coordinatorOf(lv, st, p.person, p.coordName), todos: [], others: [] };
   const mine = [];
+  const others = [];
   const queued = [];
   const at = (x) => ({ ...x, root: p.root, plan: p.id, st, key: p.key });
-  const coord = coordinatorOf(lv, st);
+  const coord = coordinatorOf(lv, st, p.person, p.coordName);
   // an agent waiting for the human in its own terminal (an approval, a question); one whose
   // harness asked through ATF (a permission request) is listed as that request instead
   const asking = new Set(pendingPermissions(st).map((x) => x.actor));
@@ -121,17 +133,64 @@ export function attentionOf(lv, p) {
   // (a plan without tasks yet has work too: its coordinator is to plan it)
   const openWork = !st.order.length || st.order.some((id) => !st.tasks[id].children.length && !TERMINAL.has(st.tasks[id].status));
   if (lv.known && st.status === 'active' && openWork && !coord.live && !coord.away) mine.push(at({ kind: 'no-coordinator', actor: null, task: null, ts: st.updated_at }));
-  const finished = st.order.some((id) => !st.tasks[id].children.length) && st.order.every((id) => st.tasks[id].children.length || TERMINAL.has(st.tasks[id].status));
+  const finished = st.order.some((id) => !st.tasks[id].children.length) && st.order.every((id) => st.tasks[id].children.length || TERMINAL.has(st.tasks[id].status)) && !st.open_team_questions?.length;
   // an idle coordinator waits for the human, unless its harness wakes it (a live `atf wait
   // --new` waiter: the pi extension, Copilot): then idling is how it waits for the plan
   if (st.status === 'active' && !finished && coord.live && idle(coord.live) && Date.now() - coord.live.since > WAITING_MS && !hasLiveWaiter(p.root, p.id, coord.id))
     mine.push(at({ kind: 'coordinator', actor: coord.id, pane: coord.live.handle, task: null, ts: new Date(coord.live.since).toISOString() }));
+  const me = currentPerson(p.root);
+  // your coordinators with a focus (a task each, docs/team-plans.md): idle, they wait for you too
+  for (const a of Object.values(st.actors)) {
+    if (a.role !== 'coordinator' || !a.focus || a.id === coord.id || (st.shared && a.person !== me?.email)) continue;
+    const la = liveAgent(lv, st, a.id);
+    if (st.status === 'active' && la && idle(la) && Date.now() - la.since > WAITING_MS && !TERMINAL.has(st.tasks[a.focus]?.status) && !hasLiveWaiter(p.root, p.id, a.id))
+      mine.push(at({ kind: 'coordinator', actor: a.id, pane: la.handle, task: a.focus, ts: new Date(la.since).toISOString() }));
+  }
   for (const it of inboxOf(lv, p)) {
+    // for you: `human`, or your email; for another person: theirs, neither yours nor the coordinator's
+    const yours = itemForMe(it, me);
+    // a shared plan: what another person's coordinator handles (their task's review, block)
+    const holder = st.shared && me?.email && it.task && it.for === 'coordinator' ? st.tasks[it.task]?.holder : null;
+    if (holder && holder !== me.email) {
+      others.push(at({ ...it, whose: holder }));
+      continue;
+    }
+    // (a plan question is always for a person, by whatever name it was given;
+    // another person's `human` is theirs)
+    if (!yours && (isPerson(it.for) || it.kind === 'plan-question' || it.kind === 'conflict' || it.for === 'human')) {
+      // another person's coordinator talking with them about the plan (its questions to
+      // them, its replies): their conversation, not the team's; the work stays in view
+      if (it.kind === 'coordinator-question' || it.kind === 'plan-reply') continue;
+      others.push(at({ ...it, whose: it.for === HUMAN ? it.person ?? null : isPerson(it.for) ? it.for : null }));
+      continue;
+    }
     // items for the human, and the coordinator's own when no coordinator handles them
-    const human = it.for === HUMAN || !handles;
+    const human = yours || !handles;
     (human ? mine : queued).push(at(it));
   }
+  // your task taken over by someone else: yours to know (until you have seen it)
+  for (const tid of st.order) {
+    const k = st.tasks[tid].taken;
+    if (k && me?.email && k.from === me.email) mine.push(at({ kind: 'taken', for: HUMAN, task: tid, ts: k.ts, actor: null, by: k.by, message: `${(k.by ?? 'someone').split('@')[0]} took over ${tid}` }));
+  }
+  // held back from the team here (a possible secret, no gitleaks): its person's to settle
+  if (st.shared && teamEnabled()) for (const h of heldOf(p.root, p.id)) mine.push(at({ kind: 'held', for: HUMAN, task: null, ts: h.ts, actor: null, path: h.kind === 'doc' ? h.path : h.rel ?? h.path, doc: h.kind === 'doc', reason: h.reason, message: `${h.kind === 'doc' ? `docs/${h.path}` : h.rel ?? h.path} is not shared with the team: ${heldSaid(h)}. Take the secret out (it is shared once it is clean)${h.reason === 'no-gitleaks' ? '' : ', or share it anyway if it is none'}.` }));
   // the human's own tasks: listed apart from what needs them now (and notified once)
-  const todos = humanTasks(st).map(at);
-  return { mine, queued, coord, todos };
+  const todos = humanTasks(st, me?.email).map(at);
+  // the whole plan: other people's tasks, and the questions nobody has taken up yet (a
+  // conflict of yours and theirs: once, with yours)
+  const mineC = new Set(mine.map((x) => x.conflict).filter(Boolean));
+  for (let i = others.length - 1; i >= 0; i--) if (others[i].conflict && mineC.has(others[i].conflict)) others.splice(i, 1);
+  const mineT = new Set(todos.map((x) => x.task));
+  for (const { owner, ...it } of personTasks(st)) if (!mineT.has(it.task)) others.push(at({ ...it, whose: it.person ?? null }));
+  // team tasks nobody has taken up (atf add --team): a person's to do, not an agent's
+  for (const tid of st.order) {
+    const t = st.tasks[tid];
+    if (t.team && !t.owner && !t.children.length && !TERMINAL.has(t.status)) others.push(at({ kind: 'team-task', for: null, whose: null, task: tid, ts: t.created_at, actor: t.created_by, message: t.description || t.title }));
+  }
+  for (const id of st.open_questions ?? []) {
+    const q = st.fquestions[id];
+    if (!q.for) others.push(at({ kind: 'plan-question', for: null, whose: null, task: null, question: id, ts: q.ts, actor: q.actor, message: q.message }));
+  }
+  return { mine, queued, coord, todos, others };
 }

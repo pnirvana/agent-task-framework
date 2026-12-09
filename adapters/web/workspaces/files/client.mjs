@@ -638,7 +638,7 @@ export default function mount(host, atf) {
       for (const e of d.entries) {
         if (!S.withHidden && e.name.startsWith('.')) continue;
         const open = e.dir && S.open.has(e.path);
-        out.push({ path: e.path, name: e.name, dir: e.dir, ignored: e.ignored, depth, open });
+        out.push({ path: e.path, name: e.name, dir: e.dir, ignored: e.ignored, ...(e.plan ? { plan: e.plan } : {}), depth, open });
         if (open) walk(e.path, depth + 1);
       }
       if (d.more) out.push({ meta: 'more files than shown', depth });
@@ -707,7 +707,8 @@ export default function mount(host, atf) {
         el('button', { class: 'sh', title: `copy the full path of ${r.path} (y)`, onclick: (ev) => (ev.stopPropagation(), copyPath(r.path)) }, '⧉'),
         el('button', { class: 'sh', title: `upload files into ${r.path}`, onclick: (ev) => (ev.stopPropagation(), pickUpload(r.path)) }, '⤒'),
         el('button', { class: 'sh', title: `a shell in ${r.path}`, onclick: (ev) => (ev.stopPropagation(), shellIn(r.path)) }, '>_'),
-        el('button', { class: 'sh del', title: `delete the folder ${r.path} and what is in it (Delete; asks first)`, onclick: (ev) => (ev.stopPropagation(), deleteFile(r.path)) }, '🗑'),
+        // a plan's documents folder itself stays (what is in it can go)
+        r.plan ? '' : el('button', { class: 'sh del', title: `delete the folder ${r.path} and what is in it (Delete; asks first)`, onclick: (ev) => (ev.stopPropagation(), deleteFile(r.path)) }, '🗑'),
       );
     const marks = S.marks.get(r.path) || [];
     const doc = S.docs.get(r.path);

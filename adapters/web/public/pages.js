@@ -1,7 +1,7 @@
 // The inspector's views: a task, a plan, a task's live view, a file, a diff. Each renders
 // into the inspector's body from the page's state (ctx, from app.js) and keeps its own
 // runtime state in view.rt (a draft being written, the live view's data, …).
-import { h, ago, first, api, q, toast } from './util.js';
+import { h, ago, first, api, q, toast, docName } from './util.js';
 import { renderMarkdown, codeBlock, diffBlock, langOf, prose } from './viewer.js';
 
 export const STATUS_ICON = { todo: '○', in_progress: '◐', blocked: '⊘', review: '◎', done: '●', failed: '✗', cancelled: '–' };
@@ -29,6 +29,8 @@ export function tabTitle(t) {
       return { label: `${t.task} live`, icon: h('span', { class: 'c-cyan' }, '⚙'), tip: `live: ${t.task} ${p?.st?.tasks[t.task]?.title ?? ''}` };
     case 'file':
       return { label: base(t.path), icon: '📄', tip: t.path };
+    case 'docvers':
+      return { label: `${base(t.path)} versions`, icon: '🕘', tip: `the versions of ${t.path}` };
     case 'diff':
       return { label: t.file ? base(t.file) : `${t.task ?? 'plan'} changes`, icon: h('span', { class: 'c-green' }, '±'), tip: `changes: ${t.file ?? t.task ?? ctx.planTitle(p)}` };
     case 'term':
@@ -56,6 +58,7 @@ export function renderTab(t, el) {
   else if (t.kind === 'live') page = livePage(t, p);
   else if (t.kind === 'file') page = filePage(t, p);
   else if (t.kind === 'diff') page = diffPage(t, p);
+  else if (t.kind === 'docvers') page = docVersPage(t, p);
   el.replaceChildren(page);
   if (typing) {
     const nta = el.querySelector('textarea');
@@ -82,11 +85,11 @@ const btn = (a) =>
     a.label,
     a.key ? h('kbd', {}, a.key) : '',
   );
-const notes = (list, max = 12) =>
+const notes = (p, list, max = 12) =>
   [...list]
     .reverse()
     .slice(0, max)
-    .map((n) => h('div', { class: 'note' }, h('div', { class: 'who' }, `${n.actor} · ${n.kind} · ${ago(n.ts)} ago`), prose(n.message, `msg kind-${n.kind}`)));
+    .map((n) => h('div', { class: 'note' }, h('div', { class: 'who' }, `${ctx.whoOf(p, n.actor, n.person)} · ${n.kind} · ${ago(n.ts)} ago`), prose(n.message, `msg kind-${n.kind}`)));
 
 /** The composer for a tab's pending action (answer, change request, note, …). */
 function composer(t) {
@@ -100,7 +103,7 @@ function composer(t) {
     if (c.sending) return; // once: a second press waits for the first
     c.sending = true;
     ctx.refreshTab(t);
-    ctx.act(c.action, c.p, c.task, c.context ? `${c.context}\n\n${text}` : text, c.status).then((ok) => ((c.sending = false), ok && ((t.rt.compose = null), (t.rt.draft = '')), ctx.refreshTab(t)));
+    ctx.act(c.action, c.p, c.task, c.context ? `${c.context}\n\n${text}` : text, c.status, c.id).then((ok) => ((c.sending = false), ok && ((t.rt.compose = null), (t.rt.draft = '')), ctx.refreshTab(t)));
   };
   const ta = h('textarea', {
     placeholder: c.placeholder ?? '',
@@ -135,6 +138,39 @@ function modelFact(t, agent) {
   return '';
 }
 
+/**
+ * A shared plan: who holds the task (only their coordinator handles it: starts its agents,
+ * reviews, approves, ends it). Yours: give it to someone or nobody; another's: take it over
+ * (they are told). docs/team-plans.md, One person holds a task.
+ */
+function heldFact(p, t, tab) {
+  if (!p.st.shared || !p.team?.me) return '';
+  const me = p.team.me;
+  const done = ['done', 'cancelled', 'failed'].includes(t.status);
+  const hold = (who) => ctx.act('hold', p, t.id, null, null, null, { for: who }).then((ok) => ok && ctx.refreshTab(tab));
+  const people = Object.keys(p.team.names ?? {}).filter((e) => e !== me && e !== t.holder);
+  const title = 'whose coordinator handles it: starts its agents, reviews, approves, ends it';
+  // (taking one that waits: yours to prepare, not to start yet)
+  const waits = !done && t.waiting_on?.length ? h('span', { class: 'dim', title: 'taking it is fine: you can shape it now; its agents start once these are done' }, ` · waits on ${t.waiting_on.join(', ')}`) : '';
+  if (!t.holder) return h('span', { title }, "nobody's yet", done ? '' : [' · ', h('a', { onclick: () => hold('me') }, 'Take it')], waits);
+  if (t.holder === me)
+    return h('span', { class: 'held mine', title }, 'yours', done ? '' : [' · give to ', ...people.flatMap((e, i) => [i ? ', ' : '', h('a', { onclick: () => hold(e) }, ctx.whoOf(p, e))]), people.length ? ' or ' : '', h('a', { onclick: () => hold(null) }, 'nobody')]);
+  return h('span', { class: 'held', title }, `${ctx.whoOf(p, t.holder)}'s`, done ? '' : [' · ', h('a', { title: `you hold it then; ${ctx.whoOf(p, t.holder)} is told`, onclick: () => hold('me') }, 'Take over')]);
+}
+
+/**
+ * Its own coordinator (docs/team-plans.md, A coordinator's focus): the task as its
+ * implementation plan, as a plan's coordinator works on a plan. Running: its terminal;
+ * else, yours (or nobody's: taken then) and open: Coordinate it.
+ */
+function focusFact(p, t) {
+  const a = ctx.focusAgentOf(p, t.id);
+  if (a) return h('span', { title: 'its own coordinator: the task is its implementation plan' }, 'coordinator ', h('a', { onclick: () => ctx.showTerminal(a.handle, true, p) }, h('span', { class: `dot ${a.status}` }), ' ', a.actor ?? a.name));
+  if (['done', 'cancelled', 'failed'].includes(t.status)) return '';
+  if (p.st.shared && t.holder && t.holder !== p.team?.me) return '';
+  return h('a', { title: `a coordinator of its own for ${t.id}: it works on the task as on a plan (shapes it, breaks it down, starts its agents), knowing the whole plan${p.st.shared && !t.holder ? '; you take the task' : ''}`, onclick: () => ctx.coordinate(p, t.id) }, '▶ Coordinate it');
+}
+
 function taskPage(tab, p) {
   // long lists show their newest first; "show all N" shows the rest (kept while the page is open)
   tab.all ??= {};
@@ -150,8 +186,11 @@ function taskPage(tab, p) {
     { class: 'facts' },
     h('span', { class: `chip s-${t.rollup_status ?? t.status}` }, `${STATUS_ICON[t.rollup_status ?? t.status] ?? ''} ${(t.rollup_status ?? t.status).replace('_', ' ')}`),
     h('a', { onclick: () => ctx.openPlan(p, { preview: false }) }, `▣ ${ctx.planTitle(p)}`),
-    t.owner ? h('span', {}, 'owner ', agent ? h('a', { onclick: () => ctx.showTerminal(agent.handle, true, p) }, h('span', { class: `dot ${agent.status}` }), ' ', t.owner) : t.owner === ctx.human ? 'you' : t.owner) : t.children.length ? '' : h('span', {}, t.ready ? 'ready, not started' : 'not started'),
-    t.reviewer ? h('span', {}, `reviewer ${t.reviewer === ctx.human ? 'you' : t.reviewer}`) : '',
+    t.owner ? h('span', {}, 'owner ', agent ? h('a', { onclick: () => ctx.showTerminal(agent.handle, true, p) }, h('span', { class: `dot ${agent.status}` }), ' ', t.owner) : ctx.whoOf(p, t.owner, t.owner_person)) : t.children.length ? '' : h('span', {}, t.ready ? 'ready, not started' : 'not started'),
+    t.reviewer ? h('span', {}, `reviewer ${ctx.whoOf(p, t.reviewer, t.reviewer_person)}`) : '',
+    heldFact(p, t, tab),
+    focusFact(p, t),
+    t.workspace ? h('span', { class: 'mono', title: `its directory: ${t.workspace.name}, on branch ${t.workspace.branch}` }, `⎇ ${t.workspace.branch}`) : '',
     modelFact(t, agent),
     t.status === 'in_progress' && t.percent != null ? h('span', {}, `${t.percent}%`) : '',
     h('span', {}, `updated ${ago(t.updated_at)} ago`),
@@ -161,16 +200,20 @@ function taskPage(tab, p) {
   out.push(h('div', { class: 'toolbar' }, ctx.actionsFor({ p, task: t.id, tab }).map(btn)));
   out.push(composer(tab));
   if (b?.question)
-    out.push(h('div', { class: 'card ask' }, h('h3', {}, b.question.for === ctx.human ? 'Question for you' : 'Question for the coordinator'), prose(b.question.message), h('p', { class: 'meta' }, `asked by ${b.question.asked_by ?? '?'} · ${ago(b.question.ts)} ago`), b.question.recommend ? h('p', {}, h('b', {}, 'Recommended: '), b.question.recommend) : '', b.question.original ? h('p', { class: 'meta' }, `originally from ${b.question.original.actor}: ${b.question.original.message}`) : ''));
+    out.push(h('div', { class: 'card ask' }, h('h3', {}, b.question.for === ctx.human ? `Question for ${ctx.whoOf(p, ctx.human, t.blocked_person)}` : 'Question for the coordinator'), prose(b.question.message), h('p', { class: 'meta' }, `asked by ${b.question.asked_by ? ctx.whoOf(p, b.question.asked_by) : '?'} · ${ago(b.question.ts)} ago`), b.question.recommend ? h('p', {}, h('b', {}, 'Recommended: '), b.question.recommend) : '', b.question.original ? h('p', { class: 'meta' }, `originally from ${ctx.whoOf(p, b.question.original.actor)}: ${b.question.original.message}`) : ''));
   if (b?.review)
-    out.push(h('div', { class: 'card review' }, h('h3', {}, `Submitted for review${b.review.round > 1 ? ` · round ${b.review.round}` : ''}`), prose(b.review.submitted?.message), h('p', { class: 'meta' }, b.review.submitted ? `by ${b.review.submitted.actor} · ${ago(b.review.submitted.ts)} ago` : ''), ...b.review.notes.map((n) => h('p', {}, h('span', { class: 'dim' }, `${n.kind}: `), n.message)), b.review.assessment ? h('p', {}, h('b', {}, 'Coordinator: '), b.review.assessment) : ''));
+    out.push(h('div', { class: 'card review' }, h('h3', {}, `Submitted for review${b.review.round > 1 ? ` · round ${b.review.round}` : ''}`), prose(b.review.submitted?.message), h('p', { class: 'meta' }, b.review.submitted ? `by ${ctx.whoOf(p, b.review.submitted.actor)} · ${ago(b.review.submitted.ts)} ago` : ''), ...b.review.notes.map((n) => h('p', {}, h('span', { class: 'dim' }, `${n.kind}: `), n.message)), b.review.assessment ? h('p', {}, h('b', {}, 'Coordinator: '), b.review.assessment) : ''));
   if (b?.failure) out.push(h('div', { class: 'card fail' }, h('h3', {}, 'Failed'), prose(b.failure.message)));
   if (t.description && t.description !== t.title) out.push(sec('Description', prose(t.description)));
   if (t.acceptance?.length) out.push(sec('Acceptance', h('ul', {}, t.acceptance.map((a) => h('li', {}, a)))));
   if (b?.latest) out.push(sec(t.status === 'in_progress' ? 'Latest' : 'Result', prose(b.latest.message)));
   if (b?.checkpoint) out.push(sec('Checkpoint', prose(b.checkpoint.message)));
   if (t.steps?.length) out.push(sec('Steps', h('ul', {}, t.steps.map((s) => h('li', { class: `step s-${s.status}` }, h('span', { class: 'si' }, STATUS_ICON[s.status] ?? ''), ` ${s.title}`)))));
-  if (t.waiting_on?.length) out.push(sec('Waits on', h('div', { class: 'rows' }, t.waiting_on.map((id) => h('div', { class: 'r click', onclick: () => ctx.openTask(p, id) }, h('span', { class: `s-${st.tasks[id]?.status}` }, STATUS_ICON[st.tasks[id]?.status] ?? ''), h('span', { class: 'm' }, `${id} ${st.tasks[id]?.title ?? ''}`), '')))));
+  if (t.waiting_on?.length) out.push(sec('Waits on', h('div', { class: 'rows' }, t.waiting_on.map((id) => h('div', { class: 'r click', onclick: () => ctx.openTask(p, id) }, h('span', { class: `s-${st.tasks[id]?.status}` }, STATUS_ICON[st.tasks[id]?.status] ?? ''), h('span', { class: 'm' }, `${id} ${st.tasks[id]?.title ?? ''}`), t.waiting_via?.[id] ? h('span', { class: 'dim' }, `via ${t.waiting_via[id]}`) : '')))));
+  // where it worked, its parts' included (docs/team-plans.md, Repositories)
+  const mine = (id) => id === t.id || (st.tasks[id]?.path ?? []).includes(t.id);
+  const worked = (p.team?.repositories ?? []).map((r) => ({ ...r, tasks: r.tasks.filter((x) => mine(x.task)) })).filter((r) => r.tasks.length);
+  if (worked.length) out.push(sec('Worked in', reposRows(p, worked, { tasks: !!t.children?.length })));
   // live runs
   const lv = ctx.liveListOf(p, t.id);
   if (lv?.runs.length)
@@ -188,6 +231,7 @@ function taskPage(tab, p) {
     out.push(
       sec(
         `Changes · ${ch.totals.files} file${ch.totals.files === 1 ? '' : 's'}`,
+        elsewhereNote(ch.sets),
         h('div', { class: 'rows' }, ch.sets.flatMap((s) => s.files.map((f) => h('div', { class: 'r click', onclick: () => ctx.openDiff(p, t.id, f.project) }, h('span', { class: 'dim mono' }, f.status ?? ''), h('span', { class: 'm mono' }, f.project), h('span', { class: 'mono' }, h('span', { class: 'c-green' }, `+${f.added ?? 0}`), ' ', h('span', { class: 'c-red' }, `−${f.removed ?? 0}`)))))),
         h('p', {}, h('a', { onclick: () => ctx.openDiff(p, t.id) }, 'all changes of the task')),
       ),
@@ -208,13 +252,13 @@ function taskPage(tab, p) {
         more(arts.length, 'arts', 12),
       ),
     );
-  if (t.notes?.length) out.push(sec('Notes', ...notes(t.notes)));
+  if (t.notes?.length) out.push(sec('Notes', ...notes(p, t.notes)));
   const hist = shown([...(t.history ?? [])].reverse(), 'hist', 15);
   if (hist.length)
     out.push(
       sec(
         'History',
-        h('div', { class: 'rows' }, hist.map((x) => h('div', { class: 'r' }, h('span', { class: 'dim mono' }, new Date(x.ts).toLocaleTimeString()), h('span', { class: 'm' }, h('b', {}, x.actor), ' ', x.type === 'status' ? h('span', { class: `s-${x.to}` }, `→ ${String(x.to).replace('_', ' ')}`) : x.type, x.message ? h('span', { class: 'dim' }, `  ${first(x.message, 140)}`) : x.percent != null ? h('span', { class: 'dim' }, `  ${x.percent}%`) : x.assignee ? h('span', { class: 'dim' }, `  ${x.assignee}`) : ''), h('span', { class: 'dim' }, `${ago(x.ts)} ago`)))),
+        h('div', { class: 'rows' }, hist.map((x) => h('div', { class: 'r' }, h('span', { class: 'dim mono' }, new Date(x.ts).toLocaleTimeString()), h('span', { class: 'm' }, h('b', {}, ctx.whoOf(p, x.actor, x.person)), ' ', x.type === 'status' ? h('span', { class: `s-${x.to}` }, `→ ${String(x.to).replace('_', ' ')}`) : x.type, x.message ? h('span', { class: 'dim' }, `  ${first(x.message, 140)}`) : x.percent != null ? h('span', { class: 'dim' }, `  ${x.percent}%`) : x.assignee ? h('span', { class: 'dim' }, `  ${x.assignee}`) : ''), h('span', { class: 'dim' }, `${ago(x.ts)} ago`)))),
         more(t.history?.length ?? 0, 'hist', 15),
       ),
     );
@@ -225,7 +269,7 @@ function taskPage(tab, p) {
 function planPage(tab, p) {
   const st = p.st;
   const c = p.coordinator || {};
-  const coordAgent = (p.agents || []).find((a) => a.role === 'coordinator' && !a.exited);
+  const coordAgent = (p.agents || []).find((a) => a.role === 'coordinator' && !a.focus && !a.exited);
   const facts = h(
     'div',
     { class: 'facts' },
@@ -243,8 +287,8 @@ function planPage(tab, p) {
   out.push(composer(tab));
   if (st.status === 'paused') out.push(h('div', { class: 'card' }, h('h3', {}, '⏸ Paused'), h('p', {}, st.status_message && st.status_message !== 'paused by the human' ? st.status_message : 'Set aside: nothing of it shows under Needs you, no notifications, its coordinator starts nothing.'), h('p', { class: 'meta' }, 'Resume it (above) to go on.')));
   for (const it of p.attention?.mine ?? []) {
-    if (it.kind === 'plan-question') out.push(h('div', { class: 'card ask' }, h('h3', {}, 'Question for you'), prose(it.message), h('p', { class: 'meta' }, `${it.actor} · ${ago(it.ts)} ago`), h('div', { class: 'toolbar' }, btn({ label: 'Answer', primary: true, run: () => compose(tab, 'plan-note', p, null, 'Your answer, for the coordinator', { button: 'Send answer' }) }))));
-    if (it.kind === 'plan-reply') out.push(h('div', { class: 'card review' }, h('h3', {}, 'The coordinator answered'), prose(it.message), h('p', { class: 'meta' }, `${it.actor} · ${ago(it.ts)} ago`), h('div', { class: 'toolbar' }, btn({ label: 'Seen', primary: true, run: () => ctx.act('plan-seen', p).then((ok) => ok && ctx.refreshTab(tab)) }), btn({ label: 'Reply', run: () => compose(tab, 'plan-note', p, null, 'Your message, for the coordinator', { button: 'Send' }) }))));
+    if (it.kind === 'coordinator-question') out.push(h('div', { class: 'card ask' }, h('h3', {}, 'Question for you'), prose(it.message), h('p', { class: 'meta' }, `${ctx.whoOf(p, it.actor)} · ${ago(it.ts)} ago`), h('div', { class: 'toolbar' }, btn({ label: 'Answer', primary: true, run: () => compose(tab, it.question ? 'answer-question' : 'plan-note', p, null, 'Your answer, for the coordinator', { button: 'Send answer', id: it.question }) }), it.question ? btn({ label: 'Drop', run: () => compose(tab, 'drop-question', p, null, 'Drop it: why does it no longer need an answer? (for the coordinator)', { button: 'Drop', id: it.question }) }) : '')));
+    if (it.kind === 'plan-reply') out.push(h('div', { class: 'card review' }, h('h3', {}, 'The coordinator answered'), prose(it.message), h('p', { class: 'meta' }, `${ctx.whoOf(p, it.actor)} · ${ago(it.ts)} ago`), h('div', { class: 'toolbar' }, btn({ label: 'Seen', primary: true, run: () => ctx.act('plan-seen', p).then((ok) => ok && ctx.refreshTab(tab)) }), btn({ label: 'Reply', run: () => compose(tab, 'plan-note', p, null, 'Your message, for the coordinator', { button: 'Send' }) }))));
     if (it.kind === 'finished') out.push(h('div', { class: 'card review' }, h('h3', {}, 'All tasks finished'), h('p', {}, 'Every task is done, failed or cancelled. Close the plan when you are satisfied, or ask its coordinator for more.')));
     if (it.kind === 'no-coordinator') out.push(h('div', { class: 'card fail' }, h('h3', {}, 'No coordinator runs'), h('p', {}, 'Nobody decides or starts anything for this plan. Start its coordinator: it resumes its last session, or starts fresh from the plan checkpoint.')));
   }
@@ -256,10 +300,47 @@ function planPage(tab, p) {
         p.attention?.queued.length ? h('p', { class: 'meta' }, `waiting on it: ${p.attention.queued.map((i) => `${i.task ?? 'plan'} ${i.kind}`).join(', ')}`) : '',
       ),
     );
-  if (st.checkpoint) out.push(sec('Where it stands', prose(st.checkpoint.message), h('p', { class: 'meta' }, `${st.checkpoint.actor} · ${ago(st.checkpoint.ts)} ago`)));
+  if (st.checkpoint) out.push(sec('Where it stands', prose(st.checkpoint.message), h('p', { class: 'meta' }, `${ctx.whoOf(p, st.checkpoint.actor, st.checkpoint.person)} · ${ago(st.checkpoint.ts)} ago`)));
   if (st.goal) out.push(sec('Goal', h('p', {}, st.goal)));
   if (st.description) out.push(sec('Description', prose(st.description)));
-  if (st.docs?.length) out.push(sec('Documents', h('div', { class: 'rows' }, st.docs.map((d) => h('div', { class: 'r click', onclick: () => ctx.openFile(p, d) }, h('span', {}, '📄'), h('span', { class: 'm' }, d), h('span', { class: 'dim' }, 'open'))))));
+  // what coordinators and agents wrote outside the code and the documents folder (src/writes.mjs)
+  const written = Object.values(st.files ?? {});
+  if (written.length)
+    out.push(
+      sec(
+        'Written outside the plan',
+        h('p', { class: 'meta' }, 'Recorded by the harness: kept, but not plan documents unless moved into its documents folder.'),
+        h('div', { class: 'rows' }, written.map((f) => {
+          const v = f.versions.at(-1);
+          const href = `/api/written?${q({ root: p.root, plan: p.id, path: f.path })}`;
+          return h('div', { class: 'r click', onclick: () => window.open(href, '_blank', 'noopener') }, h('span', {}, '✎'), h('span', { class: 'm' }, f.rel ?? f.path), h('span', { class: 'dim' }, `${v.actor ? ctx.whoOf(p, v.actor) : '?'} · ${ago(v.ts)} ago${f.versions.length > 1 ? ` · ${f.versions.length} versions` : ''}${v.withheld ? ' · where secrets live: content not kept' : ''}`));
+        })),
+      ),
+    );
+  const docs = st.documents ?? st.docs ?? [];
+  // a shared plan's document in its folder: its versions (who, when), a diff between them
+  const inFolder = `.atf/plans/${p.id}/docs/`;
+  const versOf = (d) => (d.startsWith(inFolder) ? st.docvers?.[d.slice(inFolder.length)] : null);
+  if (docs.length)
+    out.push(
+      sec(
+        'Documents',
+        h('div', { class: 'rows' }, docs.map((d) => {
+          const vers = versOf(d);
+          const last = vers?.at(-1);
+          return h(
+            'div',
+            { class: 'r click', onclick: () => ctx.openFile(p, d) },
+            h('span', {}, '📄'),
+            h('span', { class: 'm' }, docName(d)),
+            vers?.length
+              ? h('a', { class: 'dim', title: 'its versions, and what changed', onclick: (e) => (e.stopPropagation(), ctx.openDocVers(p, d.slice(inFolder.length))) }, `${vers.length} version${vers.length === 1 ? '' : 's'} · ${ctx.whoOf(p, last.person ?? last.actor)} ${ago(last.ts)} ago`)
+              : h('span', { class: 'dim' }, 'open'),
+          );
+        })),
+      ),
+    );
+  out.push(...teamSections(p));
   out.push(
     sec(
       'Tasks',
@@ -271,8 +352,109 @@ function planPage(tab, p) {
       })),
     ),
   );
-  if (st.notes.length) out.push(sec('Notes', ...notes(st.notes, 15)));
+  if (st.notes.length) out.push(sec('Notes', ...notes(p, st.notes, 15)));
   return h('div', { class: 'page' }, out);
+}
+
+/** A plan's people side: shared or private (Share), its task directories. */
+function teamSections(p) {
+  const tm = p.team;
+  if (!tm) return [];
+  const out = [];
+  const s = tm.shared;
+  if (s)
+    out.push(
+      sec(
+        'Shared',
+        h('p', {}, `With your team${s.kind === 'dir' ? ` (a shared folder: ${s.where})` : ` (${s.where})`}${s.by ? `, by ${ctx.whoOf(p, s.by)}` : ''}${s.at ? ` on ${String(s.at).slice(0, 10)}` : ''}.`),
+        s.off
+          ? h('p', { class: 'c-yellow' }, 'Not synced: team mode is off (Settings › Yours › Team). You work on it here; what you write is pushed once it is on again.')
+          : s.error
+          ? h('p', { class: 'c-yellow' }, `Not synced since ${String(s.since ?? '').slice(0, 16).replace('T', ' ')}: ${s.error}. You work on as before; it is pushed when the server is back.`)
+          : h('p', { class: 'meta' }, `synced up to #${s.synced}${s.syncedAt ? ` ${ago(s.syncedAt)} ago` : ''}${s.pending ? ` · ${s.pending} to push` : ''}`),
+        s.running || s.off ? '' : h('p', { class: 'c-yellow' }, 'The sync process does not run: what you write stays here, what others write does not come in (atf sync, or restart atf-web).'),
+        Object.keys(tm.names ?? {}).length > 1 ? h('p', { class: 'meta' }, `people: ${Object.keys(tm.names).map((e) => (e === tm.me ? `${tm.names[e]} (you)` : tm.names[e])).join(', ')}`) : '',
+      ),
+    );
+  else if (!ctx.teamOn()) {
+    // team mode off: one person's plan, nothing to share
+  } else if (p.open && ctx.shareAsked(p))
+    out.push(
+      h('div', { class: 'card ask' }, h('h3', {}, `Share “${ctx.planTitle(p)}” with your team?`),
+        h('p', {}, 'Its log, its documents folder and the documents it lists go to the team’s server. Everyone on the team can join it and work on it with you; what you and your agents write from then on is theirs to see. Live output, terminals and sessions stay here.'),
+        h('p', { class: 'meta' }, 'Sharing is not undone.'),
+        h('div', { class: 'toolbar' }, btn({ label: 'Share it', primary: true, run: () => ctx.sharePlan(p) }), btn({ label: 'Not now', run: () => ctx.shareNot(p) }))),
+    );
+  else if (p.open) out.push(sec('Private', h('p', { class: 'meta' }, 'Only on this devpod. Share it, and your team can join it and work on it with you (its log and documents go to the team’s server).'), h('div', { class: 'toolbar' }, btn({ label: 'Share with your team…', run: () => ctx.askShare(p) }))));
+  // where its tasks worked, whether each is on this devpod (docs/team-plans.md, Repositories)
+  if (tm.repositories?.length) out.push(sec('Repositories', reposRows(p, tm.repositories), tm.repositories.some((r) => r.here === false) ? h('p', { class: 'meta' }, 'Not on this devpod: you have not cloned it here. An agent of yours that needs it gets it with its task directory.') : ''));
+  const ws = tm.workspaces ?? [];
+  if (ws.length)
+    out.push(
+      sec(
+        'Task directories',
+        h('div', { class: 'rows' }, ws.map((w) =>
+          h('div', { class: 'r click', onclick: () => ctx.openTask(p, w.task) },
+            h('span', { class: `s-${w.status}` }, STATUS_ICON[w.status] ?? ''),
+            h('span', { class: 'm' }, h('b', {}, w.task), ' ', h('span', { class: 'mono' }, w.name), h('span', { class: 'dim' }, `  ⎇ ${w.branch} · ${w.repos.map((r) => r.name).join(', ') || 'no repositories'}`)),
+            h('span', { class: w.here === false ? 'c-yellow' : 'dim' }, `${w.person ? ctx.whoOf(p, w.person) : ''}${w.here === false ? ' · not on this devpod' : ''}`),
+          ),
+        )),
+        ...(tm.sameRepo ?? []).map((x) => h('p', { class: 'c-yellow' }, `${x.repo}: changed by ${x.tasks.map((t) => `${t.task}${t.person ? ` (${ctx.whoOf(p, t.person)})` : ''}`).join(' and ')} at the same time`)),
+        ws.some((w) => w.here === false) ? h('p', { class: 'meta' }, 'Not on this devpod: `atf workspace <task>` makes it here from the pushed branch.') : '',
+      ),
+    );
+  return out;
+}
+/** Repositories (src/workspace.mjs, repositoriesOf) as rows: name, where it is, its tasks (each opens), here or not. */
+function reposRows(p, repos, { tasks = true } = {}) {
+  return h('div', { class: 'rows' }, repos.map((r) => {
+    const branches = [...new Set(r.tasks.map((x) => x.branch).filter(Boolean))];
+    return h('div', { class: 'r repo' },
+      h('span', { class: 'dim' }, '⎇'),
+      h('span', { class: 'm' },
+        h('b', { title: r.url ?? r.path ?? '' }, r.name),
+        tasks ? h('span', { class: 'rtasks' }, ...r.tasks.map((x) => h('a', { class: 'rtask', title: `${x.title}${x.how === 'changed' ? '' : ' · its task directory has it, no changes ended there yet'}`, onclick: (e) => (e.stopPropagation(), ctx.openTask(p, x.task)) }, x.task, x.how === 'changed' ? '' : h('span', { class: 'dim' }, ' (directory)'), x.person && p.st.shared ? h('span', { class: 'dim' }, ` ${ctx.whoOf(p, x.person)}`) : '', x.branch ? h('span', { class: 'dim mono' }, ` ⎇ ${x.branch}`) : ''))) : '',
+        !tasks && branches.length ? h('span', { class: 'dim mono' }, `  ⎇ ${branches.join(', ')}`) : ''),
+      h('span', { class: r.here === false ? 'c-yellow' : 'dim' }, r.here === false ? 'not on this devpod' : r.here ? 'here' : ''),
+    );
+  }));
+}
+/** Changes taken from a task's pushed branch (its snapshots were made on another devpod). */
+function elsewhereNote(sets) {
+  const away = (sets ?? []).filter((x) => x.elsewhere);
+  if (!away.length) return '';
+  return h('p', { class: 'meta' }, `Worked on another devpod: ${away.map((x) => `${x.rel || x.repo} from its pushed branch ${x.branch}`).join(', ')} (what it pushed, not what is there now).`);
+}
+
+/** A shared plan's document: its versions, newest first; one opened shows what it changed. */
+function docVersPage(tab, p) {
+  const rt = tab.rt;
+  const vers = [...(p.st.docvers?.[tab.path] ?? [])].map((v, i) => ({ ...v, n: i + 1 }));
+  rt.n ??= vers.length;
+  const want = `${rt.n}`;
+  if (rt.for !== want && !rt.loading && vers.length) {
+    rt.loading = true;
+    api(`docdiff?${q({ root: p.root, plan: p.id, path: tab.path, b: rt.n })}`)
+      .then((r) => Object.assign(rt, { diff: r, for: want, error: null }))
+      .catch((e) => Object.assign(rt, { error: e.message, for: want }))
+      .finally(() => ((rt.loading = false), ctx.refreshTab(tab)));
+  }
+  const head = h('div', { class: 'vhead' }, h('div', { class: 'vtitle' }, h('span', { class: 'dim' }, 'versions  '), h('b', {}, tab.path)), h('div', { class: 'vtools' }, h('button', { class: 'btn', onclick: () => ctx.openFile(p, `.atf/plans/${p.id}/docs/${tab.path}`) }, 'Open it')));
+  const list = h('div', { class: 'rows' }, [...vers].reverse().map((v) =>
+    h('div', { class: `r click${v.n === rt.n ? ' on' : ''}`, onclick: () => ((rt.n = v.n), ctx.refreshTab(tab)) },
+      h('span', { class: 'dim mono' }, `#${v.n}`),
+      h('span', { class: 'm' }, v.deleted ? h('span', { class: 'c-red' }, 'deleted') : `${v.size ?? '?'} bytes`, v.base === null && v.n > 1 && !v.deleted ? h('span', { class: 'dim' }, ' · new') : ''),
+      h('span', { class: 'dim' }, `${ctx.whoOf(p, v.person ?? v.actor)} · ${ago(v.ts)} ago`),
+    ),
+  ));
+  const body = h('div', { class: 'vbody' });
+  if (!vers.length) body.append(h('p', { class: 'meta' }, 'No versions recorded: it is not shared yet, or was never changed since.'));
+  else if (rt.error) body.append(h('p', { class: 'c-red' }, rt.error));
+  else if (!rt.diff || rt.for !== want) body.append(h('p', { class: 'meta' }, 'loading…'));
+  else if (rt.diff.binary) body.append(h('p', { class: 'meta' }, `A binary file: ${rt.diff.a} → ${rt.diff.b} bytes.`));
+  else body.append(h('p', { class: 'meta' }, `#${rt.n}${rt.n > 1 ? ` against #${rt.n - 1}` : ', the first'}`), rt.diff.text ? diffBlock(rt.diff.text, h) : h('p', { class: 'meta' }, 'no change in content'));
+  return h('div', {}, head, list, body);
 }
 
 // ---------------------------------------------------------------- files and diffs
@@ -334,6 +516,9 @@ function diffPage(tab, p) {
       tab.file ? (ctx.fileOpeners?.() || []).map((o) => h('button', { class: 'btn', title: `this diff in the ${o.title} workspace (the details close)`, onclick: () => o.run(p.root, tab.file, { diff: { key: p.key, task: tab.task ?? null } }) }, `${o.icon || '▣'} Open in ${o.title}`)) : '',
       tab.file ? h('button', { class: 'btn', onclick: () => ctx.openFile(p, tab.file, { preview: false }) }, 'Open file') : '', h('button', { class: 'btn', title: 'again', onclick: () => ((rt.text = null), ctx.refreshTab(tab)) }, '↻')));
   const body = h('div', { class: 'vbody' });
+  const c = ctx.changesOf(p);
+  const level = tab.task ? c?.tasks?.[tab.task] : c?.plan;
+  body.append(elsewhereNote(level?.sets) || '');
   if (rt.error) body.append(h('p', { class: 'c-red' }, rt.error));
   else if (rt.text == null) body.append(h('p', { class: 'meta' }, 'loading…'));
   else body.append(diffBlock(rt.text, h));

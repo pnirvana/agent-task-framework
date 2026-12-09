@@ -3,17 +3,26 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { fold, rollupStatus, findCycles } from '../src/core.mjs';
 
 const ATF = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'atf.mjs');
 
+// who "you" are (src/person.mjs: git's user.email): the same in every test, never the
+// machine's own git config (and set at all where git has none, e.g. in CI)
+const GITCONFIG = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'atf-git-')), 'gitconfig');
+fs.writeFileSync(GITCONFIG, '[user]\n\temail = lead@example.test\n\tname = Lea Lead\n');
+process.env.GIT_CONFIG_GLOBAL = GITCONFIG;
+process.env.GIT_CONFIG_NOSYSTEM = '1';
+// team mode on for the tests in this process (the shared plans' tests); the solo test turns it off
+process.env.ATF_TEAM = '1';
+
 function sandbox({ outline = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-test-'));
   // ATF_SESSIOND_SOCKET: never the user's own session daemon (a running one would make
   // `atf spawn` start real agents); the tests that need one start their own
-  const env = { ...process.env, ATF_DIR: '', ATF_PLAN: '', ATF_AGENT_KIND: '', ATF_ACTOR: 'lead', ATF_ROLE: 'coordinator', NO_COLOR: '1', ATF_REGISTRY: path.join(dir, 'registry.json'), HERDR_PLUGIN_CONFIG_DIR: path.join(dir, 'herdr-config'), XDG_CONFIG_HOME: path.join(dir, 'xdg-config'), XDG_STATE_HOME: path.join(dir, 'xdg-state'), ATF_SESSIOND_SOCKET: path.join(dir, 'no-sessiond.sock'), ATF_SESSIONS_STATE_DIR: path.join(dir, 'sessions-state') };
+  const env = { ...process.env, ATF_DIR: '', ATF_PLAN: '', ATF_AGENT_KIND: '', ATF_FOCUS: '', ATF_ACTOR: 'lead', ATF_ROLE: 'coordinator', NO_COLOR: '1', ATF_REGISTRY: path.join(dir, 'registry.json'), HERDR_PLUGIN_CONFIG_DIR: path.join(dir, 'herdr-config'), XDG_CONFIG_HOME: path.join(dir, 'xdg-config'), XDG_STATE_HOME: path.join(dir, 'xdg-state'), ATF_SESSIOND_SOCKET: path.join(dir, 'no-sessiond.sock'), ATF_SESSIONS_STATE_DIR: path.join(dir, 'sessions-state'), ATF_SECRET_SCAN: 'patterns', ATF_TEAM: '1' };
   delete env.ATF_VI_MODE; // the user's own board settings stay out of the tests
   delete env.ATF_DIFF_TOOL; // and their diff viewer (~/.config/atf/config.json, via XDG_CONFIG_HOME above)
   // nor the user's herdr (atf-web mirrors herdr's panes): tests that need one fake it
@@ -1422,7 +1431,7 @@ test('v2: plan questions, checkpoint, documents and the coordinator session', ()
   assert.equal(p.checkpoint.message, 'T1 dispatched; waiting for the API; next: the UI');
   assert.deepEqual(p.questions.map((q) => q.message), ['Ship behind a feature flag?']);
   assert.deepEqual([p.session.ref, p.session.actor], ['/s/coord.jsonl', 'lead']);
-  assert.deepEqual(run(['inbox']).map((i) => [i.kind, i.for]), [['plan-question', 'human']]);
+  assert.deepEqual(run(['inbox']).map((i) => [i.kind, i.for]), [['coordinator-question', 'human']]);
   runFail(['wait', '--timeout', '600']); // set the cursor
   run(['plan', 'note', 'yes, behind a flag'], human);
   p = run(['plan', 'show']);
@@ -1464,7 +1473,7 @@ test('plan reply: the coordinator\'s answer is under "needs you" until read; wai
   const planId = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
   assert.equal(humanAction(root, planId, 'plan-seen').ok, true);
   const kinds = run(['inbox']).map((i) => i.kind);
-  assert.deepEqual(kinds, ['plan-question'], 'the reply is gone, the question stays');
+  assert.deepEqual(kinds, ['coordinator-question'], 'the reply is gone, the question stays');
   assert.deepEqual(run(['plan', 'show']).human_input, []);
   runFail(['wait', '--timeout', '600']);
   // anything the human writes clears it too
@@ -1492,7 +1501,7 @@ test('a paused plan is set aside: nothing needs anyone; resuming wakes the coord
   assert.equal(humanAction(root, planId, 'resume-plan').ok, true);
   const w = run(['wait', '--timeout', '1500']);
   assert.ok(w.events.some((e) => e.type === 'plan.status' && e.data.status === 'active'), 'resumed: woken');
-  assert.deepEqual(run(['inbox']).map((i) => i.kind), ['plan-question']);
+  assert.deepEqual(run(['inbox']).map((i) => i.kind), ['coordinator-question']);
 });
 
 test('herdr board (v2): an escalated question is for the human; the answer goes to the coordinator', () => {
@@ -1652,7 +1661,7 @@ test('§13: relayed human decisions, --recommend, brief, inbox --for', () => {
   assert.equal(run(['brief', 'plan']).questions.length, 1);
   run(['plan', 'note', '--relay', 'local demo for now']);
   assert.equal(run(['brief', 'plan']).questions.length, 0);
-  assert.deepEqual(run(['inbox', '--for', 'human']).filter((i) => i.kind === 'plan-question'), []);
+  assert.deepEqual(run(['inbox', '--for', 'human']).filter((i) => i.kind === 'coordinator-question'), []);
 
   // a task that asks nothing (opened from a frontend's task list): where it stands
   run(['add', 'Search']); // T4
@@ -2391,6 +2400,101 @@ test('coordinator name: $ATF_ACTOR, else [coordinator] name in your settings, el
   assert.throws(() => checkChange('user', { path: ['coordinator', 'name'], value: 'B.A.' }), /a name/);
 });
 
+test('your task "updated": by agents, and in a shared plan by another person (each writes as human); your own changes are no news', async () => {
+  const { personTasks } = await import('../src/core.mjs');
+  const task = (extra) => ({ id: 'T1', title: 'Ask finance', children: [], owner: 'human', owner_person: 'lea@x', status: 'todo', created_at: '2026-01-01T00:00:00Z', history: [{ type: 'assigned', ts: '2026-01-01T00:00:00Z' }], notes: [], artifacts: [], ...extra });
+  const changed = (t) => personTasks({ order: ['T1'], tasks: { T1: t } })[0].changed;
+  const note = (actor, person, ts) => ({ actor, person, kind: 'info', ts, message: 'more' });
+  assert.equal(changed(task({ notes: [note('human', 'lea@x', '2026-01-02T00:00:00Z')] })), null, 'her own note');
+  assert.equal(changed(task({ notes: [note('human', 'greg@x', '2026-01-02T00:00:00Z')] })), '2026-01-02T00:00:00Z', "Greg's note: news for Lea");
+  assert.equal(changed(task({ notes: [note('w1', null, '2026-01-03T00:00:00Z')] })), '2026-01-03T00:00:00Z', "an agent's");
+  assert.equal(changed(task({ edited_by: { 'lea@x': '2026-01-04T00:00:00Z' } })), null, 'her own edit');
+  assert.equal(changed(task({ edited_by: { 'lea@x': '2026-01-04T00:00:00Z', 'greg@x': '2026-01-05T00:00:00Z' } })), '2026-01-05T00:00:00Z', "Greg's edit");
+});
+
+test('team mode off (solo, the default): nothing shared, joined or synced, no connection; atf team on / off; a shared plan stays usable here', async () => {
+  const a = sandbox();
+  const solo = { ...a.env, ATF_TEAM: '' }; // as installed: [team] enabled not set
+  const root = path.join(a.dir, '.atf');
+  const plan = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  const cli = (args, env = solo) => spawnSync('node', [ATF, ...args], { cwd: a.dir, env, encoding: 'utf8' });
+  const remoteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-remote-'));
+  try {
+    a.run(['add', 'Build it']);
+    // off: sharing, joining, syncing refuse and say how to turn it on
+    for (const args of [['plan', 'share', '--to', `dir:${remoteDir}`], ['plan', 'join', plan, '--from', `dir:${remoteDir}`], ['plan', 'sync'], ['sync']]) {
+      const r = cli(args);
+      assert.notEqual(r.status, 0, args.join(' '));
+      assert.match(r.stderr + r.stdout, /team mode is off: plans are not shared, joined or synced \(atf team on/, args.join(' '));
+    }
+    assert.deepEqual(fs.readdirSync(remoteDir), [], 'nothing went out');
+    // the help: one person's (the agents read it too)
+    const help = cli(['help']).stdout;
+    for (const x of ['atf plan share', 'atf take', 'atf give', 'atf conflict', 'atf team', '[--team]', '--for PERSON', 'your person', '--allow-secret', 'in a shared']) assert.ok(!help.includes(x), `solo help: no ${x}`);
+    assert.match(help, /a question for the human \(Q4/);
+    assert.match(help, /atf plan docs \[--path\][^\n]*\n.*\n.*documents \(--path: the folder only\)\n  atf plan show/);
+    const teamHelp = cli(['help'], { ...solo, ATF_TEAM: '1' }).stdout;
+    for (const x of ['atf plan share', 'atf take', '[--team]']) assert.ok(teamHelp.includes(x), `team help: ${x}`);
+    const check = JSON.parse(cli(['team', 'check', '--json']).stdout);
+    assert.match(check.steps[0].what, /team mode is off/);
+    // atf team on / off: [team] enabled in your config
+    assert.equal(JSON.parse(cli(['team', 'on', '--json']).stdout).enabled, true);
+    assert.match(fs.readFileSync(path.join(a.env.XDG_CONFIG_HOME, 'atf', 'config.toml'), 'utf8'), /\[team\]\nenabled = true/);
+    assert.equal(cli(['plan', 'share', '--to', `dir:${remoteDir}`]).status, 0, 'on: shared');
+    assert.equal(JSON.parse(cli(['team', 'off', '--json']).stdout).enabled, false);
+    // a shared plan with team mode off: worked on here, said not to sync
+    assert.equal(cli(['add', 'Test it']).status, 0);
+    assert.match(cli(['plan', 'show']).stdout, /shared · not synced: team mode is off \(atf team on\)/);
+    const pushed = () => fs.readFileSync(path.join(remoteDir, plan, 'events.jsonl'), 'utf8').includes('Test it');
+    assert.equal(pushed(), false);
+    // no remote is opened at all (atf-web's list of shared plans, a document's versions)
+    const { openRemote } = await import('../src/sync.mjs');
+    await withEnv({ ATF_TEAM: '0' }, () => assert.rejects(() => openRemote({ kind: 'dir', path: remoteDir }), /team mode is off/));
+    // the sync process takes no plan while it is off (and so connects nowhere); on again: it does
+    const { startSync } = await import('../src/syncd.mjs');
+    await withEnv({ ATF_TEAM: '', XDG_CONFIG_HOME: a.env.XDG_CONFIG_HOME }, async () => {
+      const s = startSync({ lock: false, roots: () => [root] });
+      await s.ready;
+      assert.equal(s.entries.size, 0, 'no shared plan synced');
+      await s.stop();
+    });
+    cli(['team', 'on']);
+    await withEnv({ ATF_TEAM: '', XDG_CONFIG_HOME: a.env.XDG_CONFIG_HOME }, async () => {
+      const s = startSync({ lock: false, roots: () => [root] });
+      await s.ready;
+      assert.equal(s.entries.size, 1);
+      await s.syncNow(root, plan);
+      await s.stop();
+    });
+    assert.equal(pushed(), true, 'what was written meanwhile went out once it was on');
+  } finally {
+    fs.rmSync(remoteDir, { recursive: true, force: true });
+  }
+  // the settings: the switch first
+  const { SETTINGS, checkChange } = await import('../src/settings.mjs');
+  assert.deepEqual(SETTINGS.find((s) => s.path.join('.') === 'team.enabled')?.default, false);
+  assert.equal(checkChange('user', { path: ['team', 'enabled'], value: true }), true);
+});
+
+test('settings: the team (shared plans): its Postgres, the login command, the secret scan, the team\'s own patterns; atf team check says it all', async () => {
+  const { checkChange, SETTINGS } = await import('../src/settings.mjs');
+  const team = SETTINGS.filter((s) => s.path[0] === 'team').map((s) => s.path[1]);
+  assert.deepEqual(team, ['enabled', 'host', 'port', 'database', 'user', 'token_command', 'ssl', 'secret_scan', 'secret_patterns', '$check']);
+  assert.equal(checkChange('user', { path: ['team', 'token_command'], value: 'az account get-access-token' }), 'az account get-access-token');
+  assert.equal(checkChange('user', { path: ['team', 'secret_scan'], value: 'patterns' }), 'patterns');
+  assert.throws(() => checkChange('user', { path: ['team', 'secret_scan'], value: 'none' }), /one of gitleaks, patterns/);
+  assert.deepEqual(checkChange('user', { path: ['team', 'secret_patterns'], value: [' corp\\.internal ', 'XYZ-[0-9a-f]{32}', 'corp\\.internal'] }), ['corp\\.internal', 'XYZ-[0-9a-f]{32}']);
+  assert.throws(() => checkChange('user', { path: ['team', 'secret_patterns'], value: ['ok', 'broken('] }), /not a regular expression: broken\(/);
+  assert.throws(() => checkChange('user', { path: ['team', '$check'], value: 'x' }), /not a setting/);
+  // nothing set up yet: atf team check says what is missing, and still how secrets are checked
+  const a = sandbox();
+  const r = JSON.parse(execFileSync('node', [ATF, 'team', 'check', '--json'], { cwd: a.dir, env: { ...a.env, ATF_GITLEAKS: path.join(a.dir, 'no-gitleaks'), ATF_SECRET_SCAN: '' } }).toString());
+  assert.equal(r.ok, false);
+  assert.match(r.steps[0].what, /team mode is on/);
+  assert.match(r.steps[1].what, /no host/);
+  assert.match(r.steps.at(-1).what, /gitleaks is not installed: documents and recorded writes stay on this devpod/);
+});
+
 test('atf-web: what it starts gets no herdr variables (atf-web may run in a herdr pane)', async () => {
   const saved = { ...process.env };
   Object.assign(process.env, { HERDR_ENV: '1', HERDR_PANE_ID: 'w1:p7', HERDR_SOCKET_PATH: '/tmp/x.sock' });
@@ -2646,7 +2750,7 @@ n = 2
   const tpl = fs.readFileSync(made.file, 'utf8');
   assert.match(tpl, /^# tool = "git"$/m);
   assert.match(tpl, /^# terminal = \["toast", "bell", "progress"\]/m);
-  assert.deepEqual(parseToml(tpl), { web: {}, coordinator: {}, diff: {}, notify: {}, sessions: {} }, 'all defaults: nothing set');
+  assert.deepEqual(parseToml(tpl), { person: {}, people: {}, team: {}, web: {}, coordinator: {}, diff: {}, notify: {}, sessions: {} }, 'all defaults: nothing set');
   fs.rmSync(path.join(plugin, 'config.toml'));
   assert.deepEqual(parseToml(fs.readFileSync(run(['config', 'init', 'plugin']).file, 'utf8')), {});
   // the project's: written by atf init, commented; ATF's own changes keep the comments
@@ -3382,7 +3486,7 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     assert.equal((await fetch(`${base}/api/overview`)).status, 401, 'no cookie, no data');
     const login = await fetch(`${base}/?token=tok`, { redirect: 'manual' });
     assert.equal(login.status, 302);
-    assert.match(login.headers.get('set-cookie'), /atf_token=tok; HttpOnly; SameSite=Strict/);
+    assert.match(login.headers.get('set-cookie'), /atf_token_\d+=tok; HttpOnly; SameSite=Strict/);
     assert.match(login.headers.get('set-cookie'), /Max-Age=31536000/, 'kept: the token URL once per browser');
     const http = await import('node:http');
     const rebound = await new Promise((resolve) => http.get({ host: '127.0.0.1', port: w.port, path: '/api/overview', headers: { ...H, host: `evil.example:${w.port}` } }, (r) => (r.resume(), resolve(r.statusCode))));
@@ -3545,6 +3649,24 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     assert.equal((await fetch(`${base}/api/ws/files/nope`, { headers: H })).status, 404);
     const all = await get(`/api/ws/files/files?root=${encodeURIComponent(plan.root)}`);
     assert.ok(all.files.includes('src/a.js') && !all.files.some((f) => f.startsWith('.atf/')), 'every file of the project, for finding one by name');
+    // the plan's documents folder (in .atf): at the top of the project, its files found by name; the rest of .atf not
+    const docsRel = `.atf/plans/${plan.id}/docs`;
+    fs.mkdirSync(path.join(dir, docsRel, 'calls'), { recursive: true });
+    fs.writeFileSync(path.join(dir, docsRel, 'calls', 'finance.md'), '# finance\n');
+    const top2 = await get(`/api/ws/files/tree?root=${encodeURIComponent(plan.root)}&dir=`);
+    assert.deepEqual(top2.entries[0], { name: 'Test plan · plan documents', path: docsRel, dir: true, ignored: false, plan: plan.id });
+    assert.deepEqual((await get(`/api/ws/files/tree?root=${encodeURIComponent(plan.root)}&dir=${encodeURIComponent(docsRel)}`)).entries.map((e) => e.path), [`${docsRel}/calls`]);
+    const all2 = await get(`/api/ws/files/files?root=${encodeURIComponent(plan.root)}&ignored=0&n=2`);
+    assert.ok(all2.files.includes(`${docsRel}/calls/finance.md`), 'found by name');
+    assert.ok(!all2.files.some((f) => f.startsWith('.atf/') && !f.startsWith(docsRel)), 'nothing else of .atf');
+    const delDocs = await post('/api/ws/files/delete', { root: plan.root, path: docsRel });
+    assert.equal(delDocs.status, 403, "a plan's documents folder stays");
+    assert.equal((await post('/api/ws/files/delete', { root: plan.root, path: `.atf/plans/${plan.id}/state.json` })).status, 403, "ATF's own files");
+    assert.equal((await post('/api/ws/files/delete', { root: plan.root, path: `${docsRel}/calls/finance.md` })).status, 200, 'a document can go');
+    const upDoc = await post('/api/ws/files/upload', { root: plan.root, dir: docsRel, name: 'notes.md', data: Buffer.from('# notes\n').toString('base64') });
+    assert.equal(upDoc.status, 200, 'uploaded into the documents folder');
+    assert.equal(fs.readFileSync(path.join(dir, docsRel, 'notes.md'), 'utf8'), '# notes\n');
+    assert.equal((await post('/api/ws/files/upload', { root: plan.root, dir: `.atf/plans/${plan.id}`, name: 'x.md', data: 'eA==' })).status, 403, 'not next to the plan\'s own files');
     // download: the file as it is, as an attachment; only inside the project
     const dl = await fetch(`${base}/api/ws/files/download?root=${encodeURIComponent(plan.root)}&path=src/a.js`, { headers: H });
     assert.equal(dl.status, 200);
@@ -3636,7 +3758,7 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
       assert.ok(!plain.files.includes('build/out.js'), 'ignored: not found by default');
       assert.ok(withIgn.files.includes('build/out.js') && withIgn.ignored.includes('build/out.js'), 'found with ignored=1, marked');
     } else assert.ok(withIgn.files.includes('build/out.js'), 'no git: a walk finds it');
-    assert.ok(!withIgn.files.some((f) => f.startsWith('.atf/') || f.startsWith('.git/')), 'never .atf, .git');
+    assert.ok(!withIgn.files.some((f) => (f.startsWith('.atf/') && !f.startsWith(`.atf/plans/${plan.id}/docs/`)) || f.startsWith('.git/')), 'never .git, nor .atf but for the plan documents');
     assert.ok(wsl.workspaces.find((w) => w.name === 'files').search, 'Files adds to the search');
     // Shells (built in, docs/shells-design.md): shows terminals itself; your layout kept per
     // user in atf-web's state folder, a save on an older version refused with the newer one
@@ -3739,7 +3861,7 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     assert.equal((await post('/api/action', { root: plan.root, plan: plan.id, action: 'close-plan', message: 'done for now' })).status, 200);
     const found = (await get('/api/search')).plans.find((x) => x.key === plan.key);
     assert.deepEqual(found.tasks.map((t) => t.id), ['T1', 'T2']);
-    assert.deepEqual(found.docs, ['README.md']);
+    assert.deepEqual(found.docs, ['README.md', `.atf/plans/${plan.id}/docs/notes.md`], 'the one listed, and the documents folder\'s (uploaded above)');
     assert.notEqual(found.status, 'active');
   } finally {
     await w.close();
@@ -3943,7 +4065,7 @@ test('every command of the package runs on its own (npm link: a #!/usr/bin/env n
 
 test('a growing plan log: read from where the last read ended, folded incrementally (atf-web, its supervisor)', async () => {
   const { foldMore } = await import('../src/core.mjs');
-  const { readEventsFrom, readEvents, eventsPath, listPlanIds } = await import('../src/store.mjs');
+  const { readEventsFrom, readEvents, eventsPath, listPlanIds, withDocuments } = await import('../src/store.mjs');
   const { planCache } = await import('../src/plancache.mjs');
   const { superviseOnce } = await import('../src/supervisor.mjs');
   const { dir, run } = sandbox();
@@ -3951,7 +4073,7 @@ test('a growing plan log: read from where the last read ended, folded incrementa
   const id = listPlanIds(root)[0];
   const file = eventsPath(root, id);
   const cache = planCache();
-  const same = (st) => assert.deepEqual(JSON.parse(JSON.stringify(st)), JSON.parse(JSON.stringify(fold(readEvents(root, id)))));
+  const same = (st) => assert.deepEqual(JSON.parse(JSON.stringify(st)), JSON.parse(JSON.stringify(withDocuments(root, id, fold(readEvents(root, id))))));
   // an assignee that has written nothing yet (derive() lists it), then writes: as a full fold
   run(['add', 'one']);
   run(['add', 'two', '--parent', 'T1']);
@@ -4157,6 +4279,1299 @@ test('permission requests from opencode: its request described; where an agent o
   run(['plan', 'new', 'Someone else\'s'], { ATF_ACTOR: 'other' });
   const mine = run(['plan', 'new', 'Mine'], { ATF_ACTOR: 'hannibal' }).plan;
   assert.deepEqual(self.where(), { root, plan: mine, actor: 'hannibal', role: 'coordinator' });
+});
+
+test('plan level (docs/team-plans.md): questions with ids, answered on their own; the team\'s tasks; links both ways', () => {
+  const { run, runFail } = sandbox();
+  run(['add', 'Cancel an order', '--assign', 'tom']);
+  run(['add', 'Refunds']);
+  // a task's question promoted: asked at the plan level, linked to where it came from
+  const q1 = run(['question', 'ask', 'Does a partial cancellation refund the fees?', '--link', 'raised-by:T1']).question;
+  assert.equal(q1.id, 'Q1');
+  assert.equal(q1.for, null, "nobody's until someone takes it up");
+  assert.deepEqual(q1.links, [{ rel: 'raised-by', to: 'T1' }]);
+  run(['question', 'ask', 'Which provider API for refunds?']);
+  // nobody's: not in anyone's inbox; for a person: in theirs
+  let inbox = run(['inbox']);
+  assert.ok(!inbox.some((i) => i.kind === 'plan-question'));
+  run(['question', 'for', 'q1', 'greg']);
+  inbox = run(['inbox']);
+  assert.deepEqual(inbox.filter((i) => i.kind === 'plan-question').map((i) => [i.question, i.for]), [['Q1', 'greg']]);
+
+  // a task waits on the question, and can go on once it is answered
+  run(['start', 'T1'], { ATF_ACTOR: 'tom', ATF_ROLE: 'subagent' });
+  run(['block', 'T1', '-m', 'needs the fee rule', '--on', 'Q1']);
+  let t1 = run(['show', 'T1']);
+  assert.deepEqual(t1.blocked_on, ['Q1']);
+  assert.equal(t1.can_resume, false);
+  assert.ok(runFail(['block', 'T2', '-m', 'x', '--on', 'Q9']).error.includes('unknown task or question'));
+  const ans = run(['question', 'answer', 'Q1', 'No: fees are kept'], { ATF_ACTOR: 'human', ATF_ROLE: 'human' });
+  assert.equal(ans.question.status, 'answered');
+  assert.equal(ans.question.answer.actor, 'human');
+  assert.deepEqual(ans.unblocks, ['T1']);
+  t1 = run(['show', 'T1']);
+  assert.equal(t1.can_resume, true);
+  assert.deepEqual(t1.linked_from, [{ rel: 'raised-by', from: 'Q1' }], 'links are shown both ways');
+  // the other question stays open; one answer settles one question only
+  assert.deepEqual(run(['question', 'list']).map((q) => q.id), ['Q2']);
+  assert.ok(runFail(['question', 'answer', 'Q1', 'again']).error.includes('already answered'));
+  // the coordinator is told, and restarts the task
+  const w = run(['wait', '--timeout', '500']);
+  assert.ok(w.attention.some((a) => a.task === 'T1' && a.reason === 'unblocked'));
+  assert.ok(w.events.some((e) => e.type === 'question.answered'));
+
+  // the team's tasks: never dispatched or picked while nobody's
+  run(['add', 'Clarify the fee rules with finance', '--team', '--link', 'raised-by:Q2']);
+  assert.equal(run(['show', 'T3']).team, true);
+  assert.ok(!run(['wait', '--timeout', '500']).attention.some((a) => a.task === 'T3'), 'not dispatched');
+  run(['next'], { ATF_ACTOR: 'w9', ATF_ROLE: 'subagent' });
+  assert.equal(run(['show', 'T3']).status, 'todo', 'not picked by atf next');
+  assert.deepEqual(run(['list', '--team']).map((t) => t.id), ['T3']);
+  assert.deepEqual(run(['question', 'show', 'Q2']).linked_from, [{ rel: 'raised-by', from: 'T3' }]);
+  // links: checked, replaced, cleared
+  assert.ok(runFail(['add', 'x', '--link', 'causes:T1']).error.includes('rel one of'));
+  assert.ok(runFail(['add', 'x', '--link', 'relates:T99']).error.includes('no task or question'));
+  run(['edit', 'T3', '--link', 'relates:T2']);
+  assert.deepEqual(run(['show', 'T3']).links, [{ rel: 'relates', to: 'T2' }]);
+  run(['edit', 'T3', '--link', '-']);
+  assert.deepEqual(run(['show', 'T3']).links, []);
+  // an agent asks its coordinator, not the team
+  assert.ok(runFail(['question', 'ask', 'hm'], { ATF_ACTOR: 'w1', ATF_ROLE: 'subagent' }).error.includes('coordinator'));
+  // dropped and reopened
+  run(['question', 'drop', 'Q2', '-m', 'we use the existing API']);
+  assert.equal(run(['question', 'show', 'Q2']).status, 'dropped');
+  run(['question', 'reopen', 'Q2']);
+  assert.equal(run(['question', 'show', 'Q2']).status, 'open');
+});
+
+test('plan questions on the board: yours under Needs you, answered there; someone else\'s not', async () => {
+  const { dir, run } = sandbox();
+  const { humanAction } = await import('../src/actions.mjs');
+  const { attentionOf } = await import('../src/attention.mjs');
+  const root = path.join(dir, '.atf');
+  const planId = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  run(['add', 'Cancel an order']);
+  run(['question', 'ask', 'Fees on partial cancellations?', '--for', 'human', '--link', 'raised-by:T1']);
+  run(['question', 'ask', 'Which provider API?', '--for', 'marc']);
+  run(['question', 'ask', 'Nobody asked yet']);
+  // no coordinator runs (it would take the coordinator's items): still only the human's question
+  const lv = { known: true, local: () => true, agent: () => null };
+  const mine = attentionOf(lv, { root, id: planId, st: run(['plan', 'show']), key: 'k' }).mine.filter((i) => i.kind === 'plan-question');
+  assert.deepEqual(mine.map((i) => i.question), ['Q1']);
+  assert.equal(humanAction(root, planId, 'answer-question', { id: 'Q1' }).ok, false, 'an answer needs text');
+  assert.equal(humanAction(root, planId, 'answer-question', { id: 'Q1', message: 'kept' }).ok, true);
+  assert.equal(humanAction(root, planId, 'answer-question', { id: 'Q1', message: 'again' }).ok, false, 'answered once');
+  const q1 = run(['question', 'show', 'Q1']);
+  assert.equal(q1.answer.actor, 'human');
+  assert.equal(run(['brief', 'Q2']).question.message, 'Which provider API?');
+});
+
+test('fold: plan questions, links both ways, a question nobody asked', () => {
+  const s = fold([
+    ev(1, 'plan.created', undefined, { title: 'P' }),
+    ev(2, 'task.created', 'T1', { title: 'a', team: true, links: [{ rel: 'relates', to: 'Q1' }] }),
+    ev(3, 'question.asked', undefined, { id: 'Q1', message: 'why?', for: 'greg' }),
+    ev(4, 'question.answered', undefined, { id: 'Q7', message: 'x' }),
+  ]);
+  assert.equal(s.fquestions.Q1.status, 'open');
+  assert.deepEqual(s.open_questions, ['Q1']);
+  assert.deepEqual(s.fquestions.Q1.linked_from, [{ rel: 'relates', from: 'T1' }]);
+  assert.ok(s.warnings.some((w) => w.includes('unknown question Q7')));
+  assert.equal(s.tasks.T1.team, true);
+});
+
+test('people (docs/team-plans.md): every event carries its person; git first, else [person]; short names; agents shown with their person once a second one is in', () => {
+  const { dir, env, run, runFail } = sandbox();
+  const planId = fs.readFileSync(path.join(dir, '.atf', 'current'), 'utf8').trim();
+  const events = () => fs.readFileSync(path.join(dir, '.atf', 'plans', planId, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  run(['add', 'Cancel an order']);
+  assert.ok(events().every((e) => e.actor.person === 'lead@example.test'), 'git user.email, on every event');
+  // nobody known: ATF does not write, and says how to set it
+  const noGit = path.join(dir, 'empty-gitconfig');
+  fs.writeFileSync(noGit, '');
+  assert.match(runFail(['add', 'x'], { GIT_CONFIG_GLOBAL: noGit }).error, /does not know who you are/);
+  // [person] in your config, when git has none; [people]: short names
+  fs.mkdirSync(path.join(dir, 'xdg-config', 'atf'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'xdg-config', 'atf', 'config.toml'), '[person]\nemail = "Tom@Example.test"\nname = "Tom Tester"\n\n[people]\ngreg = "greg@example.test"\n');
+  run(['note', 'T1', 'from tom'], { GIT_CONFIG_GLOBAL: noGit, ATF_ACTOR: 'w1', ATF_ROLE: 'subagent' });
+  assert.equal(events().at(-1).actor.person, 'tom@example.test');
+  const q = run(['question', 'ask', 'Fees?', '--for', 'greg']).question;
+  assert.equal(q.for, 'greg@example.test');
+  assert.deepEqual(run(['inbox', '--for', 'greg']).map((i) => i.question), ['Q1']);
+  assert.deepEqual(run(['inbox', '--for', 'human']), [], "greg's, not yours");
+  // a task for a person: theirs to do, never an agent's
+  run(['add', 'Ask finance', '--assign', 'greg']);
+  assert.equal(run(['show', 'T2']).assignee, 'greg@example.test');
+  assert.ok(!run(['wait', '--timeout', '300']).attention.some((a) => a.task === 'T2'));
+  run(['add', 'Write the summary', '--assign', 'lead@example.test']);
+  assert.deepEqual(run(['inbox', '--for', 'human']).map((i) => [i.kind, i.task]), [['your-task', 'T3']], 'your email is you');
+  // shown: with their person, since a second one wrote (tom's agent); the plan's people by name
+  const text = (args, extra = {}) => execFileSync('node', [ATF, ...args], { cwd: dir, env: { ...env, ...extra } }).toString();
+  const status = text(['status']);
+  assert.match(status, /@greg\b/);
+  assert.match(status, /greg human/, 'a person with a task is no subagent');
+  const log = text(['log']);
+  assert.match(log, /tom\/w1 task\.note/);
+  assert.match(log, /lea\/lead task\.created/);
+});
+
+test('people: a plan of yours alone shows its agents as before', () => {
+  const { dir, env, run } = sandbox();
+  run(['add', 'Cancel an order', '--assign', 'w1']);
+  run(['start', 'T1'], { ATF_ACTOR: 'w1', ATF_ROLE: 'subagent' });
+  const status = execFileSync('node', [ATF, 'status'], { cwd: dir, env }).toString();
+  assert.match(status, /@w1\b/);
+  assert.doesNotMatch(status, /lea\//);
+});
+
+test('a plan\'s documents folder: whatever is written there is a plan document (any format, subfolders); listed ones stay', async () => {
+  const { dir, run } = sandbox();
+  const root = path.join(dir, '.atf');
+  const planId = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  const folder = run(['plan', 'docs', '--path']).dir;
+  assert.equal(fs.realpathSync(folder), fs.realpathSync(path.join(root, 'plans', planId, 'docs')));
+  assert.ok(fs.statSync(folder).isDirectory(), 'made with the plan');
+  fs.writeFileSync(path.join(dir, 'design.md'), '# design');
+  run(['plan', 'update', '--doc', 'design.md']);
+  fs.mkdirSync(path.join(folder, 'calls'));
+  fs.writeFileSync(path.join(folder, 'requirements.md'), '# what they need');
+  fs.writeFileSync(path.join(folder, 'calls', '2026-12-03-team-a.md'), 'notes');
+  fs.writeFileSync(path.join(folder, 'estimate.xlsx'), Buffer.from([0x50, 0x4b, 0, 1]));
+  fs.writeFileSync(path.join(folder, '.DS_Store'), 'x');
+  const rel = (f) => path.join('.atf', 'plans', planId, 'docs', f);
+  const expected = ['design.md', rel('calls/2026-12-03-team-a.md'), rel('estimate.xlsx'), rel('requirements.md')];
+  assert.deepEqual(run(['plan', 'show']).documents, expected, 'listed first, then the folder; hidden files are not documents');
+  assert.deepEqual(run(['plan', 'show']).docs, ['design.md'], 'the listed ones, as before');
+  assert.deepEqual(run(['brief', 'plan']).docs, expected);
+  const d = run(['plan', 'docs']);
+  assert.deepEqual(d.folder, expected.slice(1));
+  assert.deepEqual(d.listed, ['design.md']);
+  // atf-web's cached plan sees a new document without a new event
+  const { planCache } = await import('../src/plancache.mjs');
+  const cache = planCache();
+  const a = cache.get(root, planId);
+  const sigBefore = a.sig;
+  assert.equal(a.st.documents.length, 4);
+  fs.writeFileSync(path.join(folder, 'summary.md'), 'for the meeting');
+  const b = cache.get(root, planId);
+  assert.notEqual(b.sig, sigBefore, 'its signature changes');
+  assert.ok(b.st.documents.includes(rel('summary.md')));
+});
+
+test('what is written outside the code is recorded on the plan, every version, with its content (src/writes.mjs)', async () => {
+  const { dir, run, env } = sandbox();
+  const root = path.join(dir, '.atf');
+  const plan = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  const text = (args) => execFileSync('node', [ATF, ...args], { cwd: dir, env }).toString();
+  const W = await import('../src/writes.mjs');
+  // which tool calls write a file, as the harnesses name them
+  assert.equal(W.writtenFile('create', { path: 'a.md' }, dir), path.join(dir, 'a.md'));
+  assert.equal(W.writtenFile('write', { filePath: '/x/b.md' }), '/x/b.md');
+  assert.equal(W.writtenFile('bash', { command: 'echo > c' }), null);
+  assert.equal(W.writtenFile('view', { path: 'a.md' }), null);
+  // code (a git repository), the plan's own, scratch: not recorded
+  fs.mkdirSync(path.join(dir, 'repo'));
+  execFileSync('git', ['init', '-q'], { cwd: path.join(dir, 'repo') });
+  fs.writeFileSync(path.join(dir, 'repo', 'x.js'), '1');
+  fs.writeFileSync(path.join(root, 'plans', plan, 'docs', 'n.md'), 'n');
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-scratch-'));
+  fs.writeFileSync(path.join(scratch, 's.txt'), 's');
+  const who = { root, plan, actor: 'lead', role: 'coordinator' };
+  await withEnv({ ATF_REGISTRY: env.ATF_REGISTRY }, async () => {
+    assert.equal(W.recordWrite(who, path.join(dir, 'repo', 'x.js')), null, 'code');
+    assert.equal(W.recordWrite(who, path.join(root, 'plans', plan, 'docs', 'n.md')), null, 'a plan document already');
+    assert.equal(W.recordWrite(who, path.join(scratch, 's.txt')), null, 'scratch');
+    // elsewhere: recorded, each changed version
+    const f = path.join(dir, 'notes', 'call.md');
+    fs.mkdirSync(path.dirname(f));
+    fs.writeFileSync(f, 'first');
+    assert.equal(W.recordWrite(who, f, { tool: 'create' })?.rel, path.join('notes', 'call.md'));
+    assert.equal(W.recordWrite(who, f), null, 'unchanged: not again');
+    fs.writeFileSync(f, 'second');
+    W.recordWrite(who, f, { tool: 'edit' });
+  });
+  fs.rmSync(scratch, { recursive: true, force: true });
+  const files = run(['plan', 'files']);
+  assert.equal(files.length, 1);
+  assert.deepEqual(files[0].versions.map((v) => [v.tool, v.actor, v.person]), [['create', 'lead', 'lead@example.test'], ['edit', 'lead', 'lead@example.test']]);
+  assert.equal(run(['plan', 'files', 'notes/call.md']).content, 'second');
+  assert.equal(run(['plan', 'files', 'notes/call.md', '--version', '1']).content, 'first');
+  assert.equal(text(['plan', 'files', 'notes/call.md']), 'second');
+  assert.match(text(['plan', 'show']), /written outside the plan's documents[\s\S]*notes\/call\.md/);
+  assert.match(text(['log']), /wrote notes\/call\.md/);
+});
+
+test('opencode: a write the session made outside the code is recorded on its plan', async () => {
+  const { dir, run, env } = sandbox();
+  const root = path.join(dir, '.atf');
+  const plan = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  fs.writeFileSync(path.join(dir, 'summary.md'), 'for the meeting');
+  await withEnv({ ATF_DIR: root, ATF_PLAN: plan, ATF_ACTOR: 'lead', ATF_ROLE: 'coordinator', ATF_REGISTRY: env.ATF_REGISTRY, ATF_SESSIOND_SOCKET: env.ATF_SESSIOND_SOCKET, ATF_WAKE: path.join(dir, 'wake.json') }, async () => {
+    const { AtfLivePlugin } = await import('../adapters/opencode/atf.mjs');
+    const hooks = await AtfLivePlugin({ directory: dir });
+    const part = (status) => ({ type: 'message.part.updated', properties: { part: { type: 'tool', tool: 'write', callID: 'w1', sessionID: 's', state: { status, input: { filePath: 'summary.md' } } } } });
+    await hooks.event({ event: part('running') });
+    await hooks.event({ event: part('completed') });
+    await hooks.event({ event: part('completed') });
+  });
+  const files = run(['plan', 'files']);
+  assert.deepEqual(files.map((x) => [x.rel, x.versions.length, x.versions[0].tool]), [['summary.md', 1, 'write']]);
+});
+
+test('a plan\'s scratch folder: temporary artifacts, not documents, not recorded; kept until a person clears it', async () => {
+  const { dir, run, env } = sandbox();
+  const root = path.join(dir, '.atf');
+  const plan = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  const folder = run(['plan', 'scratch', '--path']).dir;
+  assert.equal(fs.realpathSync(folder), fs.realpathSync(path.join(root, 'plans', plan, 'scratch')));
+  assert.ok(fs.statSync(folder).isDirectory(), 'made with the plan');
+  fs.mkdirSync(path.join(folder, 'data'));
+  fs.writeFileSync(path.join(folder, 'data', 'extract.json'), '{}');
+  assert.deepEqual(run(['plan', 'scratch']).files, [path.join('data', 'extract.json')]);
+  assert.deepEqual(run(['plan', 'show']).documents, [], 'not a plan document');
+  const W = await import('../src/writes.mjs');
+  await withEnv({ ATF_REGISTRY: env.ATF_REGISTRY }, async () => {
+    assert.equal(W.recordWrite({ root, plan, actor: 'lead', role: 'coordinator' }, path.join(folder, 'data', 'extract.json')), null, 'not recorded');
+  });
+  assert.deepEqual(run(['plan', 'files']), []);
+  assert.equal(run(['plan', 'scratch', '--clear']).cleared, true);
+  assert.deepEqual(run(['plan', 'scratch']).files, []);
+  assert.ok(fs.statSync(folder).isDirectory(), 'still there, empty');
+});
+
+test('a shared plan: local first, synced at once; an outage works on; what two people changed at once is a conflict for both (src/sync.mjs)', async () => {
+  const { setRemote, syncState } = await import('../src/sync.mjs');
+  const a = sandbox(); // Lea's devpod
+  const b = sandbox(); // Greg's devpod: his project is a repository with his own email
+  execFileSync('git', ['init', '-q'], { cwd: b.dir });
+  execFileSync('git', ['config', 'user.email', 'greg@example.test'], { cwd: b.dir });
+  const remoteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-remote-'));
+  const rootA = path.join(a.dir, '.atf');
+  const rootB = path.join(b.dir, '.atf');
+  const plan = fs.readFileSync(path.join(rootA, 'current'), 'utf8').trim();
+  a.run(['add', 'Build it']);
+  a.run(['add', 'Test it']);
+  // shared: Lea's log goes up; Greg's devpod gets the plan
+  setRemote(rootA, plan, { kind: 'dir', path: remoteDir });
+  assert.equal(a.run(['plan', 'sync']).ok, true);
+  fs.mkdirSync(path.join(rootB, 'plans', plan), { recursive: true });
+  setRemote(rootB, plan, { kind: 'dir', path: remoteDir });
+  const B = (args) => b.run([...args, '--plan', plan]);
+  assert.equal(B(['plan', 'sync']).fetched, 3);
+  assert.deepEqual(Object.keys(B(['plan', 'show']).tasks), ['T1', 'T2']);
+  // writes are local; a sync pushes them. Greg's first: Lea's note goes after his
+  B(['note', 'T1', '-m', 'from greg']);
+  a.run(['note', 'T2', '-m', 'from lea']);
+  B(['plan', 'sync']);
+  const seqs = (root) => fs.readFileSync(path.join(root, 'plans', plan, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l).id);
+  const lea = a.run(['plan', 'sync']);
+  assert.deepEqual([lea.pushed, lea.fetched, lea.rewritten, lea.conflicts.length], [1, 1, true, 0], 'notes add: no conflict');
+  assert.deepEqual(seqs(rootA), seqs(rootB).concat(seqs(rootA).slice(-1)), 'Lea has Greg\'s note before her own');
+  B(['plan', 'sync']);
+  assert.deepEqual(seqs(rootA), seqs(rootB), 'one order everywhere');
+  // an outage: both work on, on the same task
+  fs.renameSync(remoteDir, remoteDir + '.away');
+  a.run(['start', 'T1']);
+  B(['assign', 'T1', 'w2']);
+  const off = a.run(['plan', 'sync']);
+  assert.equal(off.ok, false);
+  assert.ok(syncState(rootA, plan).since, 'since when it is not synced');
+  assert.match(execFileSync('node', [ATF, 'plan', 'show'], { cwd: a.dir, env: a.env }).toString(), /not synced since/);
+  fs.renameSync(remoteDir + '.away', remoteDir);
+  assert.equal(a.run(['plan', 'sync']).ok, true, 'Lea first: her events keep their numbers');
+  const r = B(['plan', 'sync']);
+  assert.equal(r.rewritten, true, 'Greg\'s come after hers: his log is rewritten');
+  assert.deepEqual(r.conflicts.map((c) => [c.item, c.persons.sort()]), [['T1', ['greg@example.test', 'lead@example.test']]]);
+  a.run(['plan', 'sync']);
+  assert.deepEqual(seqs(rootA), seqs(rootB), 'one order again');
+  // shown to both, in their Needs you; settled by whoever checks it
+  const cA = a.run(['conflict', 'list']);
+  assert.deepEqual(cA.map((c) => [c.id, c.item]), [['C1', 'T1']]);
+  const inboxFor = (run) => run(['inbox', '--for', 'human']).items ?? run(['inbox', '--for', 'human']);
+  assert.ok(JSON.stringify(inboxFor(a.run)).includes('"conflict":"C1"'), 'Lea sees it');
+  assert.ok(JSON.stringify(inboxFor(B)).includes('"conflict":"C1"'), 'Greg sees it');
+  B(['conflict', 'resolve', 'C1', '-m', 'w2 takes it, Lea agreed']);
+  B(['plan', 'sync']);
+  a.run(['plan', 'sync']);
+  assert.deepEqual(a.run(['conflict', 'list']), []);
+  assert.equal(a.run(['conflict', 'list', '--all'])[0].note, 'w2 takes it, Lea agreed');
+  fs.rmSync(remoteDir, { recursive: true, force: true });
+});
+
+test('a remote numbers a push again only when someone wrote in between; a repeated push keeps its numbers', async () => {
+  const { dirRemote } = await import('../src/remotes/dir.mjs');
+  const { conflictsOf } = await import('../src/sync.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-remote-'));
+  const r = dirRemote({ path: dir });
+  const e = (id, seq, extra = {}) => ({ id, seq, type: 'task.note', task: 'T1', actor: { id: 'x', person: 'p@x' }, data: {}, ...extra });
+  assert.deepEqual(r.push('p', [e('a', 1), e('b', 2)], 0).map((x) => x.seq), [1, 2]);
+  assert.deepEqual(r.push('p', [e('c', 3)], 1).map((x) => x.seq), [3], 'based on 1, but 2 is there: after it');
+  assert.deepEqual(r.push('p', [e('b', 2)], 0).map((x) => x.seq), [2], 'already there');
+  assert.deepEqual(r.pull('p', 1).map((x) => x.id), ['b', 'c']);
+  // notes add, they do not conflict; status changes on two devpods do: two people's, or one
+  // person's on two devpods (ours: this devpod's while out of sync; theirs: another's)
+  const st = (id, person) => e(id, 0, { type: 'task.status', actor: { id: 'x', person } });
+  assert.deepEqual(conflictsOf([e('n1', 0)], [e('n2', 0)]), []);
+  assert.equal(conflictsOf([st('s1', 'p@x')], [st('s2', 'q@x')]).length, 1);
+  assert.deepEqual(conflictsOf([st('s1', 'p@x')], [st('s2', 'p@x')]).map((c) => c.persons), [['p@x']]);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('Postgres: each devpod\'s sync process pushes writes at once and gets others\' by NOTIFY; a new token per connection; an outage, then a conflict for both', async (t) => {
+  const { startPg } = await import('./pg-server.mjs');
+  const pg = await startPg();
+  if (!pg) return t.skip('no PostgreSQL to run (Homebrew postgresql@16, or $ATF_TEST_PG_BIN)');
+  const { startSync } = await import('../src/syncd.mjs');
+  const { setRemote, syncState } = await import('../src/sync.mjs');
+  const { schemaSql } = await import('../src/remotes/postgres.mjs');
+  const syncs = [];
+  try {
+    // the team's setup, once: the schema, two people (Lea: SCRAM; Greg: a token as at work)
+    pg.psql(schemaSql());
+    pg.psql(`create role lea login password 'lea-pw'; create role greg login password 'tok-1'; grant atf_team to lea, greg;
+      insert into atf_people values ('lea', 'lead@example.test', 'Lea'), ('greg', 'greg@example.test', 'Greg');`);
+    const a = sandbox();
+    const b = sandbox();
+    execFileSync('git', ['init', '-q'], { cwd: b.dir });
+    execFileSync('git', ['config', 'user.email', 'greg@example.test'], { cwd: b.dir });
+    const rootA = path.join(a.dir, '.atf');
+    const rootB = path.join(b.dir, '.atf');
+    const plan = fs.readFileSync(path.join(rootA, 'current'), 'utf8').trim();
+    const tokenFile = path.join(b.dir, 'token');
+    fs.writeFileSync(tokenFile, 'tok-1');
+    const remote = (user, token_command) => ({ kind: 'postgres', host: '127.0.0.1', port: pg.port, database: 'postgres', user, ssl: 'require', token_command });
+    a.run(['add', 'Build it']);
+    a.run(['add', 'Test it']);
+    setRemote(rootA, plan, remote('lea', 'echo lea-pw'));
+    setRemote(rootB, plan, remote('greg', `cat ${JSON.stringify(tokenFile)}`));
+    const until = async (f, ms = 15_000) => {
+      for (const t0 = Date.now(); Date.now() - t0 < ms; await new Promise((r) => setTimeout(r, 100))) if (f()) return true;
+      return false;
+    };
+    const log = (root) => {
+      try {
+        return fs.readFileSync(path.join(root, 'plans', plan, 'events.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+      } catch {
+        return [];
+      }
+    };
+    const ids = (root) => log(root).map((e) => `${e.seq}:${e.id}`).join(' ');
+    const opts = { lock: false, maxRetryMs: 500, pgCatchUpMs: 60_000 };
+    const sa = startSync({ ...opts, roots: () => [rootA] });
+    syncs.push(sa);
+    await sa.ready;
+    assert.ok(await until(() => syncState(rootA, plan).synced === 3), 'Lea\'s log pushed');
+    const sb = startSync({ ...opts, roots: () => [rootB] });
+    syncs.push(sb);
+    await sb.ready;
+    assert.ok(await until(() => ids(rootB) === ids(rootA)), 'Greg\'s devpod has the plan');
+    // a write is local; the sync process pushes it, the other gets it by NOTIFY
+    const B = (args) => b.run([...args, '--plan', plan]);
+    B(['note', 'T1', '-m', 'from greg']);
+    assert.ok(await until(() => log(rootA).some((e) => e.data?.message === 'from greg')), 'Lea sees Greg\'s note');
+    assert.equal(log(rootA).at(-1).actor.person, 'greg@example.test', 'stamped by the database');
+    // Greg's token changes; his connection drops: a new one with a new token
+    pg.psql(`alter role greg password 'tok-2'; select pg_terminate_backend(pid) from pg_stat_activity where usename = 'greg';`);
+    fs.writeFileSync(tokenFile, 'tok-2');
+    B(['note', 'T2', '-m', 'after the new token']);
+    assert.ok(await until(() => log(rootA).some((e) => e.data?.message === 'after the new token')), 'reconnected with the new token');
+    // an outage: both work on, on the same task
+    await pg.pause();
+    a.run(['start', 'T1']);
+    B(['assign', 'T1', 'w2']);
+    assert.ok(await until(() => syncState(rootA, plan).error && syncState(rootB, plan).error), 'not synced, since when: recorded');
+    assert.match(execFileSync('node', [ATF, 'plan', 'show'], { cwd: a.dir, env: a.env }).toString(), /not synced since/);
+    await pg.resume();
+    assert.ok(await until(() => ids(rootA) === ids(rootB) && log(rootA).some((e) => e.type === 'plan.conflict')), 'in sync again, with the conflict');
+    const conflicts = a.run(['conflict', 'list']);
+    assert.deepEqual(conflicts.map((c) => [c.id, c.item, c.persons.sort()]), [['C1', 'T1', ['greg@example.test', 'lead@example.test']]]);
+    assert.deepEqual(B(['conflict', 'list']).map((c) => c.id), ['C1'], 'Greg has it too');
+    assert.equal(syncState(rootA, plan).error, null);
+    // a document written in the documents folder: saved at once, its content in Postgres (bytea)
+    const bin = Buffer.from([0, 1, 2, 0xff, 0x5c, 0x78, 10]);
+    fs.mkdirSync(path.join(rootA, 'plans', plan, 'docs'), { recursive: true });
+    fs.writeFileSync(path.join(rootA, 'plans', plan, 'docs', 'sketch.bin'), bin);
+    const there = path.join(rootB, 'plans', plan, 'docs', 'sketch.bin');
+    assert.ok(await until(() => fs.existsSync(there)), 'Greg has Lea\'s document');
+    assert.deepEqual([...fs.readFileSync(there)], [...bin]);
+  } finally {
+    for (const s of syncs) await s.stop();
+    await pg.stop();
+  }
+});
+
+test('atf team check: the token, the connection, who you are, LISTEN/NOTIFY', async (t) => {
+  const { startPg } = await import('./pg-server.mjs');
+  const pg = await startPg();
+  if (!pg) return t.skip('no PostgreSQL to run');
+  try {
+    const { schemaSql } = await import('../src/remotes/postgres.mjs');
+    pg.psql(schemaSql());
+    pg.psql(`create role "greg@example.test" login password 'tok'; grant atf_team to "greg@example.test";`);
+    const { run } = sandbox();
+    const args = ['team', 'check', '--host', '127.0.0.1', '--port', String(pg.port), '--user', 'greg@example.test', '--ssl', 'require'];
+    const r = run(args, { ATF_PG_PASSWORD: 'tok' }); // (no token_command: the password from the environment)
+    assert.equal(r.ok, true, JSON.stringify(r.steps));
+    assert.ok(r.steps.some((x) => /ATF knows you as greg@example\.test/.test(x.what)), 'a role named by email');
+    assert.ok(r.steps.some((x) => /LISTEN\/NOTIFY works/.test(x.what)));
+  } finally {
+    await pg.stop();
+  }
+});
+
+test('a directory per task: a worktree per repository on one branch, recorded by URL, rebuilt on another devpod; agents work there; older plans unchanged', async () => {
+  const W = await import('../src/workspace.mjs');
+  const { buildPrompt } = await import('../src/prompts.mjs');
+  const g = (cwd, ...args) => execFileSync('git', args, { cwd, stdio: 'pipe' }).toString().trim();
+  // two repositories with an origin each (bare repositories stand in for GitLab)
+  const remotes = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-origins-'));
+  const clone = (dir, name) => {
+    const bare = path.join(remotes, `${name}.git`);
+    if (!fs.existsSync(bare)) {
+      g(remotes, 'init', '-q', '--bare', '-b', 'main', bare);
+      const seed = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-seed-'));
+      g(seed, 'init', '-q', '-b', 'main');
+      fs.writeFileSync(path.join(seed, 'README'), name);
+      g(seed, 'add', '.');
+      g(seed, '-c', 'user.email=s@x', '-c', 'user.name=s', 'commit', '-qm', 'seed');
+      g(seed, 'push', '-q', bare, 'main');
+      fs.rmSync(seed, { recursive: true, force: true });
+    }
+    g(dir, 'clone', '-q', bare, name);
+    return path.join(dir, name);
+  };
+  const a = sandbox();
+  const root = path.join(a.dir, '.atf');
+  const plan = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  assert.equal(a.run(['plan', 'show']).task_dirs, true, 'new plans have task directories');
+  const pay = clone(a.dir, 'payment-service');
+  clone(a.dir, 'web-app');
+  a.run(['add', 'Cancellation fees']);
+  a.run(['add', 'Invoice layout']);
+  a.run(['add', 'Fee table', '--parent', 'T1']);
+  const sub = Object.values(a.run(['plan', 'show']).tasks).find((t) => t.title === 'Fee table').id;
+  // T1: two repositories, one branch
+  const r = a.run(['workspace', 'T1', '--repo', pay, '--repo', path.join(a.dir, 'web-app')]);
+  assert.equal(r.dir, path.join(fs.realpathSync(a.dir), 'T1-cancellation-fees'));
+  assert.deepEqual(r.made.map((m) => m.name).sort(), ['payment-service', 'web-app']);
+  assert.equal(g(path.join(r.dir, 'web-app'), 'rev-parse', '--abbrev-ref', 'HEAD'), `atf/${plan}/T1`);
+  const ws = a.run(['show', 'T1']).workspace;
+  assert.deepEqual([ws.name, ws.branch, ws.repos.map((x) => x.name).sort(), ws.person], ['T1-cancellation-fees', `atf/${plan}/T1`, ['payment-service', 'web-app'], 'lead@example.test']);
+  assert.ok(ws.repos.every((x) => !x.url.startsWith(a.dir) || x.url.endsWith('.git')), 'by remote URL');
+  assert.ok(!JSON.stringify(ws).includes(r.dir), 'no local path in the log');
+  // T2 in parallel on payment-service: its own worktree; the coordinator is warned
+  a.run(['workspace', 'T2', '--repo', pay]);
+  assert.equal(g(path.join(a.dir, 'T2-invoice-layout', 'payment-service'), 'rev-parse', '--abbrev-ref', 'HEAD'), `atf/${plan}/T2`);
+  const show = execFileSync('node', [ATF, 'plan', 'show'], { cwd: a.dir, env: a.env }).toString();
+  assert.match(show, /task directories:[\s\S]*T1 T1-cancellation-fees[\s\S]*T2 T2-invoice-layout/);
+  assert.match(show, /payment-service: changed by T1.* and T2.* at the same time/);
+  // a subtask works in its parent's directory; the agent's prompt names it
+  assert.deepEqual([a.run(['workspace', sub]).in, a.run(['workspace', sub]).dir], ['T1', r.dir]);
+  const st = a.run(['plan', 'show']);
+  assert.equal(W.workspaceOf(st, sub).task, 'T1');
+  assert.match(buildPrompt({ s: st, t: st.tasks[sub], name: 'w1', mode: 'fresh', dir: r.dir }), new RegExp(`Work in ${r.dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  const d = a.run(['dispatch', sub, '--name', 'w1']);
+  assert.ok(d.prompt.includes(r.dir), 'dispatch: the prompt names the directory');
+  // work pushed on T1's branch; Greg rebuilds T1's directory on his devpod from his clones
+  fs.writeFileSync(path.join(r.dir, 'payment-service', 'fees.txt'), 'fees');
+  g(path.join(r.dir, 'payment-service'), 'add', '.');
+  g(path.join(r.dir, 'payment-service'), '-c', 'user.email=l@x', '-c', 'user.name=l', 'commit', '-qm', 'fees');
+  g(path.join(r.dir, 'payment-service'), 'push', '-q', 'origin', `atf/${plan}/T1`);
+  const b = sandbox();
+  const rootB = path.join(b.dir, '.atf');
+  fs.mkdirSync(path.join(rootB, 'plans', plan), { recursive: true });
+  fs.copyFileSync(path.join(root, 'plans', plan, 'events.jsonl'), path.join(rootB, 'plans', plan, 'events.jsonl'));
+  clone(b.dir, 'payment-service'); // Greg has payment-service, not web-app
+  const rb = b.run(['workspace', 'T1', '--plan', plan]);
+  assert.equal(rb.dir, path.join(fs.realpathSync(b.dir), 'T1-cancellation-fees'), 'under Greg\'s own project folder');
+  assert.deepEqual(rb.made.map((m) => [m.name, m.how]), [['payment-service', 'the pushed branch']]);
+  assert.equal(fs.readFileSync(path.join(rb.dir, 'payment-service', 'fees.txt'), 'utf8'), 'fees', 'Lea\'s pushed work');
+  assert.deepEqual(rb.missing.map((m) => m.name), ['web-app']);
+  // an older plan: no setting, nothing said about task directories
+  const old = sandbox();
+  const oldRoot = path.join(old.dir, '.atf');
+  const oldPlan = fs.readFileSync(path.join(oldRoot, 'current'), 'utf8').trim();
+  const evf = path.join(oldRoot, 'plans', oldPlan, 'events.jsonl');
+  fs.writeFileSync(evf, fs.readFileSync(evf, 'utf8').replace('"task_dirs":true,', ''));
+  const oldShow = execFileSync('node', [ATF, 'plan', 'show'], { cwd: old.dir, env: old.env }).toString();
+  assert.doesNotMatch(oldShow, /task directories/);
+  const { coordinatorPrompt } = await import('../src/prompts.mjs');
+  assert.doesNotMatch(coordinatorPrompt(old.run(['plan', 'show']), 'fresh', 'lead'), /task directories/);
+  assert.match(coordinatorPrompt(st, 'fresh', 'lead'), /This plan uses task directories/);
+  old.run(['plan', 'update', '--task-dirs', 'on']);
+  assert.equal(old.run(['plan', 'show']).task_dirs, true, 'opted in');
+  fs.rmSync(remotes, { recursive: true, force: true });
+});
+
+test('atf spawn: an agent starts in its task\'s directory (its parent\'s for a subtask), else the project folder', async () => {
+  const { dir, run } = sandbox();
+  const root = path.join(dir, '.atf');
+  const planId = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  run(['add', 'Fees']);
+  run(['add', 'Fee table', '--parent', 'T1']);
+  run(['add', 'Docs only']);
+  // a recorded directory (another way it can be there: made, then recorded)
+  fs.mkdirSync(path.join(dir, 'T1-fees'));
+  const { transact, resolveActor } = await import('../src/store.mjs');
+  const { launchAgent } = await import('../src/launch.mjs');
+  const saved = { ...process.env };
+  Object.assign(process.env, { ATF_ACTOR: 'lead', ATF_ROLE: 'coordinator', ATF_AGENT_KIND: '', ATF_REGISTRY: path.join(dir, 'registry.json') });
+  const opened = [];
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-hb-'));
+  const backend = {
+    name: 'fake', config: () => ({ agent_kind: 'pi' }), stateDir: () => state, socket: () => null, agents: () => new Map(), local: () => true, find: () => null,
+    nameTaken: () => false, sessionRef: () => null, begin: () => true, prompt: () => true, close: () => {}, interrupt: () => {},
+    open: (o) => (opened.push(o), { handle: `h${opened.length}` }),
+  };
+  try {
+    transact(root, planId, resolveActor({ id: 'lead', role: 'coordinator' }), () => [{ type: 'task.workspace', task: 'T1', data: { name: 'T1-fees', branch: `atf/${planId}/T1`, repos: [] } }]);
+    launchAgent({ backend, root, planId, taskId: 'T2', name: 'w1' });
+    assert.equal(fs.realpathSync(opened.at(-1).cwd), fs.realpathSync(path.join(dir, 'T1-fees')), 'the subtask: in its parent\'s directory');
+    launchAgent({ backend, root, planId, taskId: 'T3', name: 'w2' });
+    assert.equal(fs.realpathSync(opened.at(-1).cwd), fs.realpathSync(dir), 'no directory: the project folder');
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+    fs.rmSync(state, { recursive: true, force: true });
+  }
+});
+
+test('snapshots: a task with a directory covers only its repositories, others skip task directories; on another devpod its pushed branch stands in', async () => {
+  const { planChanges } = await import('../src/changes.mjs');
+  const g = (cwd, ...args) => execFileSync('git', args, { cwd, stdio: 'pipe' }).toString().trim();
+  const remotes = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-origins-'));
+  const bare = path.join(remotes, 'payment-service.git');
+  g(remotes, 'init', '-q', '--bare', '-b', 'main', bare);
+  const seed = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-seed-'));
+  g(seed, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(seed, 'README'), 'pay');
+  g(seed, 'add', '.');
+  g(seed, '-c', 'user.email=s@x', '-c', 'user.name=s', 'commit', '-qm', 'seed');
+  g(seed, 'push', '-q', bare, 'main');
+  const a = sandbox();
+  const root = path.join(a.dir, '.atf');
+  const plan = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  g(a.dir, 'clone', '-q', bare, 'payment-service');
+  a.run(['add', 'Fees']);
+  a.run(['add', 'Docs']);
+  a.run(['workspace', 'T1', '--repo', path.join(a.dir, 'payment-service')]);
+  a.run(['start', 'T1']);
+  a.run(['start', 'T2']);
+  const snaps = (id) => a.run(['show', id]).snapshots.start.repos;
+  assert.deepEqual(snaps('T1').map((r) => r.path), [path.join('T1-fees', 'payment-service')], 'only its own directory');
+  assert.match(snaps('T1')[0].url, /payment-service\.git$/, 'with its URL');
+  assert.deepEqual(snaps('T2').map((r) => r.path), ['payment-service'], 'not T1\'s checkout');
+  // T1's work: committed and pushed on its branch
+  const wt = path.join(a.dir, 'T1-fees', 'payment-service');
+  fs.writeFileSync(path.join(wt, 'fees.txt'), 'fees');
+  g(wt, 'add', '.');
+  g(wt, '-c', 'user.email=l@x', '-c', 'user.name=l', 'commit', '-qm', 'fees');
+  g(wt, 'push', '-q', 'origin', `atf/${plan}/T1`);
+  a.run(['done', 'T1', '-m', 'ok']);
+  a.run(['done', 'T2', '-m', 'nothing to change']);
+  // the plan's repositories: where its tasks worked (T1 changed it; T2 did not touch it)
+  const reposA = a.run(['plan', 'show']).repositories;
+  assert.deepEqual(reposA.map((r) => [r.name, r.changed, r.tasks.map((x) => [x.task, x.how, x.branch]), r.here]), [['payment-service', true, [['T1', 'changed', `atf/${plan}/T1`]], true]]);
+  assert.match(reposA[0].url, /payment-service\.git$/);
+  assert.deepEqual(a.run(['show', 'T1']).repositories.map((r) => r.name), ['payment-service']);
+  assert.deepEqual(a.run(['show', 'T2']).repositories, [], 'nothing changed there');
+  assert.match(execFileSync('node', [ATF, 'show', 'T1'], { cwd: a.dir, env: a.env }).toString(), /worked in: payment-service/);
+  const here = await planChanges(a.dir, a.run(['plan', 'show']), { only: 'T1' });
+  assert.deepEqual(here.tasks.T1.map((s) => [s.rel, s.elsewhere ?? false, s.files.map((f) => f.path ?? f)]).map((x) => [x[0], x[1]]), [[path.join('T1-fees', 'payment-service'), false]], 'here: its snapshots');
+  // Greg's devpod: the plan, his clone; the snapshots' commits are not there
+  const b = sandbox();
+  const rootB = path.join(b.dir, '.atf');
+  fs.mkdirSync(path.join(rootB, 'plans', plan), { recursive: true });
+  fs.copyFileSync(path.join(root, 'plans', plan, 'events.jsonl'), path.join(rootB, 'plans', plan, 'events.jsonl'));
+  // not cloned here: he still sees where the work was
+  assert.deepEqual(b.run(['plan', 'show', '--plan', plan]).repositories.map((r) => [r.name, r.here]), [['payment-service', false]]);
+  assert.match(execFileSync('node', [ATF, 'plan', 'show', '--plan', plan], { cwd: b.dir, env: b.env }).toString(), /repositories:[\s\S]*payment-service.*not on this devpod/);
+  g(b.dir, 'clone', '-q', bare, 'payment-service');
+  assert.equal(b.run(['plan', 'show', '--plan', plan]).repositories[0].here, true);
+  const there = await planChanges(b.dir, b.run(['plan', 'show', '--plan', plan]), { only: 'T1' });
+  const set = there.tasks.T1?.[0];
+  assert.ok(set, 'a changeset from the branch');
+  assert.equal(set.elsewhere, true);
+  assert.equal(set.branch, `atf/${plan}/T1`);
+  assert.ok(JSON.stringify(set.files).includes('fees.txt'), JSON.stringify(set.files));
+  fs.rmSync(remotes, { recursive: true, force: true });
+  fs.rmSync(seed, { recursive: true, force: true });
+});
+
+test('atf plan share / join: the log is the shared plan\'s beginning; listed documents copied; human is the writer\'s person', async () => {
+  const a = sandbox(); // Lea
+  const b = sandbox(); // Greg: his own repository config says who he is
+  execFileSync('git', ['init', '-q'], { cwd: b.dir });
+  execFileSync('git', ['config', 'user.email', 'greg@example.test'], { cwd: b.dir });
+  const remoteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-remote-'));
+  const rootA = path.join(a.dir, '.atf');
+  const plan = fs.readFileSync(path.join(rootA, 'current'), 'utf8').trim();
+  // Lea's plan: a listed document; her agent asks her; an event from before people were recorded
+  fs.writeFileSync(path.join(a.dir, 'design.md'), '# design');
+  a.run(['plan', 'update', '--doc', 'design.md']);
+  a.run(['add', 'Fees']);
+  a.run(['dispatch', 'T1', '--name', 'w1']);
+  a.run(['start', 'T1'], { ATF_ACTOR: 'w1', ATF_ROLE: 'subagent' });
+  a.run(['block', 'T1', '--for', 'human', '-m', 'which fee for students?']); // (her coordinator escalates)
+  const evf = path.join(rootA, 'plans', plan, 'events.jsonl');
+  const lines = fs.readFileSync(evf, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  delete lines[0].actor.person;
+  fs.writeFileSync(evf, lines.map((e) => JSON.stringify(e)).join('\n') + '\n');
+  // shared
+  const r = a.run(['plan', 'share', '--to', `dir:${remoteDir}`]);
+  assert.deepEqual(r.copied.map((c) => c.from), ['design.md']);
+  assert.ok(fs.existsSync(path.join(rootA, 'plans', plan, 'docs', 'design.md')), 'in the documents folder');
+  const st = a.run(['plan', 'show']);
+  assert.equal(st.shared.person, 'lead@example.test');
+  assert.ok(st.documents.some((d) => d.endsWith(path.join('docs', 'design.md'))));
+  assert.equal(JSON.parse(fs.readFileSync(evf, 'utf8').split('\n')[0]).actor.person, 'lead@example.test', 'the old event got its person');
+  assert.equal(a.runFail(['plan', 'share', '--to', `dir:${remoteDir}`]).ok, false, 'shared already');
+  // Greg joins, in a folder of his choice
+  const greg = path.join(b.dir, 'work', 'fees');
+  const j = JSON.parse(execFileSync('node', [ATF, 'plan', 'join', plan, '--from', `dir:${remoteDir}`, '--dir', greg, '--json'], { cwd: b.dir, env: b.env }).toString());
+  assert.equal(j.dir, greg);
+  const G = (args) => JSON.parse(execFileSync('node', [ATF, ...args, '--json'], { cwd: greg, env: b.env }).toString());
+  assert.deepEqual(Object.keys(G(['plan', 'show']).tasks), ['T1']);
+  assert.equal(fs.readFileSync(path.join(greg, '.atf', 'plans', plan, 'docs', 'design.md'), 'utf8'), '# design', 'the documents came with it');
+  // Lea's coordinator asked Lea: hers, not Greg's
+  const inbox = (run) => run(['inbox', '--for', 'human']).filter((i) => i.plan === plan);
+  assert.deepEqual(inbox(a.run).map((i) => [i.kind, i.task, i.person]), [['question', 'T1', 'lead@example.test']]);
+  assert.deepEqual(inbox(G), [], 'another person\'s human is theirs');
+  assert.match(execFileSync('node', [ATF, 'show', 'T1'], { cwd: greg, env: b.env }).toString(), /question for: lea/);
+  // Greg's own task for "human": his
+  execFileSync('node', [ATF, 'add', 'Ask the stakeholders', '--assign', 'human'], { cwd: greg, env: b.env });
+  const t2 = G(['plan', 'show']).tasks.T2;
+  assert.equal(t2.owner_person, 'greg@example.test');
+  assert.deepEqual(inbox(G).map((i) => [i.kind, i.task]), [['your-task', 'T2']]);
+  // joining again, or a plan that is not there
+  assert.throws(() => execFileSync('node', [ATF, 'plan', 'join', 'nope-1234', '--from', `dir:${remoteDir}`, '--dir', path.join(b.dir, 'x')], { cwd: b.dir, env: b.env, stdio: 'pipe' }), /no shared plan/);
+  // the default folder: a new project in the projects folder
+  const projects = path.join(b.dir, 'projects');
+  fs.mkdirSync(path.join(b.dir, 'xdg-config', 'atf'), { recursive: true });
+  fs.writeFileSync(path.join(b.dir, 'xdg-config', 'atf', 'config.toml'), `[web]\nprojects_dir = ${JSON.stringify(projects)}\n`);
+  const c = sandbox();
+  const j2 = JSON.parse(execFileSync('node', [ATF, 'plan', 'join', plan, '--from', `dir:${remoteDir}`, '--json'], { cwd: c.dir, env: { ...c.env, XDG_CONFIG_HOME: path.join(b.dir, 'xdg-config') } }).toString());
+  assert.equal(j2.dir, path.join(projects, 'test-plan'));
+  fs.rmSync(remoteDir, { recursive: true, force: true });
+});
+
+test('a shared plan\'s documents: saved, fetched, merged; saved at once in both places both kept and a conflict', async () => {
+  const a = sandbox(); // Lea
+  const b = sandbox(); // Greg
+  execFileSync('git', ['init', '-q'], { cwd: b.dir });
+  execFileSync('git', ['config', 'user.email', 'greg@example.test'], { cwd: b.dir });
+  const remoteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-remote-'));
+  const plan = fs.readFileSync(path.join(a.dir, '.atf', 'current'), 'utf8').trim();
+  a.run(['plan', 'share', '--to', `dir:${remoteDir}`]);
+  const greg = path.join(b.dir, 'fees');
+  execFileSync('node', [ATF, 'plan', 'join', plan, '--from', `dir:${remoteDir}`, '--dir', greg], { cwd: b.dir, env: b.env });
+  const G = (args) => JSON.parse(execFileSync('node', [ATF, ...args, '--json'], { cwd: greg, env: b.env }).toString());
+  const docsA = path.join(a.dir, '.atf', 'plans', plan, 'docs');
+  const docsB = path.join(greg, '.atf', 'plans', plan, 'docs');
+  const syncA = () => a.run(['plan', 'sync']);
+  const syncB = () => G(['plan', 'sync']);
+  // Lea writes one (in a subfolder): Greg has it
+  fs.mkdirSync(path.join(docsA, 'notes'), { recursive: true });
+  fs.writeFileSync(path.join(docsA, 'notes', 'design.md'), 'one\ntwo\nthree\nfour\nfive\n');
+  assert.equal(syncA().docs.saved, 1);
+  syncB();
+  assert.equal(fs.readFileSync(path.join(docsB, 'notes', 'design.md'), 'utf8'), 'one\ntwo\nthree\nfour\nfive\n');
+  // both change it, different lines: merged
+  fs.writeFileSync(path.join(docsA, 'notes', 'design.md'), 'ONE (lea)\ntwo\nthree\nfour\nfive\n');
+  fs.writeFileSync(path.join(docsB, 'notes', 'design.md'), 'one\ntwo\nthree\nfour\nFIVE (greg)\n');
+  syncA();
+  syncB(); // Greg's version is based on the same one: Lea's devpod (first in the log) merges
+  assert.deepEqual(syncA().docs.merged, ['notes/design.md']);
+  syncB();
+  const merged = 'ONE (lea)\ntwo\nthree\nfour\nFIVE (greg)\n';
+  assert.equal(fs.readFileSync(path.join(docsA, 'notes', 'design.md'), 'utf8'), merged);
+  assert.equal(fs.readFileSync(path.join(docsB, 'notes', 'design.md'), 'utf8'), merged);
+  // both change the same line: both kept, a conflict for both
+  fs.writeFileSync(path.join(docsA, 'notes', 'design.md'), merged.replace('two', 'two: lea says'));
+  fs.writeFileSync(path.join(docsB, 'notes', 'design.md'), merged.replace('two', 'two: greg disagrees'));
+  syncA();
+  syncB();
+  assert.deepEqual(syncA().docs.kept, ['notes/design.md']);
+  syncB();
+  for (const d of [docsA, docsB]) {
+    assert.match(fs.readFileSync(path.join(d, 'notes', 'design.md'), 'utf8'), /lea says/);
+    assert.match(fs.readFileSync(path.join(d, 'notes', 'design (greg).md'), 'utf8'), /greg disagrees/);
+  }
+  const conflicts = (run) => Object.values(run(['plan', 'show']).conflicts).filter((c) => c.status === 'open').map((c) => c.item);
+  assert.deepEqual(conflicts(a.run), ['docs/notes/design.md']);
+  assert.deepEqual(conflicts(G), ['docs/notes/design.md']);
+  // a delete goes too; a binary file as it is
+  fs.rmSync(path.join(docsB, 'notes', 'design (greg).md'));
+  fs.writeFileSync(path.join(docsB, 'diagram.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2, 3]));
+  syncB();
+  syncA();
+  assert.ok(!fs.existsSync(path.join(docsA, 'notes', 'design (greg).md')));
+  assert.deepEqual([...fs.readFileSync(path.join(docsA, 'diagram.png'))], [0x89, 0x50, 0x4e, 0x47, 0, 1, 2, 3]);
+  fs.rmSync(remoteDir, { recursive: true, force: true });
+});
+
+test('ids created while out of sync: both devpods\' T2 kept, ours renumbered with its references and a note; created twice all the same: a conflict', async () => {
+  const a = sandbox(); // Lea
+  const b = sandbox(); // Greg
+  execFileSync('git', ['init', '-q'], { cwd: b.dir });
+  execFileSync('git', ['config', 'user.email', 'greg@example.test'], { cwd: b.dir });
+  const remoteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-remote-'));
+  const plan = fs.readFileSync(path.join(a.dir, '.atf', 'current'), 'utf8').trim();
+  a.run(['add', 'Fee rules']); // T1
+  a.run(['plan', 'share', '--to', `dir:${remoteDir}`]);
+  const greg = path.join(b.dir, 'fees');
+  execFileSync('node', [ATF, 'plan', 'join', plan, '--from', `dir:${remoteDir}`, '--dir', greg], { cwd: b.dir, env: b.env });
+  const G = (args) => JSON.parse(execFileSync('node', [ATF, ...args, '--json'], { cwd: greg, env: b.env }).toString());
+  // out of sync: both add T2 (Greg also T3 after it, waiting on his T2, and a note on it)
+  assert.equal(a.run(['add', 'Lea: the fee page']).task.id, 'T2');
+  assert.equal(G(['add', 'Greg: the reminder email']).task.id, 'T2');
+  assert.equal(G(['add', 'Greg: the reminder text', '--dep', 'T2']).task.id, 'T3');
+  G(['note', 'T2', 'started on the template']);
+  a.run(['plan', 'sync']);
+  const r = G(['plan', 'sync']);
+  assert.deepEqual(r.renamed.map((x) => [x.from, x.to]), [['T2', 'T4']], 'the next free (T3 is his own, not taken)');
+  a.run(['plan', 'sync']);
+  for (const show of [a.run, G]) {
+    const st = show(['plan', 'show']);
+    assert.deepEqual(Object.values(st.tasks).map((t) => [t.id, t.title]), [['T1', 'Fee rules'], ['T2', 'Lea: the fee page'], ['T4', 'Greg: the reminder email'], ['T3', 'Greg: the reminder text']]);
+    assert.deepEqual(st.tasks.T3.deps, ['T4'], 'its references with it');
+    assert.ok(st.tasks.T4.notes.some((n) => n.message === 'started on the template'));
+    assert.ok(st.tasks.T4.notes.some((n) => /^T2 here, renumbered T4 when synced: T2 was taken meanwhile \(lead's\)/.test(n.message)), 'whoever knew it as T2 is told');
+    assert.deepEqual(Object.values(st.conflicts ?? {}), [], 'nothing lost, no conflict');
+    assert.deepEqual(st.warnings ?? [], []);
+  }
+  // the strict push: refused when someone pushed since
+  const { dirRemote } = await import('../src/remotes/dir.mjs');
+  const rem = dirRemote({ path: remoteDir });
+  const lastSeq = rem.pull(plan, 0).at(-1).seq;
+  assert.equal(rem.push(plan, [{ id: 'ev_x1', type: 'x.test', data: {} }], lastSeq - 1, { strict: true }), null);
+  // an older ATF (no renumbering) pushed Greg's T5 after Lea's: a conflict for both, not silence
+  a.run(['add', 'Lea: T5']);
+  a.run(['plan', 'sync']);
+  G(['add', 'Greg: T5']);
+  const { readEvents } = await import('../src/store.mjs');
+  const { syncState } = await import('../src/sync.mjs');
+  const rootB = path.join(greg, '.atf');
+  const pend = readEvents(rootB, plan).filter((e) => e.seq > syncState(rootB, plan).synced);
+  rem.push(plan, pend, syncState(rootB, plan).synced); // as an older ATF would
+  G(['plan', 'sync']);
+  a.run(['plan', 'sync']);
+  const c = Object.values(a.run(['plan', 'show']).conflicts);
+  assert.deepEqual(c.map((x) => [x.item, x.what, x.persons.length]), [['T5', 'created-twice', 2]]);
+  assert.match(a.run(['inbox', '--for', 'human']).find((i) => i.kind === 'conflict').message, /T5 was added by .* at the same time \(out of sync\), with the same id/);
+  fs.rmSync(remoteDir, { recursive: true, force: true });
+});
+
+test('atf sync with no shared plan yet keeps running; a plan shared afterwards is synced', async () => {
+  const a = sandbox();
+  const plan = fs.readFileSync(path.join(a.dir, '.atf', 'current'), 'utf8').trim();
+  const remoteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-remote-'));
+  const p = spawn('node', [ATF, 'sync'], { cwd: a.dir, env: { ...a.env, ATF_SYNC_RESCAN_MS: '300' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let said = '';
+  p.stdout.on('data', (d) => (said += d));
+  let exited = null;
+  p.on('exit', (code) => (exited = code));
+  const until = async (fn, ms = 8000) => {
+    for (const t0 = Date.now(); Date.now() - t0 < ms; await new Promise((r) => setTimeout(r, 100))) if (fn()) return true;
+    return false;
+  };
+  try {
+    assert.ok(await until(() => /no shared plan yet/.test(said)), said);
+    await new Promise((r) => setTimeout(r, 800));
+    assert.equal(exited, null, 'still running');
+    // shared afterwards: what is written from then on is pushed by it
+    a.run(['plan', 'share', '--to', `dir:${remoteDir}`]);
+    await new Promise((r) => setTimeout(r, 800)); // its next look finds it
+    a.run(['plan', 'note', 'written after sharing']);
+    const remoteHas = () => {
+      try {
+        return fs.readFileSync(path.join(remoteDir, plan, 'events.jsonl'), 'utf8').includes('written after sharing');
+      } catch {
+        return false;
+      }
+    };
+    assert.ok(await until(remoteHas), 'pushed by the sync process');
+  } finally {
+    p.kill('SIGINT');
+    await until(() => exited !== null, 5000);
+    fs.rmSync(remoteDir, { recursive: true, force: true });
+  }
+  assert.equal(exited, 0);
+});
+
+test('one person on two devpods changing a task out of sync: a conflict for them (a cancel undone by a start)', async () => {
+  const a = sandbox(); // Lea's devpod
+  const b = sandbox(); // Lea's other devpod
+  execFileSync('git', ['init', '-q'], { cwd: b.dir });
+  execFileSync('git', ['config', 'user.email', 'lead@example.test'], { cwd: b.dir });
+  const remoteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-remote-'));
+  const plan = fs.readFileSync(path.join(a.dir, '.atf', 'current'), 'utf8').trim();
+  a.run(['add', 'Fee rules']); // T1
+  a.run(['plan', 'share', '--to', `dir:${remoteDir}`]);
+  const other = path.join(b.dir, 'fees');
+  execFileSync('node', [ATF, 'plan', 'join', plan, '--from', `dir:${remoteDir}`, '--dir', other], { cwd: b.dir, env: b.env });
+  const B = (args) => JSON.parse(execFileSync('node', [ATF, ...args, '--json'], { cwd: other, env: b.env }).toString());
+  assert.equal(B(['plan', 'show']).shared.person, 'lead@example.test', 'the same person');
+  a.run(['cancel', 'T1', '-m', 'not needed']);
+  B(['start', 'T1']);
+  a.run(['plan', 'sync']);
+  B(['plan', 'sync']);
+  a.run(['plan', 'sync']);
+  for (const run of [a.run, B]) {
+    const c = Object.values(run(['plan', 'show']).conflicts ?? {});
+    assert.deepEqual(c.map((x) => [x.item, x.persons]), [['T1', ['lead@example.test']]]);
+  }
+  const items = a.run(['inbox', '--for', 'human']).filter((i) => i.kind === 'conflict');
+  assert.equal(items.length, 1, 'once, for her');
+  assert.match(items[0].message, /^T1 was changed on two devpods of lead at the same time \(out of sync\)/);
+  fs.rmSync(remoteDir, { recursive: true, force: true });
+});
+
+test('secrets: what a shared plan shares is checked first; held back, shared anyway; without gitleaks only when chosen', async () => {
+  const S = await import('../src/secrets.mjs');
+  const KEY = 'AKIAZ3MHQ7VPLK2XWJ4R'; // made up, the shape of an AWS access key
+  // ATF's own patterns: secrets by their shape; placeholders, examples, hashes and prose pass
+  assert.deepEqual(S.scanPatterns(`a\naws = ${KEY}`, []).map((f) => [f.rule, f.line]), [['aws-access-key', 2]]);
+  assert.deepEqual(S.scanPatterns('postgres://lea:S3cr3tPassw0rd@db.example.test/atf', []).map((f) => f.rule), ['url-password']);
+  assert.deepEqual(S.scanPatterns('postgres://lea:<password>@db/atf, AKIAIOSFODNN7EXAMPLE, token_command = "az-account-get-access-token", sha 3f2a9c1e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39', []), []);
+  assert.deepEqual(S.scanPatterns('internal: build.corp.test', ['corp\\.test']).map((f) => f.rule), ['team-pattern-1'], 'the team\'s own');
+  const a = sandbox();
+  const plan = fs.readFileSync(path.join(a.dir, '.atf', 'current'), 'utf8').trim();
+  // a private plan's log with a secret: not shared (a log is not rewritten), unless allowed
+  a.run(['plan', 'note', `the key: ${KEY}`]);
+  const remoteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-remote-'));
+  assert.match(a.runFail(['plan', 'share', '--to', `dir:${remoteDir}`]).error, /not shared: its log looks like it holds secrets.*aws-access-key/);
+  a.run(['plan', 'share', '--to', `dir:${remoteDir}`, '--allow-secret']);
+  // shared: an event with a secret is not written; --allow-secret writes it
+  assert.match(a.runFail(['plan', 'note', `again ${KEY}`]).error, /not written: it looks like it holds a secret \(aws-access-key/);
+  a.run(['plan', 'note', 'the key is in the vault, under fees/aws']);
+  a.run(['plan', 'note', `again ${KEY}`, '--allow-secret']);
+  // a document with a secret: held back here, its person told; clean, it is shared
+  const docs = path.join(a.dir, '.atf', 'plans', plan, 'docs');
+  fs.writeFileSync(path.join(docs, 'setup.md'), `# Setup\n\nkey: ${KEY}\n`);
+  fs.writeFileSync(path.join(docs, 'design.md'), '# Design\n');
+  assert.equal(a.run(['plan', 'sync']).docs.saved, 1, 'design.md only');
+  const held = a.run(['plan', 'docs']).held;
+  assert.deepEqual(held.map((h) => [h.path, h.reason, h.findings.map((f) => [f.rule, f.line])[0]]), [['setup.md', 'secret', ['aws-access-key', 3]]]);
+  assert.deepEqual(a.run(['inbox', '--for', 'human']).filter((i) => i.kind === 'held').map((i) => i.message.split(':')[0]), ['docs/setup.md not shared']);
+  // atf-web: in its person's Needs you; Share anyway (no secret after all), as it is now
+  await withEnv({ ...a.env, ATF_ACTOR: '', ATF_ROLE: '' }, async () => {
+    const { attentionOf, NO_LIVENESS } = await import('../src/attention.mjs');
+    const { humanAction, ACTIONS } = await import('../src/actions.mjs');
+    assert.ok(ACTIONS.includes('share-anyway'), 'atf-web may ask for it');
+    const { loadPlan } = await import('../src/store.mjs');
+    const root = path.join(a.dir, '.atf');
+    const it = attentionOf(NO_LIVENESS, { root, id: plan, st: loadPlan(root, plan), key: 'k' }).mine.find((x) => x.kind === 'held');
+    assert.deepEqual([it.path, it.doc, it.reason], ['setup.md', true, 'secret']);
+    assert.match(it.message, /docs\/setup\.md is not shared with the team: it looks like it holds a secret \(line 3: aws-access-key/);
+    assert.equal(humanAction(root, plan, 'share-anyway', { id: 'nope.md' }).ok, false);
+    assert.deepEqual(humanAction(root, plan, 'share-anyway', { id: it.path }), { ok: true, message: 'docs/setup.md is shared with the team' });
+  });
+  assert.equal(a.run(['plan', 'sync']).docs.saved, 1);
+  assert.deepEqual(a.run(['plan', 'docs']).held, []);
+  // changed (a secret again): checked again
+  fs.writeFileSync(path.join(docs, 'setup.md'), `# Setup\n\nkey: ${KEY}\nother: ghp_R8fK2mQx7LpZ3vT9wY1nB4cJ6hD0sA5eG2kM\n`);
+  assert.equal(a.run(['plan', 'sync']).docs.saved, 0);
+  // taken out: shared, nothing held
+  fs.writeFileSync(path.join(docs, 'setup.md'), '# Setup\n\nkey: in the vault\n');
+  assert.equal(a.run(['plan', 'sync']).docs.saved, 1);
+  assert.deepEqual(a.run(['plan', 'docs']).held, []);
+  // no gitleaks here and ATF's patterns not chosen: documents stay here, not on a word either
+  const none = { ATF_GITLEAKS: path.join(a.dir, 'no-gitleaks'), ATF_SECRET_SCAN: '' };
+  fs.writeFileSync(path.join(docs, 'call.md'), 'call notes\n');
+  assert.equal(a.run(['plan', 'sync'], none).docs.saved, 0);
+  assert.deepEqual(a.run(['plan', 'docs'], none).held.map((h) => [h.path, h.reason]), [['call.md', 'no-gitleaks']]);
+  assert.match(a.runFail(['plan', 'docs', '--share-anyway', 'call.md'], none).error, /not checked at all here: install gitleaks/);
+  assert.equal(a.run(['plan', 'sync'], { ATF_GITLEAKS: none.ATF_GITLEAKS }).docs.saved, 1, 'chosen (ATF_SECRET_SCAN / secret_scan = "patterns"): shared');
+  // written where secrets live: recorded without its content (not kept, no hash)
+  const W = await import('../src/writes.mjs');
+  const env = path.join(a.dir, 'svc', '.env');
+  fs.mkdirSync(path.dirname(env));
+  fs.writeFileSync(env, `AWS_ACCESS_KEY_ID=${KEY}\n`);
+  await withEnv({ ATF_REGISTRY: a.env.ATF_REGISTRY, ATF_SECRET_SCAN: 'patterns' }, async () => {
+    const r = W.recordWrite({ root: path.join(a.dir, '.atf'), plan, actor: 'lead', role: 'coordinator' }, env);
+    assert.deepEqual([r.stored, r.withheld, r.sha], [false, 'secret place', undefined]);
+  });
+  const f = Object.values(a.run(['plan', 'show']).files ?? {}).find((x) => x.path.endsWith('.env'));
+  assert.equal(f.versions[0].withheld, 'secret place');
+  assert.ok(!fs.readdirSync(path.join(a.dir, '.atf', 'plans', plan)).includes('files') || !fs.readdirSync(path.join(a.dir, '.atf', 'plans', plan, 'files')).length, 'its content not kept');
+  fs.rmSync(remoteDir, { recursive: true, force: true });
+});
+
+test('atf-web: share a plan, who is whose, the team\'s shared plans, a document\'s versions and their diff', async () => {
+  const a = sandbox();
+  const remoteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-remote-'));
+  const plan = fs.readFileSync(path.join(a.dir, '.atf', 'current'), 'utf8').trim();
+  a.run(['add', 'Ask the bursar', '--assign', 'human']);
+  const saved = { ...process.env };
+  Object.assign(process.env, a.env, { ATF_ACTOR: '', ATF_ROLE: '', ATF_HERDR_SOCKET: '' });
+  const { startWebServer } = await import('../adapters/web/server.mjs');
+  const w = await startWebServer({ port: 0, token: 'tok', supervise: false, pollMs: 150, herdr: null });
+  const base = `http://127.0.0.1:${w.port}`;
+  const H = { cookie: 'atf_token=tok', 'Content-Type': 'application/json' };
+  const get = async (p) => (await fetch(base + p, { headers: H })).json();
+  const post = async (p, b) => (await fetch(base + p, { method: 'POST', headers: H, body: JSON.stringify(b) })).json();
+  const root = fs.realpathSync(path.join(a.dir, '.atf'));
+  const view = () => get(`/api/plan?${new URLSearchParams({ root, plan })}`);
+  try {
+    let v = await view();
+    assert.equal(v.team.me, 'lead@example.test');
+    assert.equal(v.team.shared, null, 'private');
+    assert.equal(v.st.tasks.T1.owner_person, 'lead@example.test', 'whose human: sent with the task');
+    const r = await post('/api/share', { root, plan, to: `dir:${remoteDir}` });
+    assert.equal(r.ok, true, r.message);
+    v = await view();
+    assert.equal(v.team.shared.kind, 'dir');
+    assert.equal(v.team.shared.by, 'lead@example.test');
+    // the team's shared plans: this one, here already
+    const s = await get(`/api/shared?from=${encodeURIComponent(`dir:${remoteDir}`)}`);
+    assert.deepEqual(s.plans.map((p) => [p.plan, !!p.here]), [[plan, true]]);
+    // a document, twice: its versions and what changed
+    const doc = path.join(root, 'plans', plan, 'docs', 'fees.md');
+    fs.writeFileSync(doc, 'one\n');
+    a.run(['plan', 'sync']);
+    fs.writeFileSync(doc, 'one\ntwo\n');
+    a.run(['plan', 'sync']);
+    const vers = await get(`/api/docvers?${new URLSearchParams({ root, plan, path: 'fees.md' })}`);
+    assert.deepEqual(vers.versions.map((x) => [x.n, x.person]), [[1, 'lead@example.test'], [2, 'lead@example.test']]);
+    const d = await get(`/api/docdiff?${new URLSearchParams({ root, plan, path: 'fees.md', b: '2' })}`);
+    assert.match(d.text, /^diff --git a\/fees\.md b\/fees\.md/m);
+    assert.match(d.text, /^\+two$/m);
+    // shared already: refused
+    assert.equal((await post('/api/share', { root, plan, to: `dir:${remoteDir}` })).ok, false);
+  } finally {
+    await w.close();
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+    fs.rmSync(remoteDir, { recursive: true, force: true });
+  }
+});
+
+test('the whole plan (atf-web\'s lens): what waits for other people or nobody; questions given, taken, dropped', async () => {
+  const { dir, run, env } = sandbox(); // the person: lead@example.test
+  run(['add', 'Fees']); // T1
+  run(['add', 'Ask finance', '--assign', 'greg@example.test']); // T2: Greg's task
+  run(['add', 'Ask the bursar', '--assign', 'human']); // T3: yours
+  run(['question', 'ask', 'Do retired staff count as staff?', '--link', 'raised-by:T1']); // Q1: nobody's
+  run(['question', 'ask', 'Which payroll export?', '--for', 'greg@example.test']); // Q2: Greg's
+  run(['add', 'Ask legal about the retiree rate', '--team']); // T4: a person's to do, nobody's yet
+  const root = path.join(dir, '.atf');
+  const id = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  const { attentionOf, NO_LIVENESS } = await import('../src/attention.mjs');
+  const { humanAction } = await import('../src/actions.mjs');
+  const { loadPlan } = await import('../src/store.mjs');
+  const saved = { ...process.env };
+  const restore = () => {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  };
+  Object.assign(process.env, env, { ATF_ACTOR: '', ATF_ROLE: '' });
+  try {
+    const att = () => attentionOf(NO_LIVENESS, { root, id, st: loadPlan(root, id), key: `${root}#${id}` });
+    let a = att();
+    assert.deepEqual(a.todos.map((x) => x.task), ['T3'], 'Mine: unchanged');
+    assert.ok(!a.mine.some((x) => x.kind === 'plan-question'));
+    assert.deepEqual(a.others.map((x) => [x.kind, x.task ?? x.question, x.whose]).sort(), [['plan-question', 'Q1', null], ['plan-question', 'Q2', 'greg@example.test'], ['team-task', 'T4', null], ['your-task', 'T2', 'greg@example.test']]);
+    // a nobody's task: taken (your tasks), given to Greg (his), nobody's again; an agent's task is not handed out here
+    assert.equal(humanAction(root, id, 'task-for', { task: 'T4', for: 'lead@example.test' }).message, 'T4 is for lead now');
+    assert.ok(att().todos.some((x) => x.task === 'T4'), 'yours: in your tasks');
+    assert.equal(humanAction(root, id, 'task-for', { task: 'T4', for: 'greg@example.test' }).ok, true);
+    assert.deepEqual(att().others.filter((x) => x.task === 'T4').map((x) => [x.kind, x.whose]), [['your-task', 'greg@example.test']]);
+    assert.equal(humanAction(root, id, 'task-for', { task: 'T4', for: null }).message, 'T4 is nobody\'s now');
+    assert.equal(humanAction(root, id, 'task-for', { task: 'T1', for: 'lead@example.test' }).ok, false, 'an agent\'s task: the coordinator hands it out');
+    assert.equal(humanAction(root, id, 'task-for', { task: 'T2', for: null }).ok, false, 'not a team task: someone\'s');
+    // nobody's: taken (it moves to Needs you), given back, dropped
+    assert.equal(humanAction(root, id, 'question-for', { id: 'Q1', for: 'lead@example.test' }).message, 'Q1 is for lead now');
+    a = att();
+    assert.ok(a.mine.some((x) => x.question === 'Q1') && !a.others.some((x) => x.question === 'Q1'), 'yours: in Needs you');
+    assert.equal(humanAction(root, id, 'question-for', { id: 'Q1', for: null }).message, 'Q1 is nobody\'s now');
+    assert.equal(humanAction(root, id, 'question-for', { id: 'Q1', for: 'greg' }).ok, false, 'a person by email');
+    assert.equal(humanAction(root, id, 'drop-question', { id: 'Q1' }).ok, false, 'dropping says why');
+    assert.equal(humanAction(root, id, 'drop-question', { id: 'Q1', message: 'decided in the meeting' }).message, 'dropped Q1');
+    assert.ok(!att().others.some((x) => x.question === 'Q1'), 'dropped: gone');
+    assert.equal(humanAction(root, id, 'question-for', { id: 'Q1', for: null }).ok, false, 'no longer open');
+  } finally {
+    restore();
+  }
+  // atf-web: the login keeps the rest of the URL (?lens=, ?focus=)
+  const { startWebServer } = await import('../adapters/web/server.mjs');
+  process.env.ATF_REGISTRY = path.join(dir, 'registry.json');
+  const w = await startWebServer({ port: 0, token: 'tok', supervise: false, pollMs: 150 });
+  try {
+    const login = await fetch(`http://127.0.0.1:${w.port}/?token=tok&lens=plan`, { redirect: 'manual' });
+    assert.equal(login.status, 302);
+    assert.equal(login.headers.get('location'), '/?lens=plan');
+  } finally {
+    await w.close();
+    restore();
+  }
+});
+
+test('a shared plan: another person\'s coordinator gets a name of its own (hannibal-greg)', async () => {
+  const { coordinatorFor } = await import('../src/launch.mjs');
+  const s = { coordinator: 'hannibal', actors: { hannibal: { id: 'hannibal', person: 'lea@example.test' } }, shared: { person: 'lea@example.test' } };
+  const as = (email, fn) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-coord-'));
+    execFileSync('git', ['init', '-q'], { cwd: dir });
+    execFileSync('git', ['config', 'user.email', email], { cwd: dir });
+    return fn(path.join(dir, '.atf'));
+  };
+  assert.equal(as('lea@example.test', (root) => coordinatorFor(s, root)), 'hannibal', 'its own person: the plan\'s');
+  assert.match(as('greg@example.test', (root) => coordinatorFor(s, root)), /-greg$/, 'another person\'s: theirs');
+  assert.equal(as('greg@example.test', (root) => coordinatorFor({ ...s, shared: null }, root)), 'hannibal', 'a private plan: as before');
+});
+
+test('a shared plan: each person\'s view has their own coordinator, not another person\'s running elsewhere', async () => {
+  const { coordinatorOf } = await import('../src/attention.mjs');
+  // Greg's devpod: Lea's coordinator runs elsewhere
+  const lv = { known: true, local: (a) => a.person === 'greg@example.test', agent: () => null };
+  const st = { shared: { ts: '' }, coordinator: 'hannibal', actors: { hannibal: { id: 'hannibal', role: 'coordinator', person: 'lea@example.test' } }, tasks: {}, order: [] };
+  assert.equal(coordinatorOf(lv, st, 'lea@example.test').id, 'hannibal', 'its own person: the plan\'s');
+  const g = coordinatorOf(lv, st, 'greg@example.test');
+  assert.deepEqual([g.id, g.away], [null, false], 'none of Greg\'s yet: nothing handles his items, he can start one');
+  st.actors['hannibal-greg'] = { id: 'hannibal-greg', role: 'coordinator', person: 'greg@example.test' };
+  assert.equal(coordinatorOf(lv, st, 'greg@example.test').id, 'hannibal-greg', 'his, once it ran');
+  assert.deepEqual(Object.values(coordinatorOf(lv, { ...st, shared: null }, 'greg@example.test')), ['hannibal', null, true], 'a private plan: as before');
+});
+
+test('a shared plan: one person holds a task; only their coordinator handles it; give, take (told); woken and answered by person', async () => {
+  const { dir, run, runFail } = sandbox(); // Lea (lead@example.test), her coordinator `lead`
+  const root = path.join(dir, '.atf');
+  const id = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  const { transact, loadPlan } = await import('../src/store.mjs');
+  const { attentionFor } = await import('../src/core.mjs');
+  const { attentionOf, NO_LIVENESS } = await import('../src/attention.mjs');
+  const { humanAction } = await import('../src/actions.mjs');
+  transact(root, id, { id: 'lead', role: 'coordinator', person: 'lead@example.test' }, () => [{ type: 'plan.shared', data: { kind: 'test' } }]);
+  const gcfg = path.join(dir, 'greg.gitconfig');
+  fs.writeFileSync(gcfg, '[user]\n\temail = greg@example.test\n\tname = Greg\n');
+  const greg = { GIT_CONFIG_GLOBAL: gcfg, ATF_ACTOR: 'hannibal-greg', ATF_ROLE: 'coordinator' };
+  const gregHuman = { GIT_CONFIG_GLOBAL: gcfg, ATF_ACTOR: 'human', ATF_ROLE: '' };
+  const leaHuman = { ATF_ACTOR: 'human', ATF_ROLE: '' };
+  run(['add', 'Fees']); // T1: nobody's (a top-level task, though Lea's coordinator added it)
+  run(['add', 'Emails', '--for', 'greg@example.test']); // T2: Greg's
+  run(['add', 'Tell the office', '--team']); // T3: nobody's
+  let st = loadPlan(root, id);
+  assert.deepEqual(['T1', 'T2', 'T3'].map((x) => st.tasks[x].holder), [null, 'greg@example.test', null]);
+
+  // a nobody's task: someone takes it first; anyone adds parts to it (grooming), nobody's too
+  assert.match(runFail(['start', 'T1']).error, /nobody's yet: someone takes it first/);
+  const part = run(['add', 'Fee table', '--parent', 'T1'], greg).task.id;
+  assert.equal(loadPlan(root, id).tasks[part].holder, null);
+  // a coordinator takes a nobody's task for its person, with its parts nobody holds;
+  // a part someone took already stays theirs (said)
+  const part2 = run(['add', 'Fee rounding', '--parent', 'T1'], greg).task.id;
+  run(['take', part, '--relay', 'I do the fee table'], greg);
+  assert.equal(loadPlan(root, id).tasks[part].holder, 'greg@example.test');
+  assert.match(runFail(['take', 'T1']).error, /only when they told you to/, 'never without being told');
+  const took = run(['take', 'T1', '--relay', 'take the fees for me']);
+  assert.deepEqual([took.parts, took.others], [[part2], { [part]: 'greg@example.test' }]);
+  st = loadPlan(root, id);
+  assert.equal(st.tasks.T1.history.findLast((x) => x.type === 'held').relayed?.quote, 'take the fees for me');
+  assert.deepEqual([st.tasks.T1.holder, st.tasks[part].holder, st.tasks[part2].holder], ['lead@example.test', 'greg@example.test', 'lead@example.test']);
+  assert.equal(st.tasks[part2].history.findLast((x) => x.type === 'held').with, 'T1');
+  // T1's coordinator is told whose the parts inside it are that are not its person's
+  const { coordinatorPrompt: focusPrompt } = await import('../src/prompts.mjs');
+  assert.match(focusPrompt(st, 'new', 'hannibal-t1', 'lead@example.test', 'T1'), new RegExp(`Inside T1, ${part.replace('.', '\\.')} is greg's`));
+
+  // only the holder's coordinator handles it; adding to it stays open
+  assert.match(runFail(['start', 'T1'], greg).error, /T1 is .*'s: only their coordinator handles it/);
+  assert.match(runFail(['start', 'T3'], greg).error, /nobody's yet: someone takes it first/);
+  assert.match(runFail(['add', 'Part', '--parent', 'T1'], greg).error, /only their coordinator adds parts to it/);
+  assert.match(runFail(['cancel', 'T2']).error, /T2 is .*'s/, "Lea's coordinator: not Greg's task");
+  run(['start', 'T2'], greg);
+  run(['reopen', 'T2'], greg);
+  assert.ok(run(['note', 'T1', 'a finding about the fees'], greg).ok, 'a note: open to everyone');
+
+  // woken for what its person holds: the ready T2 is Greg's coordinator's to start, not Lea's
+  st = loadPlan(root, id);
+  assert.ok(!attentionFor(st, 'lead', 'coordinator', 'lead@example.test').some((a) => a.task === 'T2'));
+  assert.ok(attentionFor(st, 'hannibal-greg', 'coordinator', 'greg@example.test').some((a) => a.task === 'T2'));
+  assert.ok(!attentionFor(st, 'hannibal-greg', 'coordinator', 'greg@example.test').some((a) => a.task === 'T1'));
+  // a person's words: for their own coordinator
+  run(['plan', 'note', 'Greg here: emails in German too'], gregHuman);
+  st = loadPlan(root, id);
+  assert.ok(!attentionFor(st, 'lead', 'coordinator', 'lead@example.test').some((a) => a.task === null && a.reason === 'human'), "Greg's note does not wake Lea's coordinator");
+  assert.ok(attentionFor(st, 'hannibal-greg', 'coordinator', 'greg@example.test').some((a) => a.task === null && a.reason === 'human'));
+
+  // a coordinator's question: for its person (a Q item of their own), answered by them alone
+  const q1 = run(['plan', 'ask', 'Staff loans too?']).question;
+  assert.deepEqual([q1.for, q1.own], ['lead@example.test', true]);
+  st = loadPlan(root, id);
+  const { driverInbox } = await import('../src/core.mjs');
+  assert.deepEqual(driverInbox(st).filter((i) => i.kind === 'coordinator-question').map((i) => [i.question, i.person]), [[q1.id, 'lead@example.test']]);
+  assert.ok(!driverInbox(st).some((i) => i.kind === 'plan-question'), 'not a question for the team');
+  run(['plan', 'note', 'yes'], gregHuman);
+  assert.equal(loadPlan(root, id).questions.length, 1, "Greg's yes does not answer Lea's coordinator's question");
+  run(['plan', 'note', 'yes, staff too'], leaHuman);
+  st = loadPlan(root, id);
+  assert.deepEqual([st.questions.length, st.fquestions[q1.id].status, st.fquestions[q1.id].answer.message], [0, 'answered', 'yes, staff too']);
+  // asked again: the old one is replaced; dropped by its person with why: an answer for the coordinator
+  const q2 = run(['plan', 'ask', 'Which bursar?']).question.id;
+  const q3 = run(['plan', 'ask', 'Which bursar, Ann or Bo?', '--instead', q2]).question.id;
+  st = loadPlan(root, id);
+  assert.deepEqual([st.fquestions[q2].status, st.fquestions[q2].answer.replaced_by], ['dropped', q3]);
+  assert.deepEqual(st.questions.map((q) => q.question), [q3]);
+  assert.ok(humanAction(root, id, 'drop-question', { id: q3, message: 'Greg decides that' }).ok);
+  st = loadPlan(root, id);
+  assert.equal(st.questions.length, 0);
+  assert.ok(attentionFor(st, 'lead', 'coordinator', 'lead@example.test').some((a) => a.question === q3 && a.reason === 'dropped'), 'its coordinator is told why');
+  assert.ok(!attentionFor(st, 'hannibal-greg', 'coordinator', 'greg@example.test').some((a) => a.question));
+
+  // taking over is a person's act; the former holder is told; giving is the holder's
+  assert.match(runFail(['take', 'T1', '--relay', 'take T1'], greg).error, /taking it over is greg's own decision/);
+  run(['take', 'T1'], gregHuman);
+  st = loadPlan(root, id);
+  assert.deepEqual([st.tasks.T1.holder, st.tasks.T1.taken?.from], ['greg@example.test', 'lead@example.test']);
+  const a = attentionOf(NO_LIVENESS, { root, id, st, key: `${root}#${id}` });
+  assert.ok(a.mine.some((x) => x.kind === 'taken' && x.task === 'T1'), 'Lea: T1 taken over, in Needs you');
+  assert.ok(humanAction(root, id, 'taken-seen', { task: 'T1' }).ok);
+  assert.equal(loadPlan(root, id).tasks.T1.taken, null);
+  assert.match(runFail(['give', 'T1', 'lead@example.test']).error, /only its holder gives it away/);
+  run(['give', 'T1', 'lead@example.test'], greg);
+  st = loadPlan(root, id);
+  assert.deepEqual([st.tasks.T1.holder, st.tasks.T1.taken], ['lead@example.test', null], 'given back: nobody to tell');
+  // a team task taken up by a person: theirs to hold
+  assert.ok(humanAction(root, id, 'task-for', { task: 'T3', for: 'lead@example.test' }).ok);
+  assert.equal(loadPlan(root, id).tasks.T3.holder, 'lead@example.test');
+  // the coordinator's prompt: whose it is, with no list of people
+  const { coordinatorPrompt } = await import('../src/prompts.mjs');
+  const pr = coordinatorPrompt(st, 'new', 'hannibal-greg', 'greg@example.test');
+  assert.match(pr, /You work for greg \(greg@example\.test\)/);
+  assert.match(pr, /nobody's until someone takes it/);
+  assert.ok(!/ask greg what they want to take on/.test(pr), 'no allocation question');
+  assert.ok(!pr.includes('lead@example.test'), 'no list of the others');
+  assert.ok(!coordinatorPrompt({ ...st, shared: null }, 'new', 'lead', 'lead@example.test').includes('This plan is shared'));
+  // the skill's team part: named in a shared plan's prompt only; the skill itself says nothing of people
+  assert.match(pr, /skill\/atf\/team\.md \(the atf skill's team part\)/);
+  assert.ok(!coordinatorPrompt({ ...st, shared: null }, 'new', 'lead', 'lead@example.test').includes('team.md'));
+  const skill = fs.readFileSync(path.join(path.dirname(ATF), '..', 'skill', 'atf', 'SKILL.md'), 'utf8');
+  assert.ok(!/your person|--team\b|nobody's until/.test(skill), 'the solo skill has no team wording');
+  assert.ok(fs.existsSync(path.join(path.dirname(ATF), '..', 'skill', 'atf', 'team.md')));
+});
+
+test('the whole plan leaves out another person\'s conversation with their coordinator (its plan questions, replies)', async () => {
+  const { dir, run } = sandbox();
+  const root = path.join(dir, '.atf');
+  const id = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  const { transact, loadPlan } = await import('../src/store.mjs');
+  const { attentionOf, NO_LIVENESS } = await import('../src/attention.mjs');
+  transact(root, id, { id: 'lead', role: 'coordinator', person: 'lead@example.test' }, () => [{ type: 'plan.shared', data: { kind: 'test' } }]);
+  const gcfg = path.join(dir, 'greg.gitconfig');
+  fs.writeFileSync(gcfg, '[user]\n\temail = greg@example.test\n\tname = Greg\n');
+  run(['plan', 'note', 'Greg, which part do you take on?', '--kind', 'question', '--for', 'human'], { GIT_CONFIG_GLOBAL: gcfg, ATF_ACTOR: 'hannibal-greg' });
+  run(['add', 'Emails', '--for', 'greg@example.test', '--assign', 'greg@example.test']);
+  const a = attentionOf(NO_LIVENESS, { root, id, st: loadPlan(root, id), key: `${root}#${id}` });
+  assert.ok(!a.mine.some((x) => x.kind === 'coordinator-question'), 'not yours');
+  assert.ok(!a.others.some((x) => x.kind === 'coordinator-question'), "not the team's either");
+  assert.ok(a.others.some((x) => x.task === 'T1'), 'his work stays in view');
+});
+
+test('a plan with open questions for the team is not finished, its tasks all done or not', async () => {
+  const { dir, run } = sandbox();
+  const root = path.join(dir, '.atf');
+  const id = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  const { loadPlan } = await import('../src/store.mjs');
+  const { driverInbox } = await import('../src/core.mjs');
+  run(['add', 'Requirements']);
+  run(['start', 'T1']);
+  run(['done', 'T1', '-m', 'gathered']);
+  const q = run(['question', 'ask', 'Staff loans too?']).question.id;
+  run(['plan', 'ask', 'Close the plan?']); // its coordinator's to its person: does not hold it open
+  assert.ok(!driverInbox(loadPlan(root, id)).some((i) => i.kind === 'finished'), 'an open question: not finished');
+  run(['question', 'answer', q, 'no']);
+  assert.ok(driverInbox(loadPlan(root, id)).some((i) => i.kind === 'finished'));
+});
+
+test("a coordinator's focus: a task as its implementation plan (its parts, checkpoint, documents, questions), knowing the whole plan", async () => {
+  const { dir, run, runFail } = sandbox({ outline: true }); // Lea (lead@example.test), her coordinator `lead`
+  const root = path.join(dir, '.atf');
+  const id = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  const { transact, loadPlan } = await import('../src/store.mjs');
+  const { attentionFor } = await import('../src/core.mjs');
+  const { focusCoordinator } = await import('../src/launch.mjs');
+  const { coordinatorPrompt } = await import('../src/prompts.mjs');
+  transact(root, id, { id: 'lead', role: 'coordinator', person: 'lead@example.test' }, () => [{ type: 'plan.shared', data: { kind: 'test' } }]);
+  run(['add', 'Fees']); // T1: nobody's
+  run(['add', 'Emails', '--for', 'lead@example.test']); // T2: Lea's, her plan coordinator's
+  run(['take', 'T1', '--relay', 'I take the fees']);
+  const name = focusCoordinator(loadPlan(root, id), root, 'T1');
+  assert.equal(name, 'lead-t1');
+  const fc = { ATF_ACTOR: name, ATF_FOCUS: 'T1' };
+
+  // it shapes its task: parts (its holder's), then deeper; the plan too, when asked
+  run(['add', 'Fee table', '--parent', 'T1'], fc);
+  run(['add', 'Rates', '--parent', 'T1.1'], fc);
+  run(['add', 'Staff loans', '--desc', 'a new topic, found on the way'], fc); // T3: top level, nobody's
+  let st = loadPlan(root, id);
+  assert.deepEqual(['T1.1', 'T1.1.1', 'T3'].map((x) => st.tasks[x].holder), ['lead@example.test', 'lead@example.test', null]);
+  assert.equal(st.actors[name].focus, 'T1');
+
+  // its status: its task; --all: the whole plan
+  const s1 = execFileSync('node', [path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'bin', 'atf.mjs'), 'status'], { cwd: dir, env: { ...process.env, ATF_DIR: '', ATF_PLAN: '', NO_COLOR: '1', ATF_ROLE: 'coordinator', ...fc } }).toString();
+  assert.match(s1, /T1 Fees.*your focus/);
+  assert.ok(s1.includes('T1.1.1') && !s1.includes('Emails'), 'its subtree only');
+  assert.match(s1, /the plan: 3 top-level tasks/);
+
+  // its checkpoint is its task's; its documents folder too (promoted: the plan's)
+  run(['plan', 'checkpoint', 'rates waiting for the bursar'], fc);
+  st = loadPlan(root, id);
+  assert.deepEqual([st.tasks.T1.checkpoint?.message, st.checkpoint], ['rates waiting for the bursar', null]);
+  const docs = run(['plan', 'docs', '--path'], fc).dir;
+  assert.ok(docs.endsWith(path.join('docs', 'T1')));
+  fs.writeFileSync(path.join(docs, 'rates.md'), '# Rates\n');
+  run(['plan', 'docs', '--promote', 'rates.md'], fc);
+  assert.ok(fs.existsSync(path.join(path.dirname(docs), 'rates.md')) && !fs.existsSync(path.join(docs, 'rates.md')));
+
+  // its questions to its person: about its task
+  const q = run(['plan', 'ask', 'Which bursar?'], fc).question;
+  assert.deepEqual(q.links, [{ rel: 'raised-by', to: 'T1' }]);
+
+  // woken for its focus only; the plan's coordinator for the rest of its person's work
+  st = loadPlan(root, id);
+  const of = (actor, focus) => attentionFor(st, actor, 'coordinator', 'lead@example.test', focus).map((a) => a.task);
+  assert.ok(of(name, 'T1').includes('T1.1.1') && !of(name, 'T1').includes('T2'));
+  assert.ok(of('lead').includes('T2') && !of('lead').some((x) => x?.startsWith('T1')), "the plan's coordinator leaves T1 to its own");
+  // the person's words on the plan: for the plan's coordinator; on the task: for the task's
+  run(['plan', 'note', 'also think of staff'], { ATF_ACTOR: 'human', ATF_ROLE: '' });
+  run(['note', 'T1.1', 'rates from the bursar'], { ATF_ACTOR: 'human', ATF_ROLE: '' });
+  st = loadPlan(root, id);
+  const why = (actor, focus) => attentionFor(st, actor, 'coordinator', 'lead@example.test', focus).filter((a) => a.reason === 'human').map((a) => a.task);
+  assert.deepEqual(why(name, 'T1'), ['T1.1']);
+  assert.deepEqual(why('lead'), [null]);
+
+  // the prompt: its focus, the plan known
+  const pr = coordinatorPrompt(st, 'new', name, 'lead@example.test', 'T1');
+  assert.match(pr, /Your focus is T1 "Fees"/);
+  assert.match(pr, /ATF_FOCUS=T1/);
+  // started on another person's task: refused
+  const { launchCoordinator } = await import('../src/launch.mjs');
+  run(['add', 'Greg stuff', '--for', 'greg@example.test']);
+  assert.throws(() => launchCoordinator({ backend: { agents: () => new Map() }, root, planId: id, focus: 'T4', dryRun: true }), /T4 is greg's/);
+});
+
+test("a task's parts wait on its dependencies: ready once they are done", async () => {
+  const { dir, run, runFail } = sandbox({ outline: true });
+  const root = path.join(dir, '.atf');
+  const id = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  const { loadPlan } = await import('../src/store.mjs');
+  const { attentionFor } = await import('../src/core.mjs');
+  run(['add', 'Fee rules']); // T1
+  run(['add', 'Fee page', '--dep', 'T1']); // T2: waits on T1
+  run(['add', 'Layout', '--parent', 'T2']); // T2.1
+  run(['add', 'Totals', '--parent', 'T2', '--dep', 'T2.1']); // T2.2: on T2.1 (inside T2) and T1 (via T2)
+  run(['add', 'Rows', '--parent', 'T2.1']); // T2.1.1
+  let st = loadPlan(root, id);
+  assert.deepEqual([st.tasks['T2.1.1'].waiting_on, st.tasks['T2.1.1'].waiting_via], [['T1'], { T1: 'T2' }]);
+  assert.deepEqual([...st.tasks['T2.2'].waiting_on].sort(), ['T1', 'T2.1']);
+  assert.ok(!st.tasks['T2.1.1'].ready, 'not ready while T1 is open');
+  assert.ok(!attentionFor(st, 'lead', 'coordinator').some((a) => a.task === 'T2.1.1'), 'nothing to start');
+  assert.match(runFail(['start', 'T2.1.1'], { ATF_ACTOR: 'w', ATF_ROLE: 'subagent' }).error, /waits on T1/);
+  run(['start', 'T1']);
+  run(['done', 'T1', '-m', 'rules in']);
+  st = loadPlan(root, id);
+  assert.ok(st.tasks['T2.1.1'].ready);
+  assert.deepEqual(st.tasks['T2.2'].waiting_on, ['T2.1'], 'its own, inside T2, stays');
 });
 
 test('Shells (adapters/web/workspaces/shells): the layout of spaces, tabs and panes; the prefix key', async () => {

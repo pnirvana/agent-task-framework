@@ -1053,7 +1053,7 @@ function runMain({ root: initialRoot, popup = false, targetPane = null, spawnCmd
     coordinator: ['? input', 'yellow bold'],
     'your-review': ['◎ review', 'magenta bold'],
     question: ['⊘ question', 'red bold'],
-    'plan-question': ['? plan', 'red bold'],
+    'coordinator-question': ['? coordinator', 'red bold'],
     'plan-reply': ['↩ answered', 'cyan bold'],
     failed: ['✗ failed', 'red'],
     review: ['◎ review', 'magenta'],
@@ -1145,7 +1145,7 @@ function runMain({ root: initialRoot, popup = false, targetPane = null, spawnCmd
       return last ? last.trim() : it.kind === 'prompt' ? 'waits at a prompt in its terminal' : 'finished its turn and waits for your input';
     }
     if (it.kind === 'finished') return it.st.status_message || 'all tasks are finished: give it more work (r), or close the plan (c)';
-    if (it.kind === 'plan-question' || it.kind === 'plan-reply') return it.message;
+    if (it.kind === 'coordinator-question' || it.kind === 'plan-reply') return it.message;
     if (it.kind === 'no-coordinator') return `nothing gets decided or started: s resumes the coordinator${it.st.session ? ' (its last session)' : ''}, S starts a fresh one`;
     if (it.kind === 'stale') return it.message;
     return t?.last_message || it.message || '';
@@ -1163,7 +1163,7 @@ function runMain({ root: initialRoot, popup = false, targetPane = null, spawnCmd
             ? 'all tasks finished'
             : it.kind === 'no-coordinator'
               ? 'no coordinator is running'
-            : it.kind === 'plan-question'
+            : it.kind === 'coordinator-question'
               ? `${it.actor ?? 'the coordinator'} asks about the plan`
               : it.kind === 'plan-reply'
               ? `${it.actor ?? 'the coordinator'} answered you`
@@ -1573,7 +1573,7 @@ function runMain({ root: initialRoot, popup = false, targetPane = null, spawnCmd
       if (r.kind === 'no-coordinator') k.push('s resume coordinator', 'S fresh coordinator', '⏎ open plan');
       else {
         if (r.kind === 'plan-reply') k.push('a seen');
-        k.push('⏎ open plan', r.kind === 'plan-question' ? 'r answer' : 'r note');
+        k.push('⏎ open plan', r.kind === 'coordinator-question' ? 'r answer' : 'r note');
         if (r.st.docs?.length) k.push('o docs');
         k.push('s coordinator');
       }
@@ -1586,7 +1586,7 @@ function runMain({ root: initialRoot, popup = false, targetPane = null, spawnCmd
       if (t.owner) k.push('g agent');
       k.push('s coordinator', '⏎ details');
     }
-    if (r.type !== 'plan' && r.kind !== 'plan-question') k.push('N plan note');
+    if (r.type !== 'plan' && r.kind !== 'coordinator-question') k.push('N plan note');
     if (ui.rows.overview.length > 1) k.push('! Y F { } sections  [ ] plans');
     return k.join('  ') + '  ? help  esc ' + (ui.scope.level === 'all' ? 'quit' : 'back');
   }

@@ -128,6 +128,8 @@ export function createWorkspaces(ctx) {
       slide.classList.remove('on');
       if (needs.parentNode !== home) home.prepend(needs);
     }
+    // (the lens, in the top bar, applies to it: shown while it is open)
+    document.body.classList.toggle('needs-slide', slide.classList.contains('on'));
     ctx.onNeeds?.();
   }
 

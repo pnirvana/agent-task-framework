@@ -1,0 +1,259 @@
+// A directory per task (docs/team-plans.md): a task someone implements gets a folder of its
+// own in the plan's project folder, with a worktree per repository it touches and one
+// branch for the task in all of them. The log records the folder's name, the branch and the
+// repositories by remote URL (task.workspace), never a path: each devpod resolves it
+// against its own project folder (where the plan lives there), and rebuilds it from its
+// own clones and the pushed branch.
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const git = (cwd, args, opts = {}) => execFileSync('git', ['-C', cwd, ...args], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, ...opts }).toString().trim();
+const tryGit = (cwd, args) => {
+  try {
+    return git(cwd, args);
+  } catch {
+    return null;
+  }
+};
+
+/** The folder's name for a task: its id and a short form of its title (T3-cancellation-fees). */
+export function workspaceName(t) {
+  const slug = String(t.title ?? '')
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .split('-')
+    .filter(Boolean)
+    .slice(0, 4)
+    .join('-')
+    .slice(0, 32)
+    .replace(/-+$/, '');
+  return slug ? `${t.id}-${slug}` : t.id;
+}
+/** The task's branch: the same in every repository it touches. */
+export const workspaceBranch = (planId, t) => `atf/${planId}/${t.id}`;
+
+/** A remote URL in a form to compare (git@host:a/b.git and https://host/a/b are one). */
+export function sameRepo(url) {
+  return String(url ?? '')
+    .trim()
+    .replace(/\.git\/?$/, '')
+    .replace(/^[a-z+]+:\/\//i, '')
+    .replace(/^[^@/]+@/, '')
+    .replace(':', '/')
+    .replace(/\/+$/, '')
+    .toLowerCase();
+}
+
+/** A local repository: {top, url, name}; null when `dir` is not in one (or it has no origin). */
+export function repoInfo(dir) {
+  const top = tryGit(dir, ['rev-parse', '--show-toplevel']);
+  if (!top) return null;
+  const url = tryGit(top, ['remote', 'get-url', 'origin']);
+  return { top, url, name: path.basename(sameRepo(url) || top) };
+}
+
+/** The task directory on this devpod (whether it exists or not). */
+export const workspaceDir = (root, ws) => path.join(path.dirname(root), ws.name);
+
+/** The nearest task up the tree (itself first) with a directory: {task, ...workspace} or null. */
+export function workspaceOf(plan, taskId) {
+  const t = plan.tasks[taskId];
+  if (!t) return null;
+  for (const id of [...(t.path ?? []), t.id].reverse()) { // (path: its ancestors, not itself)
+    const ws = plan.tasks[id]?.workspace;
+    if (ws) return { task: id, ...ws };
+  }
+  return null;
+}
+
+/** Clones of the repository `url` in the project folder (two levels deep), the first is used. */
+export function findClone(projDir, url) {
+  const want = sameRepo(url);
+  const out = [];
+  const look = (dir, depth) => {
+    let names = [];
+    try {
+      names = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of names) {
+      if (!e.isDirectory() || e.name.startsWith('.') || e.name === 'node_modules') continue;
+      const d = path.join(dir, e.name);
+      if (fs.existsSync(path.join(d, '.git'))) {
+        if (sameRepo(tryGit(d, ['remote', 'get-url', 'origin'])) === want) out.push(d);
+      } else if (depth > 1) look(d, depth - 1);
+    }
+  };
+  look(projDir, 2);
+  return out;
+}
+
+/**
+ * Make (or complete) a task's directory: a worktree per repository on the task's branch.
+ * `repos`: local repositories to add (paths: any clone of it on this devpod); the recorded
+ * ones missing here are rebuilt from a clone in the project folder. Returns {dir, made:
+ * [{name, at, how}], missing: [{name, url}], record: {name, branch, repos}}; `record` is
+ * what the log keeps.
+ */
+export function makeWorkspace({ root, planId, task, recorded = null, repos = [], branch = null, base = null }) {
+  const name = recorded?.name ?? workspaceName(task);
+  branch = recorded?.branch ?? branch ?? workspaceBranch(planId, task);
+  const dir = workspaceDir(root, { name });
+  const projDir = path.dirname(root);
+  const want = new Map((recorded?.repos ?? []).map((r) => [sameRepo(r.url), { ...r, source: null }]));
+  for (const p of repos) {
+    const info = repoInfo(path.resolve(p));
+    if (!info) throw new Error(`not a git repository: ${p}`);
+    if (!info.url) throw new Error(`${info.top} has no remote "origin": a task's repositories are recorded by their URL (git remote add origin …)`);
+    const key = sameRepo(info.url);
+    want.set(key, { name: want.get(key)?.name ?? info.name, url: info.url, source: info.top });
+  }
+  const made = [];
+  const missing = [];
+  for (const r of want.values()) {
+    const at = path.join(dir, r.name);
+    if (fs.existsSync(at)) {
+      made.push({ name: r.name, at, how: 'there' });
+      continue;
+    }
+    const source = r.source ?? findClone(projDir, r.url)[0];
+    if (!source) {
+      missing.push({ name: r.name, url: r.url });
+      continue;
+    }
+    fs.mkdirSync(dir, { recursive: true });
+    const local = tryGit(source, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]);
+    if (local) {
+      git(source, ['worktree', 'add', at, branch]);
+      made.push({ name: r.name, at, how: 'its branch' });
+      continue;
+    }
+    // pushed by whoever worked on it before (another devpod): carried on from there
+    tryGit(source, ['fetch', '--quiet', 'origin', `${branch}:refs/remotes/origin/${branch}`]);
+    if (tryGit(source, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`])) {
+      git(source, ['worktree', 'add', '--track', '-b', branch, at, `origin/${branch}`]);
+      made.push({ name: r.name, at, how: 'the pushed branch' });
+      continue;
+    }
+    git(source, ['worktree', 'add', '-b', branch, at, ...(base ? [base] : [])]);
+    made.push({ name: r.name, at, how: `a new branch from ${base ?? tryGit(source, ['rev-parse', '--abbrev-ref', 'HEAD']) ?? 'HEAD'}` });
+  }
+  const record = { name, branch, repos: [...want.values()].map(({ name: n, url }) => ({ name: n, url })) };
+  return { dir, made, missing, record };
+}
+
+/**
+ * The plan's task directories as the coordinator sees them: [{task, title, status, name,
+ * branch, repos, person, here}], and repositories that more than one open task changes:
+ * [{repo, tasks: [{task, person}]}].
+ */
+export function workspacesOf(plan, root = null) {
+  const TERMINAL = new Set(['done', 'cancelled', 'failed']);
+  const list = [];
+  for (const id of plan.order) {
+    const t = plan.tasks[id];
+    if (!t.workspace) continue;
+    list.push({ task: id, title: t.title, status: t.status, ...t.workspace, here: root ? fs.existsSync(workspaceDir(root, t.workspace)) : null });
+  }
+  const byRepo = new Map();
+  for (const w of list) {
+    if (TERMINAL.has(w.status)) continue;
+    for (const r of w.repos) {
+      const k = sameRepo(r.url);
+      byRepo.set(k, [...(byRepo.get(k) ?? []), { task: w.task, person: w.person ?? null, repo: r.name }]);
+    }
+  }
+  const shared = [...byRepo.values()].filter((x) => x.length > 1).map((x) => ({ repo: x[0].repo, tasks: x.map(({ task, person }) => ({ task, person })) }));
+  return { list, shared };
+}
+
+// ---- the plan's repositories (docs/team-plans.md, Repositories): where its tasks worked
+
+const localCache = new Map(); // project folder -> {at, urls: Set(sameRepo)}
+/** The repositories on this devpod in the project folder (two levels deep, task directories included), as sameRepo keys. */
+export function localRepos(projDir) {
+  const hit = localCache.get(projDir);
+  if (hit && Date.now() - hit.at < 30_000) return hit.urls;
+  const urls = new Set();
+  const add = (d) => {
+    const u = tryGit(d, ['remote', 'get-url', 'origin']);
+    if (u) urls.add(sameRepo(u));
+  };
+  if (fs.existsSync(path.join(projDir, '.git'))) add(projDir);
+  const look = (dir, depth) => {
+    let names = [];
+    try {
+      names = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of names) {
+      if (!e.isDirectory() || e.name.startsWith('.') || e.name === 'node_modules') continue;
+      const d = path.join(dir, e.name);
+      if (fs.existsSync(path.join(d, '.git'))) add(d);
+      else if (depth > 1) look(d, depth - 1);
+    }
+  };
+  look(projDir, 2);
+  localCache.set(projDir, { at: Date.now(), urls });
+  return urls;
+}
+
+/**
+ * The repositories the plan's tasks worked in: [{key, name, url, path, changed, tasks:
+ * [{task, title, status, person, branch, how}], here}], changed ones first. A task worked
+ * in one when its snapshots differ there (how: 'changed'), or it has a task directory with
+ * it (how: 'directory': its work not ended yet, or nothing changed). A task still at work
+ * without a directory is known once it leaves in_progress. `root`: this devpod's `.atf`,
+ * for `here` (a clone of it in the project folder).
+ */
+export function repositoriesOf(plan, root = null) {
+  const repos = new Map();
+  const keyOf = (r) => (r.url ? sameRepo(r.url) : `path:${r.path}`);
+  const entry = (r) => {
+    const key = keyOf(r);
+    let e = repos.get(key);
+    if (!e) repos.set(key, (e = { key, name: r.url ? path.basename(sameRepo(r.url)) : r.name ?? (r.path === '.' ? 'the project folder' : r.path), url: r.url ?? null, path: r.path ?? null, changed: false, tasks: [] }));
+    return e;
+  };
+  const note = (e, t, how, branch = null) => {
+    const had = e.tasks.find((x) => x.task === t.id);
+    if (had) {
+      if (how === 'changed') had.how = 'changed';
+      had.branch ??= branch;
+    } else e.tasks.push({ task: t.id, title: t.title, status: t.status, person: t.holder ?? t.workspace?.person ?? t.owner_person ?? null, branch, how });
+    if (how === 'changed') e.changed = true;
+  };
+  for (const id of plan.order) {
+    const t = plan.tasks[id];
+    if (t.workspace) for (const r of t.workspace.repos ?? []) note(entry(r), t, 'directory', t.workspace.branch);
+    const { start, end } = t.snapshots ?? {};
+    if (!end) continue; // still at work (or never started)
+    const before = new Map((start?.repos ?? []).map((r) => [keyOf(r), r]));
+    for (const r of end.repos ?? []) {
+      const s = before.get(keyOf(r));
+      // there, untouched: the same commit checked out and the same files (the tree; older
+      // snapshots have none: the same commit only)
+      if (s && s.head === r.head && (s.tree && r.tree ? s.tree === r.tree : true)) continue;
+      note(entry(r), t, 'changed', workspaceOf(plan, id)?.branch ?? null);
+    }
+  }
+  const projDir = root ? path.dirname(root) : null;
+  const here = projDir ? localRepos(projDir) : null;
+  return [...repos.values()]
+    .map((e) => ({ ...e, here: !here ? null : e.url ? here.has(e.key) : fs.existsSync(path.resolve(projDir, e.path ?? '.')) }))
+    .sort((a, b) => b.changed - a.changed || b.tasks.length - a.tasks.length || a.name.localeCompare(b.name));
+}
+
+/** The repositories a task worked in, its parts' included (as repositoriesOf, with only its own tasks). */
+export function taskRepositories(plan, taskId, root = null, all = repositoriesOf(plan, root)) {
+  const mine = (id) => id === taskId || (plan.tasks[id]?.path ?? []).includes(taskId);
+  return all
+    .map((r) => ({ ...r, tasks: r.tasks.filter((x) => mine(x.task)) }))
+    .filter((r) => r.tasks.length)
+    .map((r) => ({ ...r, changed: r.tasks.some((x) => x.how === 'changed') }));
+}

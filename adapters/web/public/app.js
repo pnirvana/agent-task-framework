@@ -8,7 +8,7 @@
 // Data: /api/overview (projects, open plans with their state, what needs you, live
 // glances, health, agents), loaded again when /api/stream says something changed. Writes:
 // /api/action as the human, /api/coordinator.
-import { $, h, ago, first, mdPlain, store, toast, api, q, menu, closeMenu, pressing, afterPress } from './util.js';
+import { $, h, ago, first, mdPlain, store, toast, api, q, menu, closeMenu, pressing, afterPress, docName } from './util.js';
 import { createTerms } from './terms.js';
 import { createDrawer } from './drawer.js';
 import { initPages, renderTab, compose, STATUS_ICON, runGlyph, runClass } from './pages.js';
@@ -29,7 +29,12 @@ const NEED = {
   coordinator: ['?', 'the coordinator waits for you'],
   'your-review': ['◎', 'for you to review'],
   question: ['⊘', 'a question for you'],
-  'plan-question': ['?', 'a question about the plan'],
+  'coordinator-question': ['?', 'your coordinator asks you'],
+  'plan-question': ['?', 'a plan question for you'],
+  taken: ['⇄', 'taken over by someone else'],
+  'team-task': ['□', 'a task for the team: a person’s to do, nobody’s yet'],
+  conflict: ['⇄', 'changed by two people at once, out of sync'],
+  held: ['⚠', 'not shared with the team: it may hold a secret'],
   'plan-reply': ['↩', 'the coordinator answered you'],
   failed: ['✗', 'failed'],
   review: ['◎', 'for the coordinator to review'],
@@ -38,7 +43,7 @@ const NEED = {
   'your-task': ['☐', 'your task'],
 };
 const RANK = Object.fromEntries(Object.keys(NEED).map((k, i) => [k, i]));
-const QUEUED = { permission: 'asks the coordinator for permission', review: 'waits for the coordinator’s review', question: 'a question for the coordinator', failed: 'failed: for the coordinator', stale: 'its agent idles', 'plan-question': 'a question for the coordinator' };
+const QUEUED = { permission: 'asks the coordinator for permission', review: 'waits for the coordinator’s review', question: 'a question for the coordinator', failed: 'failed: for the coordinator', stale: 'its agent idles', 'coordinator-question': 'a question for the coordinator' };
 const STEP = { done: '✓', in_progress: '▶', failed: '✗', skipped: '–', todo: '○' };
 
 // ---------------------------------------------------------------- state
@@ -65,12 +70,31 @@ const S = {
  * Your tasks, In flight, Plans and the terminals show that plan; the top bar still counts
  * what needs you in the others, so nothing waits unseen.
  */
-S.focus = new URLSearchParams(location.search).get('focus') || null;
+// (?focus=<plan>/<task>: one task you coordinate in it, its card alone, as a plan of its own)
+[S.focus = null, S.focusTask = null] = (new URLSearchParams(location.search).get('focus') || '').split('/').map((x) => x || null);
 const inFocus = (p) => !S.focus || p.id === S.focus;
-function setFocus(p) {
+function setFocus(p, tid = null) {
   S.focus = p ? p.id : null;
+  S.focusTask = p ? tid : null;
   const u = new URL(location.href);
-  p ? u.searchParams.set('focus', p.id) : u.searchParams.delete('focus');
+  p ? u.searchParams.set('focus', tid ? `${p.id}/${tid}` : p.id) : u.searchParams.delete('focus');
+  history.replaceState(history.state, '', u);
+  render();
+}
+/**
+ * The lens: how much of each plan shows. Mine (the default): what needs you. Whole plan:
+ * everything open on it, by whom it waits for (you, each other person, nobody yet, the
+ * coordinator): others' items to read, nobody's questions to take up. ?lens=plan keeps a
+ * browser tab on it; V switches.
+ */
+S.lens = new URLSearchParams(location.search).get('lens') === 'plan' ? 'plan' : 'mine';
+/** Team mode (src/team.mjs): off, the cockpit is one person's: no lens, no sharing, no "who you are". */
+const teamOn = () => !!S.ov?.team;
+function setLens(l = S.lens === 'plan' ? 'mine' : 'plan') {
+  if (!teamOn()) l = 'mine';
+  S.lens = l;
+  const u = new URL(location.href);
+  l === 'plan' ? u.searchParams.set('lens', 'plan') : u.searchParams.delete('lens');
   history.replaceState(history.state, '', u);
   render();
 }
@@ -214,7 +238,50 @@ function resetLayout() {
   location.reload();
 }
 /** New plan (in the details): where it goes, how it starts. */
-const openNewPlan = () => drawer.open({ key: 'newplan', kind: 'newplan' });
+function openNewPlan(how = null) {
+  drawer.open({ key: 'newplan', kind: 'newplan', ...(how ? { how } : {}) });
+  // open already (what you typed kept): the start asked for, chosen
+  const v = drawer.current();
+  if (how && v?.kind === 'newplan' && v.rt?.f && v.rt.f.how !== how) {
+    v.rt.f.how = how;
+    v.rt.stale = true;
+    drawer.refresh((x) => x.key === v.key);
+  }
+}
+/**
+ * Who `id` is, as you read it: `human` is the writer's person (docs/team-plans.md): you, or
+ * on a shared plan someone else's (`person`); an email: you, or their name.
+ */
+function whoOf(p, id, person = null) {
+  const tm = p?.team ?? {};
+  const name = (e) => (e && e !== tm.me ? tm.names?.[e] ?? String(e).split('@')[0] : 'you');
+  if (id === (S.ov?.human ?? 'human')) return person ? name(person) : 'you';
+  if (typeof id === 'string' && id.includes('@')) return name(id);
+  // a coordinator or agent of another person (a shared plan): with their name (hannibal · lea)
+  const theirs = person ?? tm.persons?.[id];
+  if (id && theirs && tm.me && theirs !== tm.me && Object.keys(tm.names ?? {}).length > 1) return `${id} · ${name(theirs)}`;
+  return id;
+}
+/** Asking to share: the plan page, its Share card open (sharing is not undone: said there first). */
+let shareAsked = null;
+function askShare(p) {
+  shareAsked = p.key;
+  openPlan(p);
+  refreshTab({ key: `plan#${p.key}` });
+}
+/** Share a private plan with the team (as `atf plan share`). */
+async function sharePlan(p) {
+  shareAsked = null;
+  toast('sharing…');
+  try {
+    const r = await api('share', { root: p.root, plan: p.id });
+    if (!r.ok) return toast(r.message || 'it did not work', true);
+    toast(`shared: ${r.pushed} events pushed${r.copied?.length ? `, ${r.copied.length} documents copied into its folder` : ''}${r.missing?.length ? ` (not found: ${r.missing.join(', ')})` : ''}`);
+    await freshLoad();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
 /** Settings (in the details): `scope` browser | user | herdr | project (`root`: the project's). */
 function openSettings(scope = 'user', root = null) {
   if (scope === 'project' && !root) root = currentPlan()?.root ?? projects()[0]?.root ?? null;
@@ -242,6 +309,7 @@ function focusMenu(p = currentPlan(), anchor = null) {
     { key: 'F', label: focused ? 'Show all plans again' : 'Focus here: only this plan shows', run: () => setFocus(focused ? null : p) },
     { key: 't', label: 'In a new browser tab, focused', run: () => planInTab(p) },
     { key: 'w', label: 'In a new window, focused (a second screen)', run: () => planInTab(p, true) },
+    ...(teamOn() && p.team && !p.team.shared && p.open ? [{ key: 's', label: 'Share with your team…', run: () => askShare(p) }] : []),
   ];
   const done = () => (closeMenu(), document.removeEventListener('keydown', onKey, true), removeEventListener('pointerdown', onAway, true));
   const onKey = (e) => {
@@ -488,6 +556,7 @@ function headOf(v) {
   if (v.kind === 'need') crumbs.push({ label: NEED_TITLE[v.snap?.kind] ?? 'Needs you' });
   if (v.kind === 'file') crumbs.push({ label: v.path });
   if (v.kind === 'diff' && v.file) crumbs.push({ label: v.file });
+  if (v.kind === 'docvers') crumbs.push({ label: `${v.path} · versions` });
   if (crumbs.length > 1) crumbs[crumbs.length - 1].run = null;
   let tabs = [];
   if (v.kind === 'need')
@@ -556,7 +625,7 @@ const wsPanels = [];
 const wsKeyHooks = new Map(); // workspace -> fn(e): atf.onKey (its prefix key: in its terminals, and on the page while it is shown)
 const wsSettingsFns = []; // {ws, fn}: atf.on('settings', fn) // panels workspaces declared, for the rail: {ws, id, label, svg|icon, shown(), toggle(), badge?()}
 // the frame's own keys: a workspace cannot take them
-const FRAME_KEYS = new Set(['n', 'F', 'f', 'C', 'g', ',', '?', '>', 's', 'S', 'N', 'm', 'c', 'a', 'x', 'r', 'L', 'd', 'o', '[', ']', 'Escape']);
+const FRAME_KEYS = new Set(['n', 'F', 'V', 'f', 'C', 'g', ',', '?', '>', 's', 'S', 'N', 'm', 'c', 'a', 'x', 'r', 'L', 'd', 'o', '[', ']', 'Escape']);
 const ws = createWorkspaces({
   onSwitch: () => (render(), terms.refit()),
   // the terminal panel as it was left in that workspace (docs/shells-design.md §1)
@@ -728,7 +797,9 @@ if (ws.solo()) document.body.classList.add('solo'); // (before anything draws: n
 
 // ---------------------------------------------------------------- actions
 const agentOf = (p, actor) => (actor ? (p.agents || []).find((a) => !a.exited && (a.actor === actor || a.name === actor)) : null);
-const coordAgentOf = (p) => (p.agents || []).find((a) => a.role === 'coordinator' && !a.exited);
+// the plan's coordinator (not one with a focus: a task's); focusAgentOf: task `tid`'s
+const coordAgentOf = (p) => (p.agents || []).find((a) => a.role === 'coordinator' && !a.focus && !a.exited);
+const focusAgentOf = (p, tid) => (p.agents || []).find((a) => a.role === 'coordinator' && a.focus === tid && !a.exited);
 async function act(action, p, task, message, status, id, more = {}) {
   if (S.busy) return false;
   S.busy = true;
@@ -801,16 +872,16 @@ function coordinatorDialog(p, fresh) {
   });
 }
 
-async function coordinator(p, fresh) {
+async function coordinator(p, fresh, focus = null) {
   const how = await coordinatorDialog(p, fresh);
   if (!how) return false;
-  toast(fresh ? 'asking the coordinator for a checkpoint, then starting a new one… (up to a few minutes)' : 'starting the coordinator…');
+  toast(fresh ? 'asking the coordinator for a checkpoint, then starting a new one… (up to a few minutes)' : focus ? `starting a coordinator for ${focus}…` : 'starting the coordinator…');
   try {
-    const r = await api('coordinator', { root: p.root, plan: p.id, fresh, ...how });
-    toast(r.ok ? (/running/.test(r.message) ? 'the coordinator is already running' : `coordinator ${fresh ? 'replaced' : 'started'}`) : r.message.split('\n').pop(), !r.ok);
+    const r = await api('coordinator', { root: p.root, plan: p.id, fresh, ...how, ...(focus ? { focus } : {}) });
+    toast(r.ok ? (/running/.test(r.message) ? 'the coordinator is already running' : `coordinator ${fresh ? 'replaced' : 'started'}${focus ? ` for ${focus}` : ''}`) : r.message.split('\n').pop(), !r.ok);
     await load();
     const np = planByKey(p.key);
-    const c = np && coordAgentOf(np);
+    const c = np && (focus ? focusAgentOf(np, focus) : coordAgentOf(np));
     if (c) showTerminal(c.handle, false);
     return r.ok;
   } catch (e) {
@@ -919,12 +990,21 @@ const shellState = (sh) => (sh.exited ? `exited${sh.code != null ? ` (${sh.code}
 function termGroups() {
   const groups = planOrder({ withPaused: true }).filter((p) => !paused(p) || S.focus === p.id || (p.agents || []).some((a) => !a.exited) || shells().some((x) => x.pk === p.key)).map((p) => {
     const agents = (p.agents || []).filter((a) => !a.exited);
-    const coord = agents.find((a) => a.role === 'coordinator');
+    const coord = agents.find((a) => a.role === 'coordinator' && !a.focus);
+    // the tasks you coordinate: a group each (its coordinator, its agents), under the plan's
+    const fs = focusesOf(p);
+    const unitOfA = (a) => (a.role === 'coordinator' ? (fs.includes(a.focus) ? a.focus : null) : a.task ? unitOf(p, a.task, fs) : null);
     const items = [coord ? { id: coord.handle, a: coord } : { id: `ph#${p.key}`, a: null }];
-    for (const a of agents.filter((x) => x.role !== 'coordinator')) items.push({ id: a.handle, a });
+    for (const a of agents.filter((x) => x.role === 'coordinator' && x.focus && !unitOfA(x))) items.push({ id: a.handle, a });
+    for (const a of agents.filter((x) => x.role !== 'coordinator' && !unitOfA(x))) items.push({ id: a.handle, a });
     for (const sh of shells().filter((x) => x.pk === p.key)) items.push(shellItem(sh));
-    return { p, items };
-  });
+    const units = fs.map((tid) => {
+      const fc = agents.find((a) => a.role === 'coordinator' && a.focus === tid);
+      return { p, unit: tid, items: [fc ? { id: fc.handle, a: fc } : { id: `ph#${p.key}#${tid}`, a: null }, ...agents.filter((a) => a.role !== 'coordinator' && unitOfA(a) === tid).map((a) => ({ id: a.handle, a }))] };
+    });
+    if (S.focusTask && S.focus === p.id) return units.filter((g) => g.unit === S.focusTask);
+    return [{ p, items }, ...units];
+  }).flat();
   const keys = new Set(openPlans().map((p) => p.key)); // (a plan out of focus keeps its shells)
   const own = shells().filter((x) => !x.pk || !keys.has(x.pk));
   // coordinators started for a new plan that does not exist yet (New plan › Talk it through)
@@ -934,7 +1014,7 @@ function termGroups() {
   return groups;
 }
 /** What a terminal is, in words: the coordinator, the task its agent works on, or a shell and its folder. */
-const termLabel = (x, p) => (x.draft ? `New plan · ${x.draft.dir.split('/').pop()}` : x.sh ? `${x.sh.name[0].toUpperCase()}${x.sh.name.slice(1)} · ${p ? x.sh.cwd.split('/').pop() : shortPath(x.sh.cwd)}` : !x.a || x.a.role === 'coordinator' ? 'Coordinator' : x.a.task ? `${x.a.task} ${p.st.tasks[x.a.task]?.title ?? ''}` : x.a.name);
+const termLabel = (x, p) => (x.unit && (!x.a || x.a.role === 'coordinator') ? 'Coordinator' : x.draft ? `New plan · ${x.draft.dir.split('/').pop()}` : x.sh ? `${x.sh.name[0].toUpperCase()}${x.sh.name.slice(1)} · ${p ? x.sh.cwd.split('/').pop() : shortPath(x.sh.cwd)}` : x.a?.role === 'coordinator' && x.a.focus ? `Coordinator · ${x.a.focus} ${p?.st.tasks[x.a.focus]?.title ?? ''}` : !x.a || x.a.role === 'coordinator' ? 'Coordinator' : x.a.task ? `${x.a.task} ${p.st.tasks[x.a.task]?.title ?? ''}` : x.a.name);
 /**
  * The terminals for a workspace (atf.terminals(), Shells): the panel's groups, each
  * {plan: {key, title, colour, project, needs} | null, kind: 'plan' | 'drafts' | 'shells', items}, an
@@ -984,7 +1064,7 @@ async function closeShell(sh) {
  */
 function renderTerminals() {
   const groups = termGroups();
-  const items = groups.flatMap((g) => g.items.map((x) => ({ ...x, p: g.p })));
+  const items = groups.flatMap((g) => g.items.map((x) => ({ ...x, p: g.p, unit: g.unit ?? null })));
   terms.keep(new Set([...allAgents().filter((a) => !a.exited).map((a) => a.handle), ...shells().map((x) => x.id), ...(S.ov?.drafts ?? []).map((a) => a.handle)]));
   if (!items.some((x) => x.id === S.pane)) {
     // an editor (Files' Edit) closed: back to what was shown before it (through editors closed too)
@@ -1000,8 +1080,10 @@ function renderTerminals() {
     ...groups.map((g) =>
       h(
         'div',
-        { class: `tl-grp${g.p ? '' : ' shells'}`, style: g.p ? `--pc:${colourOf(g.p)}` : '' },
-        g.p
+        { class: `tl-grp${g.p ? '' : ' shells'}${g.unit ? ' unit' : ''}`, style: g.p ? `--pc:${colourOf(g.p)}` : '' },
+        g.unit
+          ? h('div', { class: 'tl-h tl-unit', title: `${g.unit} ${g.p.st.tasks[g.unit]?.title ?? ''}: a task you coordinate in ${planTitle(g.p)} · open it`, onclick: () => openTask(g.p, g.unit) }, h('span', { class: 'mk' }), h('span', { class: 'sup' }, `${planTitle(g.p)} ›`), h('span', { class: 'tid' }, g.unit), h('span', { class: 'pname' }, g.p.st.tasks[g.unit]?.title ?? ''))
+          : g.p
           ? h('div', { class: 'tl-h', title: `${planTitle(g.p)} · ${g.p.project.name} · open the plan`, onclick: () => openPlan(g.p) }, h('span', { class: 'mk' }), h('span', { class: 'pname' }, planTitle(g.p)), plus(`a new shell in ${shortPath(g.p.project.dir)}`, () => newShell(g.p)))
           : g.drafts
             ? h('div', { class: 'tl-h', title: 'coordinators talking a new plan through with you: the plan shows once they create it' }, h('span', { class: 'pname' }, 'New plans'), plus('another new plan', () => openNewPlan()))
@@ -1011,7 +1093,7 @@ function renderTerminals() {
             'div',
             { class: `tl-item${x.id === S.pane ? ' on' : ''}${x.a ? '' : ' off'}${x.sh ? ' sh' : ''}`, title: x.sh ? `${x.sh.name} · ${x.sh.cwd} · ${shellState(x.sh)}` : x.a ? `${x.a.name} · ${x.a.kind ?? ''}${x.a.herdr ? ` · herdr pane ${x.a.handle.slice(6)}` : ''} · ${x.a.status} ${ago(x.a.since)}` : 'no coordinator runs this plan', onclick: () => showTerminal(x.id, !!x.a && !x.a.exited) },
             h('span', { class: `dot ${x.a?.status ?? 'off'}` }),
-            h('span', { class: 'l' }, termLabel(x, g.p)),
+            h('span', { class: 'l' }, termLabel({ ...x, unit: g.unit }, g.p)),
             x.sh ? h('span', { class: 'who' }, x.sh.fg ? h('span', { class: 'fg' }, x.sh.fg) : '', h('button', { class: 'icon tl-x', title: x.sh.exited ? 'remove it' : 'end this shell', onclick: (e) => (e.stopPropagation(), closeShell(x.sh)) }, '×')) : h('span', { class: 'who' }, x.a ? [x.a.name, x.a.herdr ? h('span', { class: 'hd', title: 'runs in a herdr pane: mirrored here (herdr keeps its size)' }, ' herdr') : ''] : g.p.coordinator?.away ? 'elsewhere' : 'not running'),
           ),
         ),
@@ -1024,13 +1106,24 @@ function renderTerminals() {
   const body = $('#tbody');
   let ph = body.querySelector(':scope > .placeholder');
   const sep = () => h('span', { class: 'sep' }, '›');
+  // a task you coordinate: its crumb after the plan's
+  const unitCrumb = (y) => (y?.unit && y.p ? [h('span', { class: 'click', title: 'open the task', onclick: () => openTask(y.p, y.unit) }, `${y.unit} ${y.p.st.tasks[y.unit]?.title ?? ''}`), sep()] : []);
+  if (x && !x.a && x.unit) {
+    terms.clear(body);
+    setTermPlan(x.p);
+    head.replaceChildren(h('span', { class: 'pchip click', title: `the plan ${planTitle(x.p)} · open it`, onclick: () => openPlan(x.p) }, planTitle(x.p)), sep(), ...unitCrumb(x), h('b', {}, 'Coordinator'), h('span', { class: 'dim' }, '  not running'));
+    if (!ph) body.append((ph = h('div', { class: 'placeholder' })));
+    ph.replaceChildren(h('div', {}, `No coordinator runs for ${x.unit}.`), h('div', {}, h('button', { class: 'btn primary', onclick: () => coordinator(x.p, false, x.unit) }, 'Start coordinator')));
+    ph.style.display = '';
+    return;
+  }
   if (!x || !x.a) {
     terms.clear(body);
     const p = x?.p;
     setTermPlan(p);
     head.replaceChildren(...(p ? [h('span', { class: 'pchip click', title: `the plan ${planTitle(p)} · ${p.project?.name ?? ''} · open it`, onclick: () => openPlan(p) }, planTitle(p)), sep(), h('b', {}, 'Coordinator'), h('span', { class: 'dim' }, '  not running')] : ['No terminal']));
     if (!ph) body.append((ph = h('div', { class: 'placeholder' })));
-    const exited = p?.agents?.find((a) => a.role === 'coordinator' && a.exited);
+    const exited = p?.agents?.find((a) => a.role === 'coordinator' && !a.focus && a.exited);
     ph.replaceChildren(
       ...(p
         ? [h('div', {}, p.coordinator?.away ? `${p.coordinator.id} runs elsewhere (herdr, another machine).` : exited ? `The coordinator’s session ended (exit ${exited.code}).` : 'No coordinator runs for this plan.'), p.coordinator?.away ? '' : h('div', {}, h('button', { class: 'btn primary', onclick: () => coordinator(p, false) }, 'Start coordinator'))]
@@ -1060,6 +1153,7 @@ function renderTerminals() {
   head.replaceChildren(
     h('span', { class: 'pchip click', title: `the plan ${planTitle(x.p)} · ${x.p.project?.name ?? ''} · open it`, onclick: () => openPlan(x.p) }, planTitle(x.p)),
     sep(),
+    ...unitCrumb(x),
     x.a.task ? h('b', { class: 'click', title: 'open the task', onclick: () => openTask(x.p, x.a.task) }, termLabel(x, x.p)) : h('b', {}, termLabel(x, x.p)),
     h('span', { class: 'dim' }, `   ${x.a.name}${x.a.kind ? ` · ${x.a.kind}` : ''} · `),
     h('span', { class: `dot ${x.a.status}` }),
@@ -1252,18 +1346,26 @@ function renderSummary() {
   document.title = n ? `(${n}) ${what}` : what;
   const fp = S.focus ? all.find((p) => p.id === S.focus) ?? null : null;
   const vis = all.filter(inFocus);
-  const here = vis.reduce((a, p) => a + needsOf(p), 0);
-  const others = all.filter((p) => !inFocus(p) && needsOf(p));
-  const running = vis.reduce((a, p) => a + currentWork(p.st).length, 0);
+  // focused on a task you coordinate: what is its, here; the rest of the plan's, elsewhere
+  const here = vis.reduce((a, p) => a + needsShown(p).length, 0);
+  const others = all.filter((p) => (!inFocus(p) && needsOf(p)) || (inFocus(p) && needsShown(p).length < needsOf(p)));
+  const outside = (p) => needsOf(p) - (inFocus(p) ? needsShown(p).length : 0);
+  const running = vis.reduce((a, p) => a + workOf(p).length, 0);
   const showNeeds = () => (ws.current() !== 'cockpit' ? ws.toggleNeeds(true) : (shown('needs') || togglePanel('needs', true), $('#needs .body').scrollTo({ top: 0 })));
+  // who you are (what ATF records your work as)
+  const you = S.ov?.person;
+  if (!teamOn() && S.lens !== 'mine') S.lens = 'mine';
+  $('#me').replaceChildren(!teamOn() ? '' : you ? h('span', { title: `you: ${you.name ? `${you.name} <${you.email}>` : you.email} · what ATF records your work as (git user.email, or [person] in your ATF config)` }, h('span', { class: 'av' }, (you.name ?? you.email)[0].toUpperCase()), you.name ?? you.email.split('@')[0]) : h('span', { class: 'c-red', title: 'ATF does not know who you are: set git user.email (and user.name), or [person] in ~/.config/atf/config.toml' }, 'who are you?'));
+  // the lens: the whole view, yours or the whole plan (V)
+  $('#lens').replaceChildren(...(teamOn() ? ['mine', 'plan'] : []).map((l) => h('button', { class: S.lens === l ? 'on' : '', title: l === 'mine' ? 'Mine: what is yours (V)' : 'Whole plan: everything open on it, by whom it waits for (V)', onclick: () => S.lens !== l && setLens(l) }, l === 'mine' ? 'Mine' : 'Whole plan')));
   $('#summary').replaceChildren(
     S.focus
-      ? h('span', { class: 'focus', style: fp ? `--pc:${colourOf(fp)}` : '', title: 'only this plan shows: click for the focus menu (F): all plans, a new tab, a window', onclick: (e) => fp && focusMenu(fp, e.currentTarget) }, h('span', { class: 'mk' }), h('span', { class: 'fl' }, 'Focus'), h('b', {}, fp ? planTitle(fp) : `${S.focus} (not open)`), h('button', { class: 'icon', title: 'show all plans (F F)', onclick: (e) => (e.stopPropagation(), setFocus(null)) }, '×'))
+      ? h('span', { class: 'focus', style: fp ? `--pc:${colourOf(fp)}` : '', title: 'only this plan shows: click for the focus menu (F): all plans, a new tab, a window', onclick: (e) => fp && focusMenu(fp, e.currentTarget) }, h('span', { class: 'mk' }), h('span', { class: 'fl' }, 'Focus'), h('b', {}, fp ? planTitle(fp) : `${S.focus} (not open)`), fp && S.focusTask ? h('span', { class: 'ftask' }, ` › ${S.focusTask} ${fp.st.tasks[S.focusTask]?.title ?? ''}`) : '', h('button', { class: 'icon', title: 'show all plans (F F)', onclick: (e) => (e.stopPropagation(), setFocus(null)) }, '×'))
       : '',
     h('button', { class: `pill needs${here ? ' hot' : ''}`, title: here ? 'what needs you: Needs you' : 'nothing waits for you', onclick: showNeeds }, h('b', {}, here || '✓'), here ? ` need${here === 1 ? 's' : ''} you${S.focus ? ' here' : ''}` : S.focus ? ' nothing needs you here' : ' nothing needs you', ),
     newsButton(),
     others.length
-      ? h('button', { class: 'pill other', title: 'what needs you in the plans out of focus: go there', onclick: (e) => menu(e, [...others.map((p) => ({ label: `${planTitle(p)}: ${needsOf(p)} need${needsOf(p) === 1 ? 's' : ''} you`, run: () => setFocus(p) })), null, { label: 'Show all plans', key: 'F', run: () => setFocus(null) }]) }, h('b', {}, others.reduce((a, p) => a + needsOf(p), 0)), ' in other plans')
+      ? h('button', { class: 'pill other', title: 'what needs you in the plans out of focus: go there', onclick: (e) => menu(e, [...others.map((p) => ({ label: `${planTitle(p)}${inFocus(p) ? ` (outside ${S.focusTask})` : ''}: ${outside(p)} need${outside(p) === 1 ? 's' : ''} you`, run: () => setFocus(p) })), null, { label: 'Show all plans', key: 'F', run: () => setFocus(null) }]) }, h('b', {}, others.reduce((a, p) => a + outside(p), 0)), ' in other plans')
       : '',
     h('span', { class: 'stat' }, h('span', { class: `dot ${running ? 'working' : 'off'}` }), h('b', {}, running), ' in progress'),
     S.focus ? '' : h('span', { class: 'stat dim', title: all.some(paused) ? `${all.filter(paused).length} of them paused` : '' }, h('b', {}, all.filter((p) => !paused(p)).length), ` open plan${all.filter((p) => !paused(p)).length === 1 ? '' : 's'}`, all.some(paused) ? h('span', {}, ` · ${all.filter(paused).length} paused`) : ''),
@@ -1303,7 +1405,12 @@ function flightHead(p, extra) {
 }
 /** ◎ on a plan's header: only this plan (again: all of them). */
 const focusButton = (p) =>
-  h('button', { class: `icon focusb${S.focus === p.id ? ' on' : ''}`, title: `${S.focus === p.id ? 'show all plans again' : 'focus on this plan: the others out of sight'} · shift+click: the focus menu (a new tab, a window) · F`, onclick: (e) => (e.stopPropagation(), e.shiftKey ? focusMenu(p, e.currentTarget) : setFocus(S.focus === p.id ? null : p)) }, '◎');
+  h('button', { class: `icon focusb${S.focus === p.id && !S.focusTask ? ' on' : ''}`, title: `${S.focus === p.id ? 'show all plans again' : 'focus on this plan: the others out of sight'} · shift+click: the focus menu (a new tab, a window) · F`, onclick: (e) => (e.stopPropagation(), e.shiftKey ? focusMenu(p, e.currentTarget) : setFocus(S.focus === p.id ? null : p)) }, '◎');
+/** ◎ on a task you coordinate: it alone (its card, its needs, its terminals), as a plan today. */
+const unitFocusButton = (p, tid) => {
+  const on = S.focus === p.id && S.focusTask === tid;
+  return h('button', { class: `icon focusb${on ? ' on' : ''}`, title: on ? 'show everything again' : `focus on ${tid}: only it shows, as a plan of its own`, onclick: (e) => (e.stopPropagation(), setFocus(on ? null : p, on ? null : tid)) }, '◎');
+};
 /**
  * The plan's coordinator, one click away wherever the plan shows: its dot and name; a
  * click opens its terminal (none running: the terminal's place for it, with "Start").
@@ -1370,7 +1477,11 @@ function needLabel(it, p) {
   // a question: who asks you (the question itself below, in full: needItem); the task it is on after it
   if (it.kind === 'question') return [h('b', {}, it.task), h('span', { class: 'asks' }, 'asks you'), t ? h('span', { class: 'dim' }, ` · ${t.title}`) : ''];
   if (it.kind === 'permission') return [h('b', {}, it.actor), it.task ? `on ${it.task} ` : '', h('span', { class: 'asks' }, 'asks to run')];
-  if (it.kind === 'plan-question') return [h('span', { class: 'asks' }, 'The coordinator asks you')];
+  if (it.kind === 'coordinator-question') return [h('span', { class: 'asks' }, 'The coordinator asks you')];
+  if (it.kind === 'plan-question') return [h('b', {}, it.question), h('span', { class: 'asks' }, 'for you'), h('span', { class: 'dim' }, ` · asked by ${askerOf(p, it)}`)];
+  if (it.kind === 'taken') return [h('b', {}, it.task), h('span', { class: 'asks' }, `taken over by ${whoOf(p, it.by)}`), t ? h('span', { class: 'dim' }, ` · ${t.title}`) : ''];
+  if (it.kind === 'held') return [h('b', {}, it.doc ? `docs/${it.path}` : it.path), h('span', { class: 'asks' }, 'not shared'), h('span', { class: 'dim' }, it.reason === 'no-gitleaks' ? ' · gitleaks is not installed' : ' · it may hold a secret')];
+  if (it.kind === 'conflict') return [h('b', {}, it.conflict), ' ', it.task ? h('b', {}, it.task) : '', h('span', { class: 'dim' }, ' changed at once, out of sync')];
   // a reply (in the replies, below what needs you): whose
   if (it.kind === 'plan-reply') return [h('b', {}, it.actor ?? 'the coordinator'), h('span', { class: 'dim' }, `answered you · coordinator of ${planTitle(p)}`)];
   if (t) return [h('b', {}, t.id), parentPath(p, t), t.title];
@@ -1412,8 +1523,23 @@ function actionsOfNeed(it, p, { inDetails = false } = {}) {
     }
     case 'plan-reply':
       return [b('Seen', once('Seen', () => act('plan-seen', p).then((ok) => ok && settled(it))), true), b('Reply', inline(it, p, 'plan-note', 'Your message, for the coordinator', 'Send')), b('Open the plan', open)];
-    case 'plan-question':
+    case 'coordinator-question':
+      // its coordinator's question to you (Q4): answered, or dropped with why (for it, as an answer)
+      if (it.question) return [b('Answer', inline(it, p, 'answer-question', 'Your answer, for the coordinator', 'Send answer'), true), b('Drop', inline(it, p, 'drop-question', `Drop it: why does it no longer need an answer? (for the coordinator)`, 'Drop')), b('Open the plan', open)];
       return [b('Answer', inline(it, p, 'plan-note', 'Your answer, for the coordinator', 'Send answer'), true), b('Open the plan', open)];
+    case 'plan-question':
+      // nobody's yet (from the whole plan): take it up, or answer it right away
+      if (!it.whose && String(it.nkey).startsWith('o|')) return [b('Take it', once('Take it', () => act('question-for', p, null, null, undefined, it.question, { for: p.team?.me ?? S.ov.human ?? 'human' }).then((ok) => ok && settled(it))), true), b('Answer', inline(it, p, 'answer-question', `Your answer to ${it.question}`, 'Send answer')), b('Drop', inline(it, p, 'drop-question', `Drop ${it.question}: why does it no longer need an answer?`, 'Drop')), b('Open the plan', open)];
+      return [b('Answer', inline(it, p, 'answer-question', `Your answer to ${it.question}`, 'Send answer'), true), b('Drop', inline(it, p, 'drop-question', `Drop ${it.question}: why does it no longer need an answer?`, 'Drop')), b('Open the plan', open)];
+    case 'conflict':
+      return [b('Settled', inline(it, p, 'resolve-conflict', `${it.conflict}: what you checked or changed (optional)`, 'Mark settled', true), true), ...(it.task ? [b('Open', () => openTask(p, it.task))] : [b('Open the plan', open)])];
+    case 'held': {
+      // the file itself (a document in the folder; a recorded write as it was recorded)
+      const see = () => (it.doc ? openFile(p, `.atf/plans/${p.id}/docs/${it.path}`) : window.open(`/api/written?${new URLSearchParams({ root: p.root, plan: p.id, path: Object.values(p.st.files ?? {}).find((f) => f.rel === it.path || f.path === it.path)?.path ?? it.path })}`, '_blank', 'noopener'));
+      return [...(it.reason === 'no-gitleaks' ? [] : [b('Share anyway', once('Share anyway', () => act('share-anyway', p, null, null, undefined, it.path).then((ok) => ok && settled(it))))]), b('Open it', see, it.reason === 'no-gitleaks')];
+    }
+    case 'taken':
+      return [b('Seen', once('Seen', () => act('taken-seen', p, it.task).then((ok) => ok && settled(it))), true), b('Open', open)];
     case 'no-coordinator':
       return [b('Start coordinator', once('Start coordinator', () => coordinator(p, false).then((ok) => ok && settled(it))), true)];
     case 'coordinator':
@@ -1459,8 +1585,12 @@ const NEED_TITLE = {
   'no-coordinator': 'No coordinator runs this plan',
   'your-review': 'For you to review',
   question: 'A question for you',
-  'plan-question': 'A question about the plan',
+  'coordinator-question': 'Your coordinator asks you',
+  'plan-question': 'A plan question for you',
+  conflict: 'Changed at once, out of sync',
+  held: 'Not shared with the team',
   'plan-reply': 'The coordinator answered',
+  taken: 'Your task was taken over',
   failed: 'Failed',
   review: 'For the coordinator to review',
   stale: 'Its agent is idle',
@@ -1470,7 +1600,9 @@ const NEED_TITLE = {
 /** The details of a Needs-you item: what it is about, in full, with its actions. */
 function needPage(v, el) {
   const p = planByKey(v.pk);
-  const live = p?.st ? itemsOf(p).find((x) => x.nkey === v.nkey) : null;
+  // (a question of the whole plan, from its list: the team's or another person's)
+  const other = String(v.nkey).startsWith('o|');
+  const live = p?.st ? (other ? p.attention?.others ?? [] : itemsOf(p)).find((x) => x.nkey === v.nkey) : null;
   // beside Needs you (outside the cockpit): handled, it goes, as it went from the list
   if (!live && peek.current() === v) setTimeout(() => peek.current() === v && peek.back());
   const it = live ?? v.snap;
@@ -1478,7 +1610,7 @@ function needPage(v, el) {
   const b = t ? briefOf(p, t.id) : null;
   const out = [];
   const sec = (title, ...kids) => h('section', { class: 'sec' }, h('h3', {}, title), ...kids);
-  out.push(h('h1', { class: 'need-h' }, h('span', { class: `ic k-${it.kind}` }, NEED[it.kind]?.[0] ?? '·'), NEED_TITLE[it.kind] ?? it.kind));
+  out.push(h('h1', { class: 'need-h' }, h('span', { class: `ic k-${it.kind}` }, NEED[it.kind]?.[0] ?? '·'), other && it.kind === 'plan-question' ? (it.whose ? `A question for ${whoOf(p, it.whose)}` : 'A question for the team, nobody’s yet') : NEED_TITLE[it.kind] ?? it.kind));
   out.push(
     h(
       'div',
@@ -1490,10 +1622,17 @@ function needPage(v, el) {
   );
   if (!live) out.push(h('div', { class: 'card gone' }, h('p', {}, '✓ This no longer needs you: it was handled or changed.'), t ? h('p', {}, h('a', { onclick: () => openTask(p, t.id) }, `the task ${t.id}`)) : ''));
   const c = live && S.compose?.nkey === it.nkey ? S.compose : null;
-  if (live) out.push(h('div', { class: 'toolbar need-acts' }, c ? composerFor(it, c) : actionsOfNeed(it, p, { inDetails: true })));
+  // (another person's: theirs to answer; to read here)
+  if (live) out.push(h('div', { class: 'toolbar need-acts' }, c ? composerFor(it, c) : other && it.whose ? [h('button', { onclick: () => openPlan(p) }, 'Open the plan')] : actionsOfNeed(it, p, { inDetails: true })));
   // what it is about, in full
   const q = b?.question;
-  if ((it.kind === 'question' || it.kind === 'plan-question') && (q || it.message))
+  if (it.kind === 'plan-question') {
+    const fq = p?.st?.fquestions?.[it.question];
+    const ref = (id) => (p.st.tasks[id] ? h('a', { onclick: () => openTask(p, id) }, h('b', { class: 'mono' }, id), ' ', p.st.tasks[id].title) : h('span', {}, h('b', { class: 'mono' }, id), ' ', p.st.fquestions?.[id]?.message ?? ''));
+    const links = [...(fq?.links ?? []).map((l) => [l.rel, l.to]), ...(fq?.linked_from ?? []).map((l) => [`${l.rel} this:`, l.from])];
+    out.push(h('div', { class: 'card ask' }, prose(it.message, 'big'), h('p', { class: 'meta' }, `${it.question} · asked by ${it.actor ?? '?'} · ${ago(fq?.ts ?? it.ts)} ago`)));
+    if (links.length) out.push(sec('Links', h('div', { class: 'rows' }, links.map(([rel, id]) => h('div', { class: 'r' }, h('span', { class: 'dim' }, `${rel} `), ref(id))))));
+  } else if ((it.kind === 'question' || it.kind === 'coordinator-question') && (q || it.message))
     out.push(h('div', { class: 'card ask' }, prose(q?.message ?? it.message, 'big'), q?.recommend ? h('p', {}, h('b', {}, 'Recommended: '), q.recommend) : '', q?.original ? h('p', { class: 'meta' }, `originally from ${q.original.actor}: ${q.original.message}`) : '', q ? h('p', { class: 'meta' }, `asked by ${q.asked_by ?? '?'} · ${ago(q.ts)} ago`) : ''));
   else if ((it.kind === 'your-review' || it.kind === 'review') && b?.review)
     out.push(h('div', { class: 'card review' }, prose(b.review.submitted?.message ?? it.message, 'big'), h('p', { class: 'meta' }, b.review.submitted ? `submitted by ${b.review.submitted.actor} · ${ago(b.review.submitted.ts)} ago${b.review.round > 1 ? ` · round ${b.review.round}` : ''}` : ''), ...b.review.notes.map((n) => h('p', {}, h('span', { class: 'dim' }, `${n.kind}: `), n.message)), b.review.assessment ? h('p', {}, h('b', {}, 'Coordinator: '), b.review.assessment) : '', h('p', {}, h('a', { onclick: () => openDiff(p, t.id) }, 'its changes'))));
@@ -1521,7 +1660,7 @@ function needPage(v, el) {
       if (waiting.length) out.push(sec('Waiting on it', h('div', { class: 'rows' }, waiting.map((x) => h('div', { class: 'r click', onclick: () => openTask(p, x) }, h('span', { class: 'mono' }, x), h('span', { class: 'm' }, p.st.tasks[x].title), h('span', { class: 'dim' }, p.st.tasks[x].owner ?? ''))))));
     }
   }
-  if (it.kind === 'no-coordinator' || it.kind === 'finished' || it.kind === 'plan-question' || it.kind === 'plan-reply') {
+  if (it.kind === 'no-coordinator' || it.kind === 'finished' || it.kind === 'coordinator-question' || it.kind === 'plan-reply') {
     const leaves = p.st.order.filter((x) => !p.st.tasks[x].children.length);
     const fin = leaves.filter((x) => ['done', 'cancelled'].includes(p.st.tasks[x].status)).length;
     out.push(sec('The plan', h('p', {}, `${fin} of ${leaves.length} tasks done`), p.st.checkpoint?.message ? prose(p.st.checkpoint.message) : '', h('p', {}, h('a', { onclick: () => openPlan(p) }, 'the plan’s overview'))));
@@ -1529,7 +1668,7 @@ function needPage(v, el) {
   el.replaceChildren(h('div', { class: 'page' }, out));
 }
 function needItem(it, p) {
-  const msg = ['your-review', 'question', 'failed', 'review', 'plan-question', 'plan-reply', 'stale', 'orphan', 'approval', 'permission'].includes(it.kind) ? mdPlain(it.message) : it.kind === 'your-task' && it.waiting?.length ? `${it.waiting.join(', ')} wait${it.waiting.length === 1 ? 's' : ''} on it` : '';
+  const msg = ['your-review', 'question', 'failed', 'review', 'coordinator-question', 'plan-question', 'conflict', 'held', 'plan-reply', 'stale', 'orphan', 'approval', 'permission'].includes(it.kind) ? mdPlain(it.message) : it.kind === 'your-task' && it.waiting?.length ? `${it.waiting.join(', ')} wait${it.waiting.length === 1 ? 's' : ''} on it` : '';
   const target = it.kind === 'coordinator' || it.kind === 'prompt' ? null : `need#${it.nkey}`;
   const c = S.compose?.nkey === it.nkey && !drawer.shows(`need#${it.nkey}`) && !peek.shows(`need#${it.nkey}`) ? S.compose : null;
   return h(
@@ -1538,7 +1677,7 @@ function needItem(it, p) {
     h('span', { class: `ic k-${it.kind}` }, NEED[it.kind]?.[0] ?? '·'),
     h('span', { class: 't' }, needLabel(it, p)),
     h('span', { class: 'side' }, isNewTodo(it) ? h('span', { class: 'new-tag' }, `${todoNews(it)} `) : '', ago(todoNews(it) === 'updated' ? it.changed : it.ts)),
-    msg ? h('span', { class: `sub${it.kind === 'question' || it.kind === 'plan-question' ? ' q ask' : ''}`, title: msg }, msg) : '',
+    msg ? h('span', { class: `sub${['question', 'coordinator-question', 'plan-question'].includes(it.kind) ? ' q ask' : ''}`, title: msg }, msg) : '',
     c ? '' : h('span', { class: 'act' }, actionsOfNeed(it, p)),
     c ? composerFor(it, c) : '',
   );
@@ -1568,7 +1707,7 @@ function composerFor(it, c) {
     const text = S.drafts.get(it.nkey) ?? '';
     if (!c.optional && !text.trim()) return toast('nothing to send', true);
     if (S.pending.has(it.nkey)) return;
-    pendingRun(it, c.button, () => act(c.action, c.p, c.task, text, undefined, it.permission).then((ok) => ok && (S.drafts.delete(it.nkey), S.compose?.nkey === it.nkey && close(), settled(it))));
+    pendingRun(it, c.button, () => act(c.action, c.p, c.task, text, undefined, it.permission ?? it.question ?? it.conflict).then((ok) => ok && (S.drafts.delete(it.nkey), S.compose?.nkey === it.nkey && close(), settled(it))));
   };
   const wait = S.pending.get(it.nkey);
   const ta = h('textarea', {
@@ -1607,6 +1746,13 @@ function orphansOf(p) {
  */
 const isInfo = (it) => it.kind === 'plan-reply';
 const actOf = (p) => p.attention.mine.filter((it) => !isInfo(it));
+/** What Needs you shows of a plan: all that needs you; focused on a task you coordinate, its own. */
+const needsShown = (p) => {
+  const items = [...actOf(p), ...orphansOf(p)];
+  if (!S.focusTask || S.focus !== p.id) return items;
+  const fs = focusesOf(p);
+  return items.filter((it) => itemUnit(p, it, fs) === S.focusTask);
+};
 const repliesOf = (p) => p.attention.mine.filter(isInfo);
 /** How many need you in a plan: the one count for the list, the top bar and the rail. */
 const needsOf = (p) => actOf(p).length + orphansOf(p).length;
@@ -1616,15 +1762,118 @@ function renderNeeds() {
   let n = 0;
   for (const p of plans) {
     const items = [...actOf(p), ...orphansOf(p)].sort((a, b) => RANK[a.kind] - RANK[b.kind] || (a.ts || '').localeCompare(b.ts || ''));
-    n += items.length;
-    if (!items.length) continue;
-    kids.push(h('section', { class: 'pgrp', style: `--pc:${colourOf(p)}` }, planHead(p, [h('span', { class: 'n c-red' }, String(items.length))]), h('div', { class: 'grp-body' }, items.map((it) => needItem(it, p)))));
+    const fs = focusesOf(p);
+    const only = S.focusTask && S.focus === p.id ? S.focusTask : null;
+    const shown = only ? items.filter((it) => itemUnit(p, it, fs) === only) : items;
+    n += shown.length;
+    if (S.lens === 'plan') {
+      const g = planGroups(p, items);
+      if (g) kids.push(g);
+      continue;
+    }
+    // what nobody has taken up yet on the plan: not yours, but not to be missed (V shows it)
+    if (!shown.length) continue;
+    // the tasks you coordinate: a part each, as a plan; the rest under the plan
+    const body = fs.length
+      ? [...fs, null].flatMap((u) => {
+          const its = shown.filter((it) => itemUnit(p, it, fs) === u);
+          if (!its.length) return [];
+          const t = u ? p.st.tasks[u] : null;
+          return [h('div', { class: 'unit-g' }, h('div', { class: 'unit-gh', title: t ? 'open the task' : 'open the plan', onclick: () => (t ? openTask(p, u) : openPlan(p)) }, t ? [h('span', { class: 'tid' }, u), t.title] : 'The plan', h('span', { class: 'n' }, String(its.length))), its.map((it) => needItem(it, p)))];
+        })
+      : shown.map((it) => needItem(it, p));
+    kids.push(h('section', { class: 'pgrp', style: `--pc:${colourOf(p)}` }, planHead(p, [h('span', { class: 'n c-red' }, String(shown.length))]), h('div', { class: 'grp-body' }, body)));
   }
   $('#needs-n').textContent = n || '';
+  // what nobody has taken up yet, in the open plans: in the header (Mine; V: the whole plan)
+  const nobody = plans.flatMap((p) => othersNow(p).filter((x) => !x.whose).map((x) => ({ ...x, p })));
+  $('#needs-nobody').replaceChildren(S.lens === 'plan' ? '' : nobodyChip(nobody, (x) => `${x.question ?? x.task}: ${first(mdPlain(x.message ?? ''), 80)}${plans.length > 1 ? ` (${planTitle(x.p)})` : ''}`) || '');
+  if (S.lens === 'plan' && kids.length) n = -1; // (the groups say it)
   if (!n) kids.push(h('div', { class: 'empty' }, S.focus ? (plans.length ? `Nothing needs you in ${planTitle(plans[0])}.` : 'The plan in focus is not open.') : plans.length ? 'Nothing needs you: every plan is moving on its own.' : 'No open plans.'));
   redraw($('#needs .body'), kids);
   renderTodos();
   markOpen();
+}
+/**
+ * A plan in the whole plan's lens: what waits for you (as in Mine), for each other person,
+ * for nobody yet, for the coordinator. null: nothing open at all.
+ */
+/** "2 nobody's yet": what nobody has taken up, a click away (the whole plan); null: none. */
+const nobodyChip = (items, line) =>
+  items.length ? h('button', { class: 'nobody-chip', title: `nobody has taken these up yet: the whole plan shows them (V)\n${items.map(line).join('\n')}`, onclick: (e) => (e.stopPropagation(), setLens('plan')) }, `${items.length} nobody’s yet`) : null;
+const isTask = (it) => it.kind === 'your-task' || it.kind === 'team-task';
+/** What waits on others now (Needs you), apart from tasks: theirs to do eventually (Your tasks). */
+const othersNow = (p) => (p.attention.others ?? []).filter((x) => !isTask(x));
+const othersTasks = (p) => (p.attention.others ?? []).filter(isTask);
+function planGroups(p, mine, others = othersNow(p), queued = p.attention.queued ?? [], { red = true } = {}) {
+  const byWhom = new Map();
+  for (const it of others) {
+    const w = it.whose ?? '';
+    byWhom.set(w, [...(byWhom.get(w) ?? []), it]);
+  }
+  const people = [...byWhom.keys()].filter(Boolean).sort((a, b) => whoOf(p, a).localeCompare(whoOf(p, b)));
+  const groups = [];
+  // each item with the top-level task it is about (T4 for a review of T4.1): where in the plan
+  const tagged = (item) => (it) => {
+    const el = item(it, p);
+    const tid = it.task ?? focusOfActor(p, it.actor);
+    const top = tid && p.st.tasks[tid] ? p.st.tasks[(p.st.tasks[tid].path ?? [])[0] ?? tid] : null;
+    if (top && teamPlan(p)) (el.querySelector('.t') ?? el).prepend(h('span', { class: 'ttag', title: `${top.id} ${top.title}` }, top.id));
+    return el;
+  };
+  const grp = (title, items, item, cls = '') => groups.push(h('div', { class: `lens-g${cls}` }, h('div', { class: 'lens-h' }, h('span', {}, title), h('span', { class: 'n' }, String(items.length))), items.map((it) => tagged(item)(it))));
+  if (mine.length) grp('You', mine, needItem, ' you');
+  for (const w of people) grp(whoOf(p, w), byWhom.get(w), otherItem);
+  if (byWhom.has('')) grp('Nobody yet', byWhom.get(''), otherItem, ' nobody');
+  if (queued.length) grp(p.coordinator?.id ? `The coordinator (${p.coordinator.id})` : 'The coordinator', queued, otherItem);
+  if (!groups.length) return null;
+  const total = mine.length + others.length + queued.length;
+  return h('section', { class: 'pgrp', style: `--pc:${colourOf(p)}` }, planHead(p, [h('span', { class: `n${mine.length && red ? ' c-red' : ''}`, title: `${mine.length} for you, ${total} open on the plan` }, mine.length ? `${mine.length} / ${total}` : String(total))]), h('div', { class: 'grp-body' }, groups));
+}
+/** Who asked a plan question: their person's name when recorded (you: you), else the actor. */
+const askerOf = (p, it) => {
+  const q = p.st.fquestions?.[it.question];
+  // a person's own question: their name; a coordinator's or agent's: its name
+  if (q?.actor && q.actor !== (S.ov?.human ?? 'human')) return q.person ? `${q.actor} (${whoOf(p, q.person) === 'you' ? 'yours' : `${whoOf(p, q.person)}’s`})` : q.actor;
+  return q?.person ? whoOf(p, q.person) : it.actor ?? '?';
+};
+/** An item that waits for someone else (or nobody yet): to read; a question nobody took up, to take up. */
+function otherItem(it, p) {
+  const t = it.task ? p.st.tasks[it.task] : null;
+  const fq = it.kind === 'plan-question';
+  const label = fq
+    ? [h('b', {}, it.question), h('span', { class: 'asks' }, it.whose ? `for ${whoOf(p, it.whose)}` : 'nobody’s yet'), h('span', { class: 'dim' }, ` · asked by ${askerOf(p, it)}`)]
+    : it.kind === 'question' ? [h('b', {}, it.task), h('span', { class: 'asks' }, `asks ${it.whose ? whoOf(p, it.whose) : it.for}`), t ? h('span', { class: 'dim' }, ` · ${t.title}`) : '']
+    : it.kind === 'team-task' && t ? [h('b', {}, t.id), h('span', { class: 'asks' }, 'nobody’s yet'), ' ', parentPath(p, t), t.title]
+    : t ? [h('b', {}, t.id), parentPath(p, t), t.title] : [NEED[it.kind]?.[1] ?? it.kind];
+  const msg = it.kind === 'team-task' ? (it.message !== t?.title ? mdPlain(it.message ?? '') : '') : it.kind === 'your-task' ? (it.waiting?.length ? `${it.waiting.join(', ')} wait${it.waiting.length === 1 ? 's' : ''} on it` : '') : mdPlain(it.message ?? '');
+  const c = S.compose?.nkey === it.nkey ? S.compose : null;
+  const wait = S.pending.get(it.nkey);
+  const b = (label, run, primary = false) => h('button', { class: `${primary ? 'primary' : ''}${wait === label ? ' working' : ''}`, disabled: wait ? true : null, onclick: (e) => (e.stopPropagation(), run(e)) }, wait === label ? `${label}…` : label);
+  const open = () => (fq ? openItem(it, p) : t ? openTask(p, t.id) : openPlan(p));
+  const tm = p.team ?? {};
+  const giveTo = (who) => pendingRun(it, 'Give to…', () => (fq ? act('question-for', p, null, null, undefined, it.question, { for: who }) : act('task-for', p, it.task, null, undefined, null, { for: who })));
+  const me = tm.me ?? S.ov.human ?? 'human';
+  const people = Object.keys(tm.names ?? {}).filter((x) => x !== tm.me && x !== it.whose);
+  const acts = it.kind === 'team-task'
+    ? [b('Take it', () => pendingRun(it, 'Take it', () => act('task-for', p, it.task, null, undefined, null, { for: me })), true), ...(people.length ? [b('Give to…', (e) => menu(e, people.map((x) => ({ label: whoOf(p, x), run: () => giveTo(x) }))))] : []), b('Open', open)]
+    : fq
+    ? [
+        b('Take it', () => pendingRun(it, 'Take it', () => act('question-for', p, null, null, undefined, it.question, { for: tm.me ?? S.ov.human ?? 'human' })), !it.whose),
+        b('Give to…', (e) => menu(e, [...Object.keys(tm.names ?? {}).filter((x) => x !== tm.me && x !== it.whose).map((x) => ({ label: whoOf(p, x), run: () => giveTo(x) })), ...(it.whose ? [null, { label: 'Nobody (the team’s again)', run: () => giveTo(null) }] : [])])),
+        ...(it.whose ? [] : [b('Answer', inline(it, p, 'answer-question', `Your answer to ${it.question}`, 'Send answer')), b('Drop', inline(it, p, 'drop-question', `Drop ${it.question}: why does it no longer need an answer?`, 'Drop'))]),
+      ]
+    : [b(t ? 'Open' : 'Open the plan', open)];
+  return h(
+    'div',
+    { class: `item other${it.whose ? '' : ' nobody'}`, title: it.whose ? `waits for ${whoOf(p, it.whose)}: theirs to act on` : NEED[it.kind]?.[1], onclick: (e) => !e.target.closest('.icompose') && open() },
+    h('span', { class: `ic k-${it.kind}` }, NEED[it.kind]?.[0] ?? '·'),
+    h('span', { class: 't' }, label),
+    h('span', { class: 'side' }, ago(it.ts)),
+    msg ? h('span', { class: `sub${fq || it.kind === 'question' ? ' q' : ''}`, title: msg }, msg) : '',
+    c ? '' : h('span', { class: 'act' }, acts),
+    c ? composerFor(it, c) : '',
+  );
 }
 /**
  * Your tasks that came, or were changed by others (more information: a note, its description),
@@ -1661,7 +1910,9 @@ function sawAllTodos() {
 }
 /** Your tasks: what you will have to do eventually (Needs you: what needs you now). */
 function renderTodos() {
-  const plans = planOrder().filter((p) => p.attention.todos.length);
+  const whole = S.lens === 'plan';
+  $('#todos-title').textContent = whole ? 'Tasks' : 'Your tasks';
+  const plans = planOrder().filter((p) => p.attention.todos.length || (whole && othersTasks(p).length));
   const n = plans.reduce((a, p) => a + p.attention.todos.length, 0);
   $('#todos-n').textContent = n || '';
   // what came since you last looked: the chip shows the next new one; "all seen" clears them
@@ -1675,6 +1926,13 @@ function renderTodos() {
         ]
       : []),
   );
+  // what nobody has taken up yet, in the open plans: in the header (Mine; V: the whole plan)
+  const nobody = planOrder().flatMap((p) => othersTasks(p).filter((x) => !x.whose).map((x) => ({ ...x, p })));
+  $('#todos-nobody').replaceChildren(whole ? '' : nobodyChip(nobody, (x) => `${x.task}: ${x.p.st.tasks[x.task]?.title ?? ''}${planOrder().length > 1 ? ` (${planTitle(x.p)})` : ''}`) || '');
+  if (whole) {
+    const kids = plans.map((p) => planGroups(p, p.attention.todos, othersTasks(p), [], { red: false })).filter(Boolean);
+    return redraw($('#todos .body'), kids.length ? kids : [h('div', { class: 'empty' }, S.focus ? 'No open tasks for people in this plan.' : 'No open tasks for people in the open plans.')]);
+  }
   redraw($('#todos .body'), n ? plans.map((p) => h('section', { class: 'pgrp', style: `--pc:${colourOf(p)}` }, planHead(p, [h('span', { class: 'n' }, String(p.attention.todos.length))]), h('div', { class: 'grp-body' }, p.attention.todos.map((it) => needItem(it, p))))) : [h('div', { class: 'empty' }, S.focus ? 'No tasks of yours in this plan.' : 'No tasks of yours in the open plans.')]);
 }
 
@@ -1720,11 +1978,11 @@ function statusOf(p, t) {
   return { cls: s, text: label };
 }
 /** A task's row in the Plans panel; `more`: what a wider view adds after its title (the details). */
-function treeRow(p, t, more = null) {
+function treeRow(p, t, more = null, rel = 0) {
   const s = t.rollup_status ?? t.status;
   const kids = t.children.length;
   const fin = kids ? t.children.filter((id) => ['done', 'cancelled'].includes(p.st.tasks[id]?.rollup_status ?? p.st.tasks[id]?.status)).length : 0;
-  const who = t.owner === S.ov.human ? 'you' : t.owner ?? (t.ready ? 'ready' : '');
+  const who = t.owner ? whoOf(p, t.owner, t.owner_person) : t.ready ? 'ready' : '';
   // a leaf: its own activity; a parent: how many of its leaves are in progress, the most urgent first
   let act = activityOf(p, t);
   let side = kids ? `${fin}/${kids}` : who;
@@ -1736,14 +1994,76 @@ function treeRow(p, t, more = null) {
       side = `${acts.length} ${act.cls === 'working' ? 'working' : 'in progress'}`;
     }
   }
+  // a shared plan: whose it is (where it changes from its parent's), its coordinator (a task
+  // someone coordinates), Take it while nobody's; a task you coordinate: a click brings its card
+  const team = teamPlan(p);
+  const fin_ = ['done', 'cancelled'].includes(s);
+  const parent = t.parent ? p.st.tasks[t.parent] : null;
+  const whose = team && (!parent || parent.holder !== t.holder) ? (t.holder ? whoOf(p, t.holder) : 'nobody’s') : null;
+  const coord = (p.coordinators ?? []).find((c) => c.focus === t.id);
+  const fc = coord ? focusAgentOf(p, t.id) : null;
+  const yours = focusesOf(p).includes(t.id);
+  const waits = s === 'todo' && t.waiting_on?.length ? `waits on ${t.waiting_on.map((x) => (t.waiting_via?.[x] ? `${x} (via ${t.waiting_via[x]})` : x)).join(', ')}` : '';
+  const tip = [`${t.id} ${t.title}: ${s.replace('_', ' ')}${act ? ` · ${act.tip}` : ''}`, team ? (t.holder ? `${whoOf(p, t.holder) === 'you' ? 'yours' : `${whoOf(p, t.holder)}’s`}` : 'nobody’s yet') : '', coord ? `coordinated by ${coord.id}${fc ? ` (${fc.status})` : ''}` : '', waits, yours ? 'click: its card in In flight' : ''].filter(Boolean).join('\n');
+  const open = () => {
+    if (!yours) return openTask(p, t.id);
+    if (S.lens === 'plan') setLens('mine');
+    requestAnimationFrame(() => {
+      const el = document.querySelector(`[data-unit="${CSS.escape(`${p.key}#${t.id}`)}"]`);
+      if (!el) return openTask(p, t.id);
+      el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      el.classList.remove('flash');
+      void el.offsetWidth;
+      el.classList.add('flash');
+    });
+  };
   return h(
     'div',
-    { class: `trow${['done', 'cancelled'].includes(s) ? ' fin' : ''}${kids ? ' parent' : ''}${act ? ` act-${act.cls}` : ''}`, dataset: { open: `task#${p.key}#${t.id}` }, style: `padding-left:${12 + (t.depth ?? 0) * 16}px`, title: `${t.id} ${t.title}: ${s.replace('_', ' ')}${act ? ` · ${act.tip}` : ''}`, onclick: () => openTask(p, t.id) },
+    { class: `trow${fin_ ? ' fin' : ''}${kids ? ' parent' : ''}${act ? ` act-${act.cls}` : ''}${yours ? ' coordinated' : ''}`, dataset: { open: `task#${p.key}#${t.id}` }, style: `padding-left:${12 + ((t.depth ?? 0) - rel) * 16}px`, title: tip, onclick: open },
     h('span', { class: `s-${s}` }, STATUS_ICON[s] ?? ''),
     h('span', { class: 'tid' }, t.id),
     h('span', { class: 'tt' }, t.title, more ?? ''),
-    h('span', { class: 'side' }, act ? h('span', { class: `adot ${act.cls}` }) : '', side),
+    h(
+      'span',
+      { class: 'side' },
+      coord ? h('span', { class: `cmark${fc ? ` ${fc.status}` : ''}${yours ? ' yours' : ''}`, title: `coordinated by ${coord.id}` }, '◆') : '',
+      whose ? h('span', { class: `whose${t.holder ? '' : ' nobody'}` }, whose) : '',
+      team && !t.holder && !fin_ && !(t.depth ?? 0) ? h('button', { class: 'take', title: `take ${t.id}: yours to shape and coordinate`, onclick: (e) => (e.stopPropagation(), act('task-for', p, t.id, null, undefined, null, { for: p.team?.me ?? S.ov.human ?? 'human' })) }, 'Take') : '',
+      act ? h('span', { class: `adot ${act.cls}` }) : '',
+      side,
+    ),
   );
+}
+/**
+ * Mine, a plan where you coordinate tasks: only your part of it in the Plans panel (a big
+ * plan's whole tree is the whole plan's, V): each task you coordinate with its parts, then
+ * what else is yours there (taken, not coordinated yet), then the way to the whole plan.
+ * null: the plan as a whole (none coordinated, or the whole plan's view).
+ */
+function mineTree(p) {
+  if (S.lens === 'plan') return null;
+  const st = p.st;
+  const fs = focusesOf(p);
+  if (!fs.length) return null;
+  const inside = (t, root) => t.id === root || (t.path ?? []).includes(root);
+  // the outermost ones (T4.1 shows inside T4 when both are yours); focused on one: it alone
+  let roots = fs.filter((id) => !fs.some((o) => o !== id && (st.tasks[id].path ?? []).includes(o)));
+  if (S.focusTask && S.focus === p.id) roots = [S.focusTask];
+  const rows = [];
+  for (const r of roots) {
+    const base = st.tasks[r].depth ?? 0;
+    rows.push(h('div', { class: 'mine-g' }, st.order.map((id) => st.tasks[id]).filter((t) => inside(t, r)).map((t) => treeRow(p, t, null, base))));
+  }
+  if (!(S.focusTask && S.focus === p.id)) {
+    // yours, not coordinated (yet): the outermost of them
+    const me = p.team?.me;
+    const covered = (t) => fs.some((f) => inside(t, f));
+    const held = me ? st.order.map((id) => st.tasks[id]).filter((t) => t.holder === me && !covered(t) && !['done', 'cancelled'].includes(t.rollup_status ?? t.status) && !(t.parent && st.tasks[t.parent]?.holder === me)) : [];
+    if (held.length) rows.push(h('div', { class: 'mine-sub' }, 'Also yours'), ...held.map((t) => treeRow(p, t, null, t.depth ?? 0)));
+  }
+  const n = st.order.length;
+  rows.push(h('div', { class: 'mine-all', title: 'the whole plan: all its tasks, whose each is (V)', onclick: () => setLens('plan') }, `The whole plan · ${n} task${n === 1 ? '' : 's'} ›`));
+  return rows;
 }
 function renderPlans() {
   if (document.body.classList.contains('hide-plans')) return;
@@ -1762,7 +2082,7 @@ function renderPlans() {
     };
     const head = planHead(p, [`${fin}/${leaves.length}`]);
     head.prepend(h('span', { class: 'fold', title: folded ? 'show its tasks' : 'hide its tasks', onclick: fold }, folded ? '▸' : '▾'));
-    kids.push(h('section', { class: 'pgrp', style: `--pc:${colourOf(p)}` }, head, folded ? '' : h('div', { class: 'tree' }, st.order.length ? st.order.map((id) => treeRow(p, st.tasks[id])) : h('div', { class: 'empty' }, 'no tasks yet'))));
+    kids.push(h('section', { class: 'pgrp', style: `--pc:${colourOf(p)}` }, head, folded ? '' : h('div', { class: 'tree' }, mineTree(p) ?? (st.order.length ? st.order.map((id) => treeRow(p, st.tasks[id])) : h('div', { class: 'empty' }, 'no tasks yet')))));
   }
   if (!open.length) kids.push(h('div', { class: 'empty' }, 'No open plans. ', h('a', { onclick: () => openNewPlan() }, '+ New plan')));
   const held = S.focus ? [] : openPlans().filter(paused).sort((a, b) => planTitle(a).localeCompare(planTitle(b)));
@@ -1806,7 +2126,7 @@ function togglePanel(id, show = !shown(id)) {
 }
 function renderRail() {
   const plans = S.ov ? openPlans().filter(inFocus) : [];
-  const needs = plans.reduce((a, p) => a + needsOf(p), 0);
+  const needs = plans.reduce((a, p) => a + needsShown(p).length, 0);
   const todos = plans.reduce((a, p) => a + p.attention.todos.length, 0);
   const freshTodos = newTodos(plans).length;
   const waiting = plans.some((p) => p.attention.mine.some((it) => it.kind === 'coordinator' || it.kind === 'prompt'));
@@ -1841,10 +2161,47 @@ function renderRail() {
 // per task in progress. Cards keep their size and place (the plan's order): only their
 // content changes. What waits for someone is in Needs you, not here.
 const currentWork = (st) => st.order.map((id) => st.tasks[id]).filter((t) => !t.children.length && t.status === 'in_progress');
-function idleReason(st, coord) {
-  const leaves = st.order.map((id) => st.tasks[id]).filter((t) => !t.children.length);
+/**
+ * Whose a task's work is: its holder (a shared plan: the person whose coordinator handles it), else its owner's person (an agent's or coordinator's, from what it wrote;
+ * a person's own), null when unknown. Yours: yours, or a plan without other people.
+ */
+const personOfTask = (p, t) => {
+  return t.holder ?? p.team?.persons?.[t.owner] ?? (typeof t.owner === 'string' && t.owner.includes('@') ? t.owner : t.owner === (S.ov?.human ?? 'human') ? t.owner_person ?? null : null);
+};
+const teamPlan = (p) => !!p.team?.me && Object.keys(p.team?.names ?? {}).length > 1;
+/**
+ * The tasks you coordinate in a plan (a coordinator set to each, its focus: docs/team-plans.md),
+ * still open, in the plan's order: each the cockpit's own card, as a plan is, under the plan's
+ * band. None: the plan is one card, as it always was.
+ */
+function focusesOf(p) {
+  const st = p.st;
+  const ids = new Set();
+  const mine = (person) => !teamPlan(p) || !person || person === p.team.me;
+  for (const c of p.coordinators ?? []) if (c.focus && mine(c.person)) ids.add(c.focus);
+  for (const a of p.agents ?? []) if (a.role === 'coordinator' && a.focus && !a.exited) ids.add(a.focus);
+  return st.order.filter((id) => ids.has(id) && st.tasks[id] && !['done', 'cancelled'].includes(st.tasks[id].rollup_status ?? st.tasks[id].status));
+}
+/** The task you coordinate that a task is in (the nearest: a part of T4.1 is T4.1's, not T4's), or null. */
+function unitOf(p, tid, fs = focusesOf(p)) {
+  for (let t = p.st.tasks[tid]; t; t = t.parent ? p.st.tasks[t.parent] : null) if (fs.includes(t.id)) return t.id;
+  return null;
+}
+/** The task a coordinator is set to (its focus), by its id. */
+const focusOfActor = (p, id) => (id ? (p.coordinators ?? []).find((c) => c.id === id)?.focus ?? (p.agents ?? []).find((a) => a.name === id || a.id === id)?.focus ?? null : null);
+/** Which task you coordinate an item of Needs you belongs to: its task's, else its coordinator's (a question it asked you), else none. */
+function itemUnit(p, it, fs = focusesOf(p)) {
+  const tid = it.task ?? focusOfActor(p, it.actor) ?? (it.question ? focusOfActor(p, p.st.fquestions?.[it.question]?.actor) : null);
+  return tid ? unitOf(p, tid, fs) : null;
+}
+const yoursToo = (p, t) => !teamPlan(p) || (personOfTask(p, t) ?? p.team.me) === p.team.me;
+/** The work in progress the lens shows: Mine, yours (your coordinator's and agents'); the whole plan, all of it. */
+const workOf = (p) => currentWork(p.st).filter((t) => S.lens === 'plan' || yoursToo(p, t));
+const othersWork = (p) => currentWork(p.st).filter((t) => !yoursToo(p, t));
+function idleReason(st, of = null, coord = null) {
+  const leaves = of ?? st.order.map((id) => st.tasks[id]).filter((t) => !t.children.length);
   if (!leaves.length) return 'no tasks yet';
-  if (leaves.every((t) => ['done', 'failed', 'cancelled'].includes(t.status))) return `all tasks finished${st.status === 'active' && coord === 'working' ? ': the coordinator is at work on what comes next' : ''}`;
+  if (leaves.every((t) => ['done', 'failed', 'cancelled'].includes(t.status))) return st.open_team_questions?.length ? `all tasks finished · ${st.open_team_questions.length} open question${st.open_team_questions.length === 1 ? '' : 's'}` : `all tasks finished${st.status === 'active' && coord === 'working' ? ': the coordinator is at work on what comes next' : ''}`;
   if (st.status === 'paused') return 'paused';
   const n = (f) => leaves.filter(f).length;
   const bits = [];
@@ -1920,10 +2277,11 @@ function stepTrack(steps, at, done) {
     next ? h('span', { class: 'next', title: all }, `next: ${next.title}`) : '',
   ];
 }
-function taskCard(p, t) {
+function taskCard(p, t, { small = false } = {}) {
   const agent = agentOf(p, t.owner);
   const hv = p.health?.[t.id];
-  const who = t.owner === S.ov.human ? 'you' : t.owner ?? '';
+  // (small: under its person's heading, the agent alone)
+  const who = t.owner ? (small ? t.owner : whoOf(p, t.owner, t.owner_person)) : '';
   const steps = t.steps || [];
   const at = steps.findIndex((s) => s.status === 'in_progress');
   const done = steps.filter((s) => s.status === 'done' || s.status === 'skipped').length;
@@ -1931,7 +2289,7 @@ function taskCard(p, t) {
   const state = agent ? `${agent.status} ${ago(agent.since)}` : hv === 'elsewhere' ? 'elsewhere' : t.owner === S.ov.human ? '' : 'no session';
   return h(
     'div',
-    { class: 'tcard', dataset: { open: `task#${p.key}#${t.id}` } },
+    { class: `tcard${small ? ' small' : ''}`, dataset: { open: `task#${p.key}#${t.id}` } },
     h(
       'div',
       { class: 'th' },
@@ -1945,7 +2303,8 @@ function taskCard(p, t) {
       { class: 'steps' },
       steps.length ? stepTrack(steps, at, done) : h('span', { class: 'dim', title: t.last_message ?? '' }, t.last_message ?? 'no steps'),
     ),
-    glanceOf(p, t),
+    // another person's: what it is at, no live view (the task's page has it)
+    small ? '' : glanceOf(p, t),
   );
 }
 /**
@@ -1953,20 +2312,21 @@ function taskCard(p, t) {
  * say little; their parents do): a parent's own cards first, then its parts that have work,
  * each a box of its own. Siblings run side by side; nothing here implies an order.
  */
-function workGroups(p, work) {
+function workGroups(p, work, small = false, base = null) {
   const st = p.st;
   const node = (task) => ({ task, cards: [], kids: new Map() });
   const root = node(null);
   for (const t of work) {
     let n = root;
-    for (const a of parentsOf(p, t)) {
+    const ps = parentsOf(p, t);
+    for (const a of t.id === base ? [] : ps.slice(base ? ps.findIndex((x) => x.id === base) + 1 : 0)) {
       if (!n.kids.has(a.id)) n.kids.set(a.id, node(a));
       n = n.kids.get(a.id);
     }
     n.cards.push(t);
   }
   const draw = (n) => {
-    const cards = n.cards.length ? h('div', { class: 'cards' }, n.cards.map((t) => taskCard(p, t))) : '';
+    const cards = n.cards.length ? h('div', { class: 'cards' }, n.cards.map((t) => taskCard(p, t, { small }))) : '';
     const subs = [...n.kids.values()].sort((a, b) => st.order.indexOf(a.task.id) - st.order.indexOf(b.task.id)).map(draw);
     if (!n.task) return [cards, ...subs];
     const kids = n.task.children.map((id) => st.tasks[id]).filter(Boolean);
@@ -1981,6 +2341,28 @@ function workGroups(p, work) {
   };
   return draw(root);
 }
+/**
+ * A plan's work in progress. The whole plan of a shared plan: yours first, as cards with
+ * their live view; then others', by person, smaller (where each is; the task has the rest).
+ */
+function flightWork(p, work) {
+  if (S.lens !== 'plan' || !teamPlan(p)) return workGroups(p, work);
+  const mine = work.filter((t) => yoursToo(p, t));
+  const by = new Map();
+  for (const t of work.filter((x) => !yoursToo(p, x))) {
+    const who = personOfTask(p, t) ?? '';
+    by.set(who, [...(by.get(who) ?? []), t]);
+  }
+  if (!by.size) return workGroups(p, work);
+  return [
+    h('div', { class: 'flight-part' }, h('span', { class: 'lbl' }, 'Yours'), h('span', { class: 'dim' }, mine.length ? `${mine.length} in progress` : 'nothing in progress')),
+    mine.length ? workGroups(p, mine) : '',
+    ...[...by].flatMap(([who, ts]) => [
+      h('div', { class: 'flight-part others' }, h('span', { class: 'lbl' }, who ? `${whoOf(p, who)}’s` : 'Others’'), h('span', { class: 'dim' }, `${ts.length} in progress · on their devpod`)),
+      workGroups(p, ts, true),
+    ]),
+  ];
+}
 function renderFlight() {
   trackTurns(); // (as renderSummary)
   const kids = [];
@@ -1990,16 +2372,23 @@ function renderFlight() {
     const st = p.st;
     const c = p.coordinator || {};
     const ca = coordAgentOf(p);
-    const work = currentWork(st);
+    const work = workOf(p);
     running += work.length;
+    // Mine: the tasks you coordinate, a card each under the plan's line
+    const fs = S.lens === 'plan' ? [] : focusesOf(p);
+    if (fs.length) {
+      kids.push(...flightBand(p, fs, work));
+      continue;
+    }
     const leaves = st.order.filter((id) => !st.tasks[id].children.length);
     const fin = leaves.filter((id) => ['done', 'cancelled'].includes(st.tasks[id].status)).length;
     const pct = Math.round((st.progress || 0) * 100);
     const queued = p.attention.queued || [];
-    const coordEl = c.away
-      ? h('span', { class: 'coord' }, h('span', { class: 'dot idle' }), `coordinator ${c.id} elsewhere`)
-      : ca
-        ? h('span', { class: 'coord click', title: 'its terminal', onclick: (e) => (e.stopPropagation(), showTerminal(ca.handle, true)) }, h('span', { class: `dot ${ca.status}` }), `coordinator ${ca.name} ${ca.status} ${ago(ca.since)}`)
+    // your coordinator when it runs here (in a shared plan: yours, not the plan's first one's)
+    const coordEl = ca
+      ? h('span', { class: 'coord click', title: 'its terminal', onclick: (e) => (e.stopPropagation(), showTerminal(ca.handle, true)) }, h('span', { class: `dot ${ca.status}` }), `coordinator ${ca.name} ${ca.status} ${ago(ca.since)}`)
+      : c.away
+        ? h('span', { class: 'coord' }, h('span', { class: 'dot idle' }), `coordinator ${whoOf(p, c.id)} elsewhere`)
         : h('span', { class: 'coord c-red' }, h('span', { class: 'dot off' }), 'no coordinator');
     kids.push(
       h(
@@ -2016,16 +2405,91 @@ function renderFlight() {
         ),
         partsOf(p) ?? '',
         st.checkpoint?.message ? h('div', { class: 'stand', title: `${st.checkpoint.message}\n— ${st.checkpoint.actor}, ${ago(st.checkpoint.ts)} ago` }, h('span', { class: 'lbl' }, 'Where it stands'), first(mdPlain(st.checkpoint.message), 240)) : '',
-        work.length ? workGroups(p, work) : h('div', { class: 'why' }, idleReason(st, ca?.status)),
+        work.length ? flightWork(p, work) : h('div', { class: 'why' }, S.lens !== 'plan' && othersWork(p).length ? `Nothing of yours in progress: ${othersWork(p).length} of others’ (the whole plan, V)` : idleReason(st, null, ca?.status)),
       ),
     );
   }
   if (!plans.length) kids.push(h('div', { class: 'empty' }, 'No open plans. Start one with your coordinator (atf coordinate), or `atf init` in a project.'));
-  $('#flight-sum').textContent = plans.length ? `${running} task${running === 1 ? '' : 's'} in progress · ${plans.length} plan${plans.length === 1 ? '' : 's'}` : '';
+  $('#flight-sum').textContent = plans.length ? `${running} task${running === 1 ? '' : 's'} ${S.lens === 'plan' ? '' : 'of yours '}in progress · ${plans.length} plan${plans.length === 1 ? '' : 's'}` : '';
+  // others' work in progress (Mine): a click away, as what is nobody's yet
+  const elsewhere = S.lens === 'plan' ? [] : plans.flatMap((p) => othersWork(p).map((t) => ({ t, p })));
+  $('#flight-others').replaceChildren(
+    elsewhere.length ? h('button', { class: 'nobody-chip others', title: `in progress for others: the whole plan shows it (V)\n${elsewhere.map(({ t, p }) => `${t.id} ${t.title} · ${whoOf(p, personOfTask(p, t) ?? '?')}`).join('\n')}`, onclick: () => setLens('plan') }, `${elsewhere.length} of others`) : '',
+  );
   redraw($('#flight .body'), kids);
   markOpen();
 }
 
+/** A plan's coordinator in In flight's facts: yours here, elsewhere, or none. */
+function coordFact(p) {
+  const c = p.coordinator || {};
+  const ca = coordAgentOf(p);
+  return ca
+    ? h('span', { class: 'coord click', title: 'its terminal', onclick: (e) => (e.stopPropagation(), showTerminal(ca.handle, true)) }, h('span', { class: `dot ${ca.status}` }), `coordinator ${ca.name} ${ca.status} ${ago(ca.since)}`)
+    : c.away
+      ? h('span', { class: 'coord' }, h('span', { class: 'dot idle' }), `coordinator ${whoOf(p, c.id)} elsewhere`)
+      : h('span', { class: 'coord dim' }, h('span', { class: 'dot off' }), 'no plan coordinator');
+}
+const planProgress = (p) => {
+  const st = p.st;
+  const leaves = st.order.filter((id) => !st.tasks[id].children.length);
+  const fin = leaves.filter((id) => ['done', 'cancelled'].includes(st.tasks[id].status)).length;
+  const pct = Math.round((st.progress || 0) * 100);
+  return [h('span', { class: 'bar', title: `${pct}%` }, h('i', { style: `width:${pct}%` })), `${fin}/${leaves.length} done`];
+};
+/**
+ * A plan where you coordinate tasks (Mine): its line (its name, how far it is, its
+ * coordinator, what is for it: a click opens it), then a card per task you coordinate, as a
+ * plan's, in the plan's colour; your work outside them last. Focused on one task: its card alone.
+ */
+function flightBand(p, fs, work) {
+  const by = new Map(fs.map((id) => [id, []]));
+  const rest = [];
+  for (const t of work) {
+    const u = unitOf(p, t.id, fs);
+    u ? by.get(u).push(t) : rest.push(t);
+  }
+  const only = S.focusTask && S.focus === p.id ? S.focusTask : null;
+  const queued = p.attention.queued || [];
+  const cards = (only ? [only] : fs).filter((id) => by.has(id)).map((id) => unitCard(p, id, by.get(id), fs));
+  if (only) return cards;
+  const line = flightHead(p, [queued.length ? h('span', { title: queued.map((it) => `${it.task ?? 'plan'}: ${QUEUED[it.kind] ?? it.kind}`).join('\n') }, `${queued.length} waiting for a coordinator`) : '', ...planProgress(p)]);
+  line.classList.add('plan-line');
+  line.style.setProperty('--pc', colourOf(p));
+  return [
+    line,
+    ...cards,
+    rest.length ? h('div', { class: 'unit rest', style: `--pl:${colourOf(p)}` }, h('div', { class: 'unit-h' }, h('span', { class: 'pt' }, 'The rest of the plan'), h('span', { class: 'right' }, `${rest.length} in progress`)), h('div', { class: 'unit-b' }, workGroups(p, rest))) : '',
+  ];
+}
+/** A task you coordinate: a plan of its own in In flight. */
+function unitCard(p, tid, work, fs) {
+  const st = p.st;
+  const t = st.tasks[tid];
+  const fc = focusAgentOf(p, tid);
+  const waits = (p.attention?.mine ?? []).some((it) => (it.kind === 'coordinator' || it.kind === 'prompt') && fc && it.actor === fc.name);
+  // its leaves, less those of the tasks you coordinate inside it (their own cards)
+  const leaves = leavesOf(st, t).filter((x) => unitOf(p, x.id, fs) === tid);
+  const fin = leaves.filter((x) => ['done', 'cancelled'].includes(x.status)).length;
+  const coordEl = fc
+    ? h('span', { class: `cchip${waits ? ' waits' : ''}`, title: `its coordinator ${fc.name} · ${waits ? 'waits for you' : `${fc.status} ${ago(fc.since)}`} · its terminal`, onclick: (e) => (e.stopPropagation(), showTerminal(fc.handle, true)) }, h('span', { class: `dot ${waits ? 'blocked' : fc.status}` }), fc.name)
+    : h('span', { class: 'cchip off', title: `no coordinator runs for ${tid}: start one`, onclick: (e) => (e.stopPropagation(), coordinator(p, false, tid)) }, h('span', { class: 'dot off' }), '▶ Coordinate it');
+  const inner = parentsOf(p, t);
+  return h(
+    'div',
+    { class: 'unit', style: `--pl:${colourOf(p)}`, dataset: { unit: `${p.key}#${tid}` } },
+    h(
+      'div',
+      { class: 'unit-h', title: 'open the task', onclick: () => openTask(p, tid) },
+      h('span', { class: 'tid' }, tid),
+      inner.length ? h('span', { class: 'sup' }, inner.map((x) => `${x.title} › `)) : '',
+      h('span', { class: 'pt' }, t.title),
+      h('span', { class: 'right' }, t.waiting_on?.length ? h('span', { class: 'c-yellow', title: 'its parts start once these are done: shape it meanwhile' }, `waits on ${t.waiting_on.join(', ')}`) : '', coordEl, leaves.length > 1 || t.children.length ? `${fin}/${leaves.length} done` : '', unitFocusButton(p, tid)),
+    ),
+    t.checkpoint?.message ? h('div', { class: 'stand', title: `${t.checkpoint.message}\n— ${t.checkpoint.actor}, ${ago(t.checkpoint.ts)} ago` }, h('span', { class: 'lbl' }, 'Where it stands'), first(mdPlain(t.checkpoint.message), 240)) : '',
+    work.length ? h('div', { class: 'unit-b' }, workGroups(p, work, false, tid)) : h('div', { class: 'why' }, t.waiting_on?.length && !t.children.length ? `Waits on ${t.waiting_on.join(', ')}: shape it meanwhile` : !t.children.length && t.status === 'todo' ? 'Not broken down yet: its coordinator shapes it' : idleReason(st, leaves)),
+  );
+}
 // ---------------------------------------------------------------- a plan's log and changes (inspector)
 const LOG_HIDDEN = new Set(['task.snapshot', 'task.session', 'plan.session']);
 /** The plan's last events (the previous ones stay shown while a newer version loads). */
@@ -2061,7 +2525,8 @@ function changesList(p) {
     const ch = c.tasks[id];
     if (!ch) continue;
     const t = p.st.tasks[id];
-    out.push(h('div', { class: 'item', onclick: () => openDiff(p, id) }, h('span', { class: `ic s-${t.status}` }, STATUS_ICON[t.status] ?? ''), h('span', { class: 't' }, h('b', {}, id), t.title), h('span', { class: 'side mono' }, h('span', { class: 'c-green' }, `+${ch.totals.added}`), ' ', h('span', { class: 'c-red' }, `−${ch.totals.removed}`))));
+    const away = ch.sets.find((x) => x.elsewhere);
+    out.push(h('div', { class: 'item', onclick: () => openDiff(p, id), title: away ? `worked on another devpod: its pushed branch ${away.branch}` : null }, h('span', { class: `ic s-${t.status}` }, STATUS_ICON[t.status] ?? ''), h('span', { class: 't' }, h('b', {}, id), t.title, away ? h('span', { class: 'dim' }, `  · another devpod: ${away.branch}`) : ''), h('span', { class: 'side mono' }, h('span', { class: 'c-green' }, `+${ch.totals.added}`), ' ', h('span', { class: 'c-red' }, `−${ch.totals.removed}`))));
     for (const set of ch.sets)
       for (const f of set.files) {
         const also = (f.tasks || []).filter((x) => x !== id);
@@ -2102,6 +2567,7 @@ function paletteItems(wide = false) {
     cmd(`Coordinator of ${planTitle(p)}`, c.tip, () => openCoordinator(p), here?.key === p.key ? 'C' : null, here?.key === p.key ? 1 : 2, h('span', { class: `dot ${c.cls}` }), 'open go to jump switch show terminal chat talk');
   }
   if (S.focus) cmd('Show all plans', 'end the focus', () => setFocus(null), 'F F', 1, '◎');
+  if (teamOn() && (ws.current() === 'cockpit' || ws.needsOpen())) cmd(S.lens === 'plan' ? 'Lens: Mine' : 'Lens: Whole plan', S.lens === 'plan' ? 'only what needs you' : 'everything open on the plan, by whom it waits for', () => setLens(), 'V', 1, '◐', 'lens view everything unfiltered all people team whole plan mine filter');
   cmd('atf in a window of its own', 'install as an app, or a shortcut that opens it without tabs', () => openSettings('browser'), null, 3, '▣', 'install app window shortcut pwa desktop taskbar standalone');
   cmd('Reset the layout', 'panel sizes, what is hidden or folded: as it comes (this browser)', resetLayout, null, 3, '↺', 'restore factory default layout panels sizes');
   cmd('Terminal: check the selection', 'measures of the terminal shown, then where a drag starts', checkSelection, null, 3, '⌖', 'select selection drag offset mouse diagnose debug');
@@ -2119,6 +2585,8 @@ function paletteItems(wide = false) {
   cmd(notifyOn() ? 'Turn off notifications' : 'Turn on notifications', 'system notifications when something needs you (this browser)', () => $('#bell').click());
   for (const t of THEMES) if (t.id !== themeNow()) cmd(`Theme: ${t.name}`, `${t.group} · ${t.light ? 'light' : 'dark'} · saved in your settings`, () => saveTheme(t.id), null, 3, swatch(t), 'theme colours colors scheme appearance look dark light');
   cmd('New plan', 'in one of your places, a project, any folder', () => openNewPlan(), null, 1, '+', 'create start begin project folder');
+  if (teamOn()) cmd('Join a shared plan', 'one your team shared: here, in a folder you choose', () => openNewPlan('join'), null, 1, '⇄', 'join shared team plan');
+  if (teamOn() && here?.team && !here.team.shared && here.open) cmd('Share this plan with your team', planTitle(here), () => askShare(here), null, 1, '⇄', 'share team publish');
   ws.list().forEach((w, i) => w.name !== ws.current() && cmd(`Workspace: ${w.title}`, w.builtin ? 'built in' : w.source || 'a workspace', () => ws.switchTo(w.name), i < 9 ? `ctrl+alt+${i + 1}` : null, 2, w.icon || '▣', 'workspace switch layout'));
   for (const c of wsCommands) {
     const at = c.ws === ws.current();
@@ -2138,7 +2606,7 @@ function paletteItems(wide = false) {
       const x = S.search?.plans.get(p.key);
       if (!x) continue;
       for (const t of x.tasks) out.push({ kind: 'task', icon: STATUS_ICON[t.status] ?? '·', label: `${t.id} ${t.title}`, detail: `${planTitle(p)} · closed`, run: () => openTask(p, t.id), closed: true });
-      for (const d of x.docs) out.push({ kind: 'doc', icon: '📄', label: d, detail: `document · ${planTitle(p)} · closed`, run: () => openFile(p, d), closed: true });
+      for (const d of x.docs) out.push({ kind: 'doc', icon: '📄', label: docName(d), detail: `document · ${planTitle(p)} · closed`, run: () => openFile(p, d), closed: true });
       continue;
     }
     if (!p.st) continue;
@@ -2146,7 +2614,7 @@ function paletteItems(wide = false) {
       const t = p.st.tasks[id];
       out.push({ kind: 'task', icon: STATUS_ICON[t.status] ?? '·', label: `${id} ${t.title}`, detail: planTitle(p), run: () => openTask(p, id) });
     }
-    for (const d of p.st.docs || []) out.push({ kind: 'doc', icon: '📄', label: d, detail: `document · ${planTitle(p)}`, run: () => openFile(p, d) });
+    for (const d of p.st.documents ?? p.st.docs ?? []) out.push({ kind: 'doc', icon: '📄', label: docName(d), detail: `document · ${planTitle(p)}`, run: () => openFile(p, d) });
     for (const a of (p.agents || []).filter((x) => !x.exited)) out.push({ kind: 'terminal', icon: '⌨', label: a.name, detail: `terminal · ${a.task ?? a.role ?? ''} · ${planTitle(p)}`, run: () => showTerminal(a.handle, true) });
   }
   for (const sh of shells()) out.push({ kind: 'terminal', icon: '▭', label: `${sh.name} · ${shortPath(sh.cwd)}`, detail: sh.exited ? 'shell, exited' : 'shell', run: () => showTerminal(sh.id, !sh.exited) });
@@ -2636,6 +3104,8 @@ document.addEventListener('keydown', (e) => {
   const wk = wsKeys.find((k) => k.ws === ws.current() && k.key === e.key);
   if (wk) return e.preventDefault(), wk.run();
   if (e.key === 'F') return e.preventDefault(), focusMenu();
+  // the lens: the cockpit's (and Needs you's, open over another workspace)
+  if (e.key === 'V') return e.preventDefault(), !teamOn() ? toast('Mine / Whole plan is for shared plans: team mode is off (Settings › Yours › Team)') : ws.current() === 'cockpit' || ws.needsOpen() ? setLens() : toast('the lens (Mine / Whole plan) is the cockpit’s: open Needs you (n) or the cockpit', true);
   if (e.key === 'n') {
     e.preventDefault();
     // Needs you, and the keyboard in it (j k ⏎)
@@ -2674,10 +3144,12 @@ document.addEventListener('keydown', (e) => {
 
 // ---------------------------------------------------------------- start
 initNewPlan({
+  teamOn,
   currentRoot: () => currentPlan()?.root ?? null,
   openPlan: (key) => {
     const p = planByKey(key);
     if (p) openPlan(p);
+    return !!p;
   },
   showTerminal: (handle) => showTerminal(handle, true),
   refresh: (v) => drawer.refresh((x) => x.key === v.key),
@@ -2741,8 +3213,18 @@ initPages({
   openLive,
   openFile,
   openDiff,
+  openDocVers: (p, path) => insp().open({ key: `docvers#${p.key}#${path}`, kind: 'docvers', pk: p.key, path }),
+  whoOf,
+  sharePlan,
+  askShare,
+  shareAsked: (p) => shareAsked === p.key,
+  teamOn,
+  shareNot: (p) => ((shareAsked = null), refreshTab({ key: `plan#${p.key}` })),
   showTerminal: (handle, focus) => showTerminal(handle, focus),
   placeTerminal: () => {},
+  // a task's own coordinator (its focus: the task as its implementation plan)
+  focusAgentOf,
+  coordinate: (p, focus) => coordinator(p, false, focus),
 });
 setInterval(() => S.ov && !pressing() && (renderNeeds(), renderFlight()), 15_000); // relative times
 // xterm measures the cell size when a terminal opens: load the font first

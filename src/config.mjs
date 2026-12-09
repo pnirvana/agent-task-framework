@@ -34,6 +34,31 @@ export const USER_TEMPLATE = `# ATF: your own settings (atf config shows the fil
 # Everything is optional: uncomment what you want to change. The cockpit edits this file
 # too (Settings: the , key in atf-web), keeping your comments.
 
+[person]
+# Who you are: every event of a plan records your email (what you, your coordinator and
+# your agents did). git's user.email / user.name come first; these only when git has none.
+# email = "you@example.com"
+# name = "Your Name"
+
+[people]
+# Short names for others, for --for and --assign (until a shared plan's store holds them):
+# greg = "greg@example.com"
+
+[team]
+# Team mode (atf team on / off): off, ATF is yours alone; nothing is shared or synced.
+# enabled = true
+# The team's Postgres, for shared plans (atf team check tries it; the sync process uses it).
+# host = "atf-team.postgres.database.azure.com"
+# database = "atf"
+# user = "you@example.com"        # at work: your Entra login
+# token_command = "az account get-access-token --resource-type oss-rdbms --query accessToken -o tsv"
+#                                 # prints the password: run again for every connection
+# ssl = "verify-full"             # or "require" (TLS without checking the certificate)
+# What you share is checked for secrets first, by gitleaks (required) and ATF's own patterns;
+# without gitleaks, documents and recorded writes stay on this devpod unless you choose:
+# secret_scan = "patterns"        # ATF's own patterns alone (fewer secrets recognised)
+# secret_patterns = ['corp\\.internal', 'XYZ-[0-9a-f]{32}']   # the team's own, on top (regexes)
+
 [web]
 # theme = "macchiato"   # the cockpit's default (a browser can pick its own): macchiato, mocha,
 #                       # frappe, latte, intellij-dark, intellij-light, darcula, intellij-classic,

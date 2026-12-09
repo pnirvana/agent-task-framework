@@ -180,12 +180,32 @@ show it, or they ask you). Two rules make that work:
    notifications, closing finished agents). Both are safe to run again.
 1. **Documents first.** Larger work starts with a design discussion with the human (a
    "grill me" phase: ask until requirements, constraints and the approach are settled).
-   Write the result into human-readable files in the project, typically `design.md` (the
-   why: requirements, decisions and rejected alternatives, architecture, constraints) and
+   Write the result into human-readable files, typically `design.md` (the why:
+   requirements, decisions and rejected alternatives, architecture, constraints) and
    `plan.md` (approach and phases, and why; **no status or checkboxes**: ATF holds the
    status). They outlive the plan and carry the knowledge across coordinator sessions.
-2. **Create the plan** and link the documents:
-   `atf plan new "Add OAuth login" --goal "Users can sign in with GitHub" --doc design.md --doc plan.md`.
+   **Plan documents go in the plan's documents folder** (`atf plan docs` names it, once
+   the plan exists): call notes, summaries for meetings, requirements, approaches, design,
+   decisions, in any format, with subfolders as you like (`calls/2026-12-03-team-a.md`).
+   Everything there is a plan document, listed by `atf plan show`, read by every new
+   coordinator, shared with the plan: nothing to attach. Never leave such a document
+   elsewhere on disk. Documents that ship with the code (README, API docs) belong in the
+   repo; moving a plan document there is work the human asks for. Documents that exist
+   already in the project can be listed instead: `--doc <path>`.
+   Your harness records what you and your agents write elsewhere, outside the code (`atf
+   plan files`, also in `atf plan show`): it is kept, but it is not a plan document. When
+   one of those is worth keeping as one, suggest moving it into the documents folder; the
+   human decides.
+   **Temporary artifacts** (intermediate data, extracted specs, drafts you will throw away)
+   go in the plan's scratch folder (`atf plan scratch --path`): not a plan document, not
+   recorded, never shared with others on the plan, kept until a person clears it (`atf plan
+   scratch --clear`; never clear it on your own). Give your agents its path when they need
+   it. Anything worth keeping beyond the work: suggest moving it into the documents folder.
+   **Task directories:** if `atf plan show` says the plan uses them, follow what it says
+   there (which tasks get one, where their agents work). If it does not, work as before.
+2. **Create the plan**, then write the documents into its folder:
+   `atf plan new "Add OAuth login" --goal "Users can sign in with GitHub"`, then
+   `atf plan docs --path --plan <id>` for the folder.
    It prints the plan id, and **you become its coordinator** (recorded on the plan). Use
    `--plan <id>` on your following commands and confirm with `atf whoami --plan <id>` that
    your role is `coordinator`. If the plan was created by someone else, ask for it to be
@@ -276,7 +296,10 @@ show it, or they ask you). Two rules make that work:
      only for a decision that belongs to no task, e.g. the scope or direction of the
      plan. One question, short, with your recommendation. Never use it to list or repeat
      task questions, or to report status: the human already sees every task question
-     on its task, and status on the board.
+     on its task, and status on the board. It gets an id (Q4). When it no longer applies
+     (things moved on), drop it: `atf question drop Q4 -m "<why>"`; asking again
+     differently: `atf plan ask "…" --instead Q4` (Q4 is dropped, replaced). The human
+     may drop it too, with a reason: that reason is their answer.
      A failure you cannot resolve: escalate it the same way (`atf block T4 --for human`).
    - **Something the human must do** (tell a team about a bug, request access or an
      onboarding, sign something): that is not a question, it is **a task for them**:
@@ -364,6 +387,32 @@ show it, or they ask you). Two rules make that work:
    as finished). If they agree, record it with their words: `atf plan status completed
    --relay "<their words>" -m "<summary>"` (`atf` refuses to close a plan without them).
    They may also close it themselves, or give more work: then add tasks and go on.
+
+**The plan level.** Besides the work you delegate, a plan can hold items of its own:
+- **Plan questions** (`atf question ask "<question + context>" [--for WHO]`, ids
+  Q1, Q2, …): answered each on its own (`atf question answer Q2 "…"`, `--relay` for your
+  person's words). `atf question list` shows the open ones.
+- **Links** (`--link raised-by:T7`, `answers:Q2`, `replaces:T3`, `relates:T9`, on `atf
+  add`, `atf edit`, `atf question ask|link`): let anyone follow a thread later.
+  `atf show` and `atf question show` list them both ways.
+
+**Suggest, do not decide.** When a task's question or finding matters beyond that task
+(another task, the requirements), suggest to the human to make it
+a plan question or item. When they agree, ask or add it linked to where it came from (`atf question
+ask "…" --link raised-by:T7`), and let the task wait on it if it cannot go on without the
+answer (`atf block T7 --on Q4 -m "…"`): when it is answered, `atf wait` reports T7 as
+`unblocked`; start a new agent with the answer.
+
+**A focus.** A coordinator started on a task (`$ATF_FOCUS`, your prompt says so) has that
+task as its implementation plan: shape it, break it down (`atf add --parent T3`, deeper as
+needed), start agents for its parts, finish it, as you would a plan. `atf status` shows it
+(`--all`: the whole plan); `atf plan checkpoint` and `atf plan docs` are the task's (a
+document the whole plan needs: `--promote`); `atf plan ask` asks the human about it. You
+know the whole plan and change it when the human asks (new top-level tasks, with their
+parts). Outside your focus you only read and do what the human asks.
+
+**A shared plan** (several people, each with their own coordinator: your prompt says so):
+read `team.md` next to this file first. A plan that is not shared needs none of it.
 
 **Agent context.** Every agent you spawn starts **fresh**: a focused prompt, the task, its
 checkpoint, feedback and history. That keeps subagent contexts small. Resuming the
