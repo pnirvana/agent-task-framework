@@ -62,6 +62,11 @@ button.k8-crumb:hover { background: var(--surface0); color: var(--fg); }
 .k8-table thead th:first-child, .k8-table td:first-child { padding-left: 12px; }
 .k8-table thead th:hover { color: var(--fg); }
 .k8-table th .arr { color: var(--accent); }
+.k8-table th .grip { position: absolute; top: 0; bottom: 0; right: 4px; width: 7px; cursor: col-resize; touch-action: none; }
+.k8-table th .grip::after { content: ''; position: absolute; top: 25%; bottom: 25%; left: 3px; width: 1px; background: var(--surface2); opacity: 0; }
+.k8-table thead tr:hover .grip::after { opacity: 1; }
+.k8-table th .grip:hover::after, .k8-table th .grip.on::after { background: var(--accent); }
+.k8-table.sizing, .k8-table.sizing * { cursor: col-resize !important; user-select: none; }
 .k8-table th.num, .k8-table td.num { text-align: right; }
 .k8-table td { padding: 1px 12px 1px 0; white-space: nowrap; max-width: 60ch; overflow: hidden; text-overflow: ellipsis; line-height: 19px; }
 .k8-table tbody tr { cursor: default; }

@@ -16,17 +16,21 @@ const GONE_MS = 1500;
 
 /**
  * callbacks: onOpen(uid) (double click), onMenu(uid, x, y) (right click), onSort(colId)
- * (a header clicked), onCursor(uid).
+ * (a header clicked), onCursor(uid), onWidths({colId: px}) (a column's width dragged).
+ * widths: the columns' widths as kept ({colId: px}); a column not in it fits its content.
  */
-export function createTable({ onOpen = () => {}, onMenu = () => {}, onSort = () => {}, onCursor = () => {} } = {}) {
+let tables = 0;
+export function createTable({ onOpen = () => {}, onMenu = () => {}, onSort = () => {}, onCursor = () => {}, onWidths = () => {}, widths: w0 = null } = {}) {
   const wrap = h('div', 'k8-table');
   wrap.tabIndex = 0;
+  wrap.dataset.t = String(++tables);
+  const sizes = h('style'); // the widths set by dragging: a rule per column of this table
   const table = h('table');
   const thead = h('thead');
   const tbody = h('tbody');
   table.append(thead, tbody);
   const empty = h('div', 'k8-empty', '');
-  wrap.append(table, empty);
+  wrap.append(sizes, table, empty);
 
   const rows = new Map(); // uid -> {row, tr, gone}
   let cols = [];
@@ -35,6 +39,61 @@ export function createTable({ onOpen = () => {}, onMenu = () => {}, onSort = () 
   let cursor = null;
   const marked = new Set();
   let emptyText = 'Nothing here.';
+  let widths = { ...(w0 || {}) }; // colId -> px
+
+  // ---- widths: the right edge of a header dragged; a double click on it fits the content again
+  const MIN_W = 24;
+  function drawWidths() {
+    const sel = `.k8-table[data-t="${wrap.dataset.t}"]`;
+    sizes.textContent = cols
+      .map((c, i) => {
+        const px = widths[c.id];
+        if (!(px > 0) || i === cols.length - 1) return ''; // the last one takes the spare width
+        const n = i + 1;
+        return `${sel} th:nth-child(${n}), ${sel} td:nth-child(${n}) { width: ${px}px; min-width: ${px}px; max-width: ${px}px; box-sizing: border-box; overflow: hidden; text-overflow: ellipsis; }`;
+      })
+      .join('\n');
+  }
+  function grip(th, c) {
+    const g = h('span', 'grip');
+    g.title = 'drag to resize; double click: fit the content';
+    g.addEventListener('click', (e) => e.stopPropagation());
+    g.addEventListener('dblclick', (e) => {
+      e.stopPropagation();
+      if (!(c.id in widths)) return;
+      delete widths[c.id];
+      drawWidths();
+      onWidths({ ...widths });
+    });
+    g.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      g.setPointerCapture(e.pointerId);
+      const x0 = e.clientX;
+      const w = th.getBoundingClientRect().width;
+      let moved = false;
+      wrap.classList.add('sizing');
+      g.classList.add('on');
+      const move = (ev) => {
+        moved = true;
+        widths[c.id] = Math.max(MIN_W, Math.round(w + ev.clientX - x0));
+        drawWidths();
+      };
+      const up = () => {
+        g.removeEventListener('pointermove', move);
+        g.removeEventListener('pointerup', up);
+        g.removeEventListener('pointercancel', up);
+        wrap.classList.remove('sizing');
+        g.classList.remove('on');
+        if (moved) onWidths({ ...widths });
+      };
+      g.addEventListener('pointermove', move);
+      g.addEventListener('pointerup', up);
+      g.addEventListener('pointercancel', up);
+    });
+    return g;
+  }
 
   // ---- comparing, by the sort column
   const colIndex = () => Math.max(0, cols.findIndex((c) => c.id === sort.col));
@@ -55,15 +114,17 @@ export function createTable({ onOpen = () => {}, onMenu = () => {}, onSort = () 
   const cellText = (c, v) => (c?.type === 'age' ? (Number.isFinite(v) && v > 0 ? age(Date.now() - v) : '') : v == null ? '' : String(v));
   function head() {
     const tr = h('tr');
-    cols.forEach((c) => {
+    cols.forEach((c, i) => {
       const th = h('th', c.type === 'num' ? 'num' : '');
       th.append(h('span', '', c.label));
       if (c.id === sort.col) th.append(h('span', 'arr', sort.desc ? ' ▼' : ' ▲'));
       th.title = c.letter ? `sort by ${c.label} (shift+${c.letter})` : `sort by ${c.label}`;
       th.addEventListener('click', () => onSort(c.id));
+      if (i < cols.length - 1) th.append(grip(th, c));
       tr.append(th);
     });
     thead.replaceChildren(tr);
+    drawWidths();
   }
   function fill(tr, row, flash) {
     const old = [...tr.children].map((td) => td.textContent);
@@ -72,7 +133,6 @@ export function createTable({ onOpen = () => {}, onMenu = () => {}, onSort = () 
         const t = cellText(c, row.cells[i]);
         const td = h('td', [c.type === 'num' ? 'num' : '', c.type === 'age' ? 'age' : '', flash && old.length && old[i] !== t ? 'flash' : ''].filter(Boolean).join(' '), t);
         if (c.type === 'age') td.dataset.t = row.cells[i];
-        if (t.length > 40) td.title = t;
         return td;
       }),
     );
@@ -87,6 +147,11 @@ export function createTable({ onOpen = () => {}, onMenu = () => {}, onSort = () 
   tbody.addEventListener('click', (e) => {
     const tr = e.target.closest('tr');
     if (tr) setCursor(tr.dataset.uid), wrap.focus({ preventScroll: true });
+  });
+  // what does not fit shows whole on hover
+  tbody.addEventListener('mouseover', (e) => {
+    const td = e.target.closest('td');
+    if (td) td.title = td.scrollWidth > td.clientWidth ? td.textContent : '';
   });
   tbody.addEventListener('dblclick', (e) => {
     const tr = e.target.closest('tr');
@@ -240,6 +305,11 @@ export function createTable({ onOpen = () => {}, onMenu = () => {}, onSort = () 
       return true;
     },
     sort: () => ({ ...sort }),
+    /** The widths as kept ({colId: px}): replaces those set. */
+    setWidths(w) {
+      widths = { ...(w || {}) };
+      drawWidths();
+    },
     columns: () => cols,
     apply,
     setFilter(fn) {
