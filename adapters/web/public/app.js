@@ -1856,7 +1856,7 @@ function otherItem(it, p) {
   const me = tm.me ?? S.ov.human ?? 'human';
   const people = Object.keys(tm.names ?? {}).filter((x) => x !== tm.me && x !== it.whose);
   const acts = it.kind === 'team-task'
-    ? [b('Take it', () => pendingRun(it, 'Take it', () => act('task-for', p, it.task, null, undefined, null, { for: me })), true), ...(people.length ? [b('Give to…', (e) => menu(e, people.map((x) => ({ label: whoOf(p, x), run: () => giveTo(x) }))))] : []), b('Open', open)]
+    ? [b('Hand to my coordinator', () => pendingRun(it, 'Hand to my coordinator', () => act('task-for', p, it.task, null, undefined, null, { for: me })), true), b('Plan its implementation', () => pendingRun(it, 'Plan its implementation', () => coordinator(p, false, it.task))), ...(people.length ? [b('Give to…', (e) => menu(e, people.map((x) => ({ label: whoOf(p, x), run: () => giveTo(x) }))))] : []), b('Open', open)]
     : fq
     ? [
         b('Take it', () => pendingRun(it, 'Take it', () => act('question-for', p, null, null, undefined, it.question, { for: tm.me ?? S.ov.human ?? 'human' })), !it.whose),
@@ -2028,7 +2028,7 @@ function treeRow(p, t, more = null, rel = 0) {
       { class: 'side' },
       coord ? h('span', { class: `cmark${fc ? ` ${fc.status}` : ''}${yours ? ' yours' : ''}`, title: `coordinated by ${coord.id}` }, '◆') : '',
       whose ? h('span', { class: `whose${t.holder ? '' : ' nobody'}` }, whose) : '',
-      team && !t.holder && !fin_ && !(t.depth ?? 0) ? h('button', { class: 'take', title: `take ${t.id}: yours to shape and coordinate`, onclick: (e) => (e.stopPropagation(), act('task-for', p, t.id, null, undefined, null, { for: p.team?.me ?? S.ov.human ?? 'human' })) }, 'Take') : '',
+      team && !t.holder && !fin_ && !(t.depth ?? 0) ? h('button', { class: 'take', title: `${t.id} becomes yours: your plan's coordinator handles it (or open it: plan its implementation with a coordinator of its own)`, onclick: (e) => (e.stopPropagation(), act('task-for', p, t.id, null, undefined, null, { for: p.team?.me ?? S.ov.human ?? 'human' })) }, '⇢ my coordinator') : '',
       act ? h('span', { class: `adot ${act.cls}` }) : '',
       side,
     ),
@@ -2473,7 +2473,7 @@ function unitCard(p, tid, work, fs) {
   const fin = leaves.filter((x) => ['done', 'cancelled'].includes(x.status)).length;
   const coordEl = fc
     ? h('span', { class: `cchip${waits ? ' waits' : ''}`, title: `its coordinator ${fc.name} · ${waits ? 'waits for you' : `${fc.status} ${ago(fc.since)}`} · its terminal`, onclick: (e) => (e.stopPropagation(), showTerminal(fc.handle, true)) }, h('span', { class: `dot ${waits ? 'blocked' : fc.status}` }), fc.name)
-    : h('span', { class: 'cchip off', title: `no coordinator runs for ${tid}: start one`, onclick: (e) => (e.stopPropagation(), coordinator(p, false, tid)) }, h('span', { class: 'dot off' }), '▶ Coordinate it');
+    : h('span', { class: 'cchip off', title: `no coordinator runs for ${tid}: start its coordinator again (it carries on with the task's implementation plan)`, onclick: (e) => (e.stopPropagation(), coordinator(p, false, tid)) }, h('span', { class: 'dot off' }), '▶ Continue its implementation plan');
   const inner = parentsOf(p, t);
   return h(
     'div',

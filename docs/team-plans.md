@@ -192,7 +192,7 @@ focus**, as there is one per plan today (Greg working on two topics runs two).
   meanwhile. Its parts wait on what it waits on (T2.1 on T1, via T2), so no agent starts on
   them before; taking it says so ("waits on T1"), and so do its coordinator's prompt and
   status.
-- **Started** from a task in atf-web (Coordinate it) or `atf coordinate --focus T3`; only
+- **Started** from a task in atf-web (How it gets done › Plan its implementation) or `atf coordinate --focus T3`; only
   on a task its person holds, or a nobody's one, taken then. It is named after the task
   (hannibal-t3, hannibal-greg-t3) and resumes its own session.
 - **In the cockpit** (Mine), a task you coordinate looks like a plan does today: a card of
@@ -513,8 +513,8 @@ for nobody yet. `--speed 2` is twice as fast. In `real` the same team, repositor
 `--kind` for another). `planned` is `real` with the plan already shaped, every task nobody's:
 two topics someone would take and coordinate (Fee rules, the member's fee page), an
 ordinary task one agent does (the README), a large one with two topics of its own
-(Reminders: the due-date email, the fee-start notice). Take one, Coordinate it (a
-coordinator of its own, the task its focus), work on it as on a plan. Each stays in
+(Reminders: the due-date email, the fee-start notice). Plan one's implementation (a
+coordinator of its own, the task its focus; Hand to my coordinator: your plan's coordinator handles it), work on it as on a plan. Each stays in
 `~/atf-demo/<sim|real|planned>` (ports 7441, 7451, 7471); `reset <demo>` starts over.
 Another person's coordinator of a shared plan runs under a name of its own
 (`hannibal-greg`); atf-web's plan lines still name the plan's first coordinator.

@@ -269,6 +269,10 @@ body.dwide #drawer .dgrip { display: none; }
 .card pre.perm { white-space: pre-wrap; word-break: break-all; margin: 0 0 8px; font-size: 13px; }
 .card.review { border-color: color-mix(in srgb, var(--pink) 50%, transparent); }
 .card.fail { border-color: color-mix(in srgb, var(--red) 50%, transparent); }
+.card.how { border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.card.how .how-opts { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px 18px; }
+.card.how .how-opt { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.card.how .how-opt p { margin: 0; white-space: normal; color: var(--subtext0); font-size: 13px; }
 .card h3 { margin: 0 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--subtext0); }
 .card p { margin: 4px 0; white-space: pre-wrap; }
 .sec { margin-top: 22px; }
