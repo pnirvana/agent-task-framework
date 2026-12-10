@@ -947,4 +947,6 @@ body.solo #top .brand::after { content: ' · ' attr(data-solo); color: var(--fg-
 #todos .item.todo-row .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #todos .item.todo-row .t .par { font-weight: normal; }
 #todos .pgrp.folded .grp-h { border-bottom: 0; }
+/* a plan's tasks are a few lines: its header scrolls with them (sticky, it slid over its own last rows) */
+#todos .grp-h { position: relative; }
 #todos-fold .linkish { font-size: 11px; margin-right: 6px; white-space: nowrap; }
