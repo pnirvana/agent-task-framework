@@ -57,6 +57,8 @@ const S = {
   logs: new Map(),
   plansFolded: new Set(store.get('plansFolded', [])),
   pausedOpen: store.get('pausedOpen', false), // the "Paused plans" list unfolded (kept)
+  taskFold: store.get('taskFold', {}), // a task with parts folded or unfolded by you: {"<plan key>#T3": 'folded' | 'open'} (this browser)
+  doneOpen: new Set(), // runs of finished tasks unfolded ("<plan key>#<first id>"), until a reload
   hidden: new Set(store.get('hiddenPlans', [])), // plans you hid from your lists (this browser; nobody else's)
   hiddenOpen: store.get('hiddenOpen', false), // the "Hidden plans" list unfolded (kept)
   closedOpen: store.get('closedOpen', false), // the "Closed plans" list unfolded (kept)
@@ -2010,17 +2012,26 @@ function treeRow(p, t, more = null, rel = 0) {
   const kids = t.children.length;
   const fin = kids ? t.children.filter((id) => ['done', 'cancelled'].includes(p.st.tasks[id]?.rollup_status ?? p.st.tasks[id]?.status)).length : 0;
   const who = t.owner ? whoOf(p, t.owner, t.owner_person) : t.ready ? 'ready' : '';
+  const shut = kids ? taskFolded(p, t) : false;
   // a leaf: its own activity; a parent: how many of its leaves are in progress, the most urgent first
   let act = activityOf(p, t);
   let side = kids ? `${fin}/${kids}` : who;
   if (kids) {
-    const acts = leavesOf(p.st, t).map((x) => activityOf(p, x)).filter(Boolean);
+    const leaves = leavesOf(p.st, t);
+    const acts = leaves.map((x) => activityOf(p, x)).filter(Boolean);
     if (acts.length) {
       act = acts.sort((a, b) => ACT_ORDER.indexOf(a.cls) - ACT_ORDER.indexOf(b.cls))[0];
       act = { ...act, tip: `${acts.length} in progress below, ${fin} of ${kids} parts done` };
       side = `${acts.length} ${act.cls === 'working' ? 'working' : 'in progress'}`;
+    } else if (shut) {
+      // folded: how much is still open below it (any depth)
+      const open = leaves.filter((x) => !['done', 'cancelled'].includes(x.status)).length;
+      side = open ? `${open} open · ${fin}/${kids}` : `${fin}/${kids}`;
     }
   }
+  const twisty = kids
+    ? h('span', { class: 'twisty', title: shut ? `show its ${kids} part${kids === 1 ? '' : 's'}` : 'fold its parts', onclick: (e) => (e.stopPropagation(), foldTask(p, t, !shut)) }, shut ? '▸' : '▾')
+    : h('span', { class: 'twisty' })
   // a shared plan: whose it is (where it changes from its parent's), its coordinator (a task
   // someone coordinates), Take it while nobody's; a task you coordinate: a click brings its card
   const team = teamPlan(p);
@@ -2046,7 +2057,8 @@ function treeRow(p, t, more = null, rel = 0) {
   };
   return h(
     'div',
-    { class: `trow${fin_ ? ' fin' : ''}${kids ? ' parent' : ''}${act ? ` act-${act.cls}` : ''}${yours ? ' coordinated' : ''}`, dataset: { open: `task#${p.key}#${t.id}` }, style: `padding-left:${12 + ((t.depth ?? 0) - rel) * 16}px`, title: tip, onclick: open },
+    { class: `trow tw${fin_ ? ' fin' : ''}${kids ? ' parent' : ''}${act ? ` act-${act.cls}` : ''}${yours ? ' coordinated' : ''}`, dataset: { open: `task#${p.key}#${t.id}` }, style: `padding-left:${12 + ((t.depth ?? 0) - rel) * 16}px`, title: tip, onclick: open },
+    twisty,
     h('span', { class: `s-${s}` }, STATUS_ICON[s] ?? ''),
     h('span', { class: 'tid' }, t.id),
     h('span', { class: 'tt' }, t.title, more ?? ''),
@@ -2060,6 +2072,57 @@ function treeRow(p, t, more = null, rel = 0) {
       side,
     ),
   );
+}
+/** A task with parts folded: as you left it, else folded once all of it is finished. */
+function taskFolded(p, t) {
+  const mine = S.taskFold[`${p.key}#${t.id}`];
+  return mine ? mine === 'folded' : ['done', 'cancelled'].includes(t.rollup_status ?? t.status);
+}
+function foldTask(p, t, fold) {
+  const k = `${p.key}#${t.id}`;
+  const auto = ['done', 'cancelled'].includes(t.rollup_status ?? t.status);
+  if (fold === auto) delete S.taskFold[k]; // as it would be anyway: nothing to remember
+  else S.taskFold[k] = fold ? 'folded' : 'open';
+  store.set('taskFold', S.taskFold);
+  renderPlans();
+  drawer.refresh((v) => v.kind === 'plan' && v.pk === p.key);
+}
+const DONE_RUN = 3; // this many finished tasks side by side: one row
+/**
+ * A plan's task rows (Plans, the plan page): the parts of a folded task left out, and a run
+ * of finished siblings (DONE_RUN or more) as one row, "✓ 12 done", unfolded by a click.
+ * `more(t)`: what a row adds after its title; `rel`: the depth shown as the left edge.
+ */
+function treeRows(p, tasks, { rel = 0, more = null } = {}) {
+  const st = p.st;
+  const shown = [];
+  for (const t of tasks) {
+    if ((t.path ?? []).some((a) => st.tasks[a]?.children.length && taskFolded(p, st.tasks[a]) && tasks.includes(st.tasks[a]))) continue;
+    shown.push(t);
+  }
+  const fin = (t) => ['done', 'cancelled'].includes(t.rollup_status ?? t.status) && (!t.children.length || taskFolded(p, t));
+  const out = [];
+  for (let i = 0; i < shown.length; ) {
+    const t = shown[i];
+    let j = i;
+    while (j < shown.length && fin(shown[j]) && shown[j].parent === t.parent && (shown[j].depth ?? 0) === (t.depth ?? 0)) j++;
+    const run = shown.slice(i, j);
+    const k = `${p.key}#${t.id}`;
+    if (run.length >= DONE_RUN && !S.doneOpen.has(k)) {
+      out.push(h('div', { class: 'trow tw fin donerun', style: `padding-left:${12 + ((t.depth ?? 0) - rel) * 16}px`, title: run.map((x) => `${x.id} ${x.title}`).join('\n'), onclick: () => (S.doneOpen.add(k), renderPlans(), drawer.refresh((v) => v.kind === 'plan' && v.pk === p.key)) },
+        h('span', { class: 'twisty' }, '▸'), h('span', { class: 's-done' }, '✓'), h('span', { class: 'tt' }, `${run.length} done`, h('span', { class: 'dim' }, ` · ${run[0].id}–${run[run.length - 1].id}`)), h('span', { class: 'side' })));
+      i = j;
+      continue;
+    }
+    const n = Math.max(1, run.length);
+    if (run.length >= DONE_RUN)
+      // unfolded: its head folds it again
+      out.push(h('div', { class: 'trow tw fin donerun open', style: `padding-left:${12 + ((t.depth ?? 0) - rel) * 16}px`, title: 'fold them again', onclick: () => (S.doneOpen.delete(k), renderPlans(), drawer.refresh((v) => v.kind === 'plan' && v.pk === p.key)) },
+        h('span', { class: 'twisty' }, '▾'), h('span', { class: 's-done' }, '✓'), h('span', { class: 'tt' }, `${run.length} done`), h('span', { class: 'side' })));
+    for (const x of shown.slice(i, i + n)) out.push(treeRow(p, x, more ? more(x) : null, rel));
+    i += n;
+  }
+  return out;
 }
 /**
  * Mine, a plan where you coordinate tasks: only your part of it in the Plans panel (a big
@@ -2079,7 +2142,7 @@ function mineTree(p) {
   const rows = [];
   for (const r of roots) {
     const base = st.tasks[r].depth ?? 0;
-    rows.push(h('div', { class: 'mine-g' }, st.order.map((id) => st.tasks[id]).filter((t) => inside(t, r)).map((t) => treeRow(p, t, null, base))));
+    rows.push(h('div', { class: 'mine-g' }, treeRows(p, st.order.map((id) => st.tasks[id]).filter((t) => inside(t, r)), { rel: base })));
   }
   if (!(S.focusTask && S.focus === p.id)) {
     // yours, not coordinated (yet): the outermost of them
@@ -2110,7 +2173,7 @@ function renderPlans() {
     const head = planHead(p, [`${fin}/${leaves.length}`]);
     head.prepend(h('span', { class: 'fold', title: folded ? 'show its tasks' : 'hide its tasks', onclick: fold }, folded ? '▸' : '▾'));
     if (S.focus !== p.id) head.querySelector('.right')?.prepend(h('button', { class: 'icon hideb', title: 'hide this plan from your lists (yours only; under Hidden plans, at the end; what needs you from it still shows)', onclick: (e) => (e.stopPropagation(), setHidden(p, true)) }, 'hide'));
-    kids.push(h('section', { class: 'pgrp', style: `--pc:${colourOf(p)}` }, head, folded ? '' : h('div', { class: 'tree' }, mineTree(p) ?? (st.order.length ? st.order.map((id) => treeRow(p, st.tasks[id])) : h('div', { class: 'empty' }, 'no tasks yet')))));
+    kids.push(h('section', { class: 'pgrp', style: `--pc:${colourOf(p)}` }, head, folded ? '' : h('div', { class: 'tree' }, mineTree(p) ?? (st.order.length ? treeRows(p, st.order.map((id) => st.tasks[id])) : h('div', { class: 'empty' }, 'no tasks yet')))));
   }
   if (!open.length) kids.push(h('div', { class: 'empty' }, 'No open plans. ', h('a', { onclick: () => openNewPlan() }, '+ New plan')));
   const held = S.focus ? [] : openPlans().filter(paused).sort((a, b) => planTitle(a).localeCompare(planTitle(b)));
@@ -3234,6 +3297,7 @@ initSettings({
   resetLayout,
 });
 initPages({
+  treeRows,
   sharedChip,
   // workspaces that open a file of a project (Files): its view in the details offers them
   fileOpeners: () => ws.openers('file').map((o) => ({ title: o.title, icon: o.icon, run: (root, path, opts) => (drawer.close(), o.fn(root, path, opts)) })),

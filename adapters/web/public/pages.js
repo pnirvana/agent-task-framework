@@ -368,9 +368,11 @@ function planPage(tab, p) {
       'Tasks',
       // the Plans panel's rows (status, the dot of what is worked on right now, owner), and
       // more where there is room: what its live run says
-      h('div', { class: 'tree in-page' }, st.order.map((id) => {
-        const badge = p.live?.[id];
-        return ctx.treeRow(p, st.tasks[id], badge ? h('span', { class: `live c-${badge.color}`, title: badge.text }, `  ${badge.glyph} ${first(badge.text, 60)}`) : null);
+      h('div', { class: 'tree in-page' }, ctx.treeRows(p, st.order.map((id) => st.tasks[id]), {
+        more: (t) => {
+          const badge = p.live?.[t.id];
+          return badge ? h('span', { class: `live c-${badge.color}`, title: badge.text }, `  ${badge.glyph} ${first(badge.text, 60)}`) : null;
+        },
       })),
     ),
   );

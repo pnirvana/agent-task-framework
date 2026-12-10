@@ -100,6 +100,11 @@ Plans that need you come first, then those at work, then the quiet ones.
   (its agent works or a command of it runs), yellow (a command waits for your approval),
   grey (its agent waits), hollow (nothing running), red (no agent runs it); a parent shows
   how many of its tasks are in progress, with the most urgent dot.
+  A task with parts folds (▸ / ▾ in front of it): finished ones start folded, the rest open,
+  and what you choose is kept (this browser); folded, it says how many parts are still open,
+  or how many are in progress with their dot. Three or more finished tasks side by side are
+  one row, `✓ 12 done · T1–T12`: a click shows them, `▾ 12 done` folds them again. The plan
+  page's task list folds the same way.
 - **Needs you:** what needs you now, per plan, with its action at hand:
   questions, reviews, a coordinator waiting, a command waiting for your approval, a plan
   without a coordinator, a task in progress that no agent runs any more (no session and
