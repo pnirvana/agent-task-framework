@@ -152,10 +152,10 @@ function heldFact(p, t, tab) {
   const title = 'whose coordinator handles it: starts its agents, reviews, approves, ends it';
   // (taking one that waits: yours to prepare, not to start yet)
   const waits = !done && t.waiting_on?.length ? h('span', { class: 'dim', title: 'taking it is fine: you can shape it now; its agents start once these are done' }, ` · waits on ${t.waiting_on.join(', ')}`) : '';
-  if (!t.holder) return h('span', { title }, "nobody's yet", done ? '' : [' · ', h('a', { onclick: () => hold('me') }, 'Take it')], waits);
+  if (!t.holder) return h('span', { title }, "nobody's yet", waits); // (How it gets done: hand it to your coordinator)
   if (t.holder === me)
     return h('span', { class: 'held mine', title }, 'yours', done ? '' : [' · give to ', ...people.flatMap((e, i) => [i ? ', ' : '', h('a', { onclick: () => hold(e) }, ctx.whoOf(p, e))]), people.length ? ' or ' : '', h('a', { onclick: () => hold(null) }, 'nobody')]);
-  return h('span', { class: 'held', title }, `${ctx.whoOf(p, t.holder)}'s`, done ? '' : [' · ', h('a', { title: `you hold it then; ${ctx.whoOf(p, t.holder)} is told`, onclick: () => hold('me') }, 'Take over')]);
+  return h('span', { class: 'held', title }, `${ctx.whoOf(p, t.holder)}'s`, done ? '' : [' · ', h('a', { title: `yours then: your plan's coordinator handles it; ${ctx.whoOf(p, t.holder)} is told`, onclick: () => hold('me') }, 'Take over for my coordinator')]);
 }
 
 /**
@@ -166,9 +166,31 @@ function heldFact(p, t, tab) {
 function focusFact(p, t) {
   const a = ctx.focusAgentOf(p, t.id);
   if (a) return h('span', { title: 'its own coordinator: the task is its implementation plan' }, 'coordinator ', h('a', { onclick: () => ctx.showTerminal(a.handle, true, p) }, h('span', { class: `dot ${a.status}` }), ' ', a.actor ?? a.name));
-  if (['done', 'cancelled', 'failed'].includes(t.status)) return '';
-  if (p.st.shared && t.holder && t.holder !== p.team?.me) return '';
-  return h('a', { title: `a coordinator of its own for ${t.id}: it works on the task as on a plan (shapes it, breaks it down, starts its agents), knowing the whole plan${p.st.shared && !t.holder ? '; you take the task' : ''}`, onclick: () => ctx.coordinate(p, t.id) }, '▶ Coordinate it');
+  return '';
+}
+
+/**
+ * How it gets done (not started, nobody works on it, not another person's): the two ways,
+ * side by side. Its own coordinator plans its implementation (docs/team-plans.md, A
+ * coordinator's focus); or your plan's coordinator handles it with the rest (a shared plan,
+ * nobody's: you hand it to it; else it does anyway).
+ */
+function howCard(p, t, tab) {
+  if (['done', 'cancelled', 'failed'].includes(t.status) || t.owner || ctx.focusAgentOf(p, t.id)) return '';
+  const me = p.st.shared ? p.team?.me : null;
+  if (p.st.shared && (!me || (t.holder && t.holder !== me))) return '';
+  const opt = (b, text) => h('div', { class: 'how-opt' }, btn(b), h('p', {}, text));
+  const own = opt(
+    { label: '▶ Plan its implementation', primary: true, tip: `a coordinator of its own for ${t.id}`, run: () => ctx.coordinate(p, t.id) },
+    `A coordinator of its own for ${t.id}, as for a plan: it shapes it with you, breaks it into subtasks, starts their agents and reviews them, knowing the whole plan.${me && !t.holder ? ' The task becomes yours.' : ''}`,
+  );
+  const plan = me && !t.holder
+    ? opt(
+        { label: '⇢ Hand to my coordinator', tip: `${t.id} becomes yours: your plan's coordinator handles it`, run: () => ctx.act('hold', p, t.id, null, null, null, { for: 'me' }).then((ok) => ok && ctx.refreshTab(tab)) },
+        `Your plan's coordinator handles ${t.id} along with the rest of your part of the plan: it starts an agent on it, reviews and approves it.`,
+      )
+    : h('div', { class: 'how-opt' }, h('p', { class: 'dim' }, `Otherwise ${me ? 'your' : 'the'} plan's coordinator handles it along with the rest of the plan.`));
+  return h('div', { class: 'card how' }, h('h3', {}, 'How it gets done'), h('div', { class: 'how-opts' }, own, plan));
 }
 
 function taskPage(tab, p) {
@@ -197,6 +219,7 @@ function taskPage(tab, p) {
   );
   const out = [h('h1', {}, h('span', { class: 'id' }, t.id), t.title), facts];
   if (t.path.length) out.push(h('div', { class: 'facts' }, 'part of ', t.path.map((id, i) => [i ? ' › ' : '', h('a', { onclick: () => ctx.openTask(p, id) }, `${id} ${st.tasks[id]?.title ?? ''}`)])));
+  out.push(howCard(p, t, tab));
   out.push(h('div', { class: 'toolbar' }, ctx.actionsFor({ p, task: t.id, tab }).map(btn)));
   out.push(composer(tab));
   if (b?.question)

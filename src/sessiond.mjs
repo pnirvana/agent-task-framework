@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 // ATF's session daemon (docs/webui-design.md §4.1): holds the agents' terminals, so they
-// outlive the web server, the browser and the terminal that started them. One process per
-// user, a Unix socket only its owner can open, newline-delimited JSON.
+// outlive the browser and the terminal that started them. One per ATF instance (a config
+// folder: yours, or a test setup's own XDG_CONFIG_HOME), a Unix socket only its owner can
+// open, newline-delimited JSON. It runs the sync of shared plans (src/syncd.mjs). Stopping
+// atf-web stops it, its sessions and the sync (unless another atf-web of the instance is
+// connected); atf-web replaces one that runs older code.
 //
 // A terminal per session, without native modules:
 //   Linux:  util-linux `script` (accepts a pipe on stdin, >= 2.35)
@@ -19,7 +22,10 @@
 //   {op:'resizes', id} -> ok {list}: its last resizes, who asked and why
 //   {op:'kill', id}    hang up (the session stays listed, exited)
 //   {op:'remove', id}  hang up and forget it
-//   {op:'shutdown'}    hang up every session and exit
+//   {op:'hello', web?: {port, pid}} -> ok {pid, started, code, sessions, webs}: what runs
+//                      (web: the connection is an atf-web's, until it closes)
+//   {op:'shutdown', ifLastWeb?} hang up every session and exit -> ok {ended}; ifLastWeb: only
+//                      when no other atf-web is connected, else ok {kept: true, webs}
 // Events (to every client): {ev:'sessions', list}, {ev:'exit', id, code};
 // to attached clients: {ev:'replay', …}, {ev:'out', id, data}, {ev:'size', id, cols, rows}
 // (another client resized it).
@@ -34,13 +40,37 @@ import { spawn, execFile } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { answerColors } from './termcolors.mjs';
 
-/** The daemon's socket: $ATF_SESSIOND_SOCKET, else in $XDG_RUNTIME_DIR (or the temp dir), owner only. */
+/**
+ * The daemon's socket: $ATF_SESSIOND_SOCKET, else in $XDG_RUNTIME_DIR (or the temp dir),
+ * owner only: sessiond.sock for your config folder (~/.config/atf), one of its own for
+ * another (a test setup's XDG_CONFIG_HOME: its own daemon, its own sync).
+ */
 export function socketPath() {
   if (process.env.ATF_SESSIOND_SOCKET) return process.env.ATF_SESSIOND_SOCKET;
   const dir = path.join(process.env.XDG_RUNTIME_DIR || os.tmpdir(), `atf-${process.getuid()}`);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  return path.join(dir, 'sessiond.sock');
+  const cfg = path.resolve(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'));
+  const own = cfg === path.join(os.homedir(), '.config') ? '' : `-${crypto.createHash('sha1').update(cfg).digest('hex').slice(0, 10)}`;
+  return path.join(dir, `sessiond${own}.sock`);
 }
+
+/**
+ * The code this checkout runs: its src files' sizes and times (a pull changes it). The
+ * daemon keeps the one it started with; atf-web replaces a daemon whose code differs.
+ */
+export function codeSig() {
+  const src = path.dirname(new URL(import.meta.url).pathname);
+  const h = crypto.createHash('sha1').update(src);
+  for (const d of [src, path.join(src, 'remotes')])
+    for (const f of (fs.existsSync(d) ? fs.readdirSync(d) : []).sort()) {
+      if (!/\.(mjs|sql)$/.test(f)) continue;
+      const st = fs.statSync(path.join(d, f));
+      h.update(`${f}:${st.size}:${st.mtimeMs}\n`);
+    }
+  return h.digest('hex').slice(0, 12);
+}
+const CODE = codeSig();
+const STARTED = Date.now();
 
 const MAX_BUF = 2 << 20; // characters of output kept per session for replay
 const MARK = /\x1b\]6973;tty;([^;\x07]*);(\d+)\x07/;
@@ -228,12 +258,20 @@ function handle(c, req) {
       sessions.delete(s.id);
       broadcastList();
       return ok();
-    case 'shutdown':
+    case 'hello': {
+      if (req.web) c.web = { port: req.web.port ?? null, pid: req.web.pid ?? null };
+      return ok({ pid: process.pid, started: STARTED, code: CODE, sessions: [...sessions.values()].filter((x) => !x.exited).length, webs: [...clients].filter((x) => x.web).map((x) => x.web) });
+    }
+    case 'shutdown': {
+      const others = [...clients].filter((x) => x !== c && x.web).map((x) => x.web);
+      if (req.ifLastWeb && others.length) return ok({ kept: true, webs: others });
+      const ended = [...sessions.values()].filter((x) => !x.exited).length;
       for (const x of sessions.values()) hangup(x);
-      ok();
+      ok({ ended });
       log('shutdown');
       setTimeout(() => process.exit(0), 300);
       return;
+    }
     default:
       throw new Error(`unknown op ${req.op}`);
   }
