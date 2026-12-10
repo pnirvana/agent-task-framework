@@ -2095,6 +2095,18 @@ const DONE_RUN = 3; // this many finished tasks side by side: one row
  */
 function treeRows(p, tasks, { rel = 0, more = null } = {}) {
   const st = p.st;
+  // as the tree reads, each task's parts right under it (a plan with outline ids is in that
+  // order already; older ones list tasks as they were added: a part added later came last)
+  if (!st.outline_ids) {
+    const among = new Set(tasks);
+    const out = [];
+    const visit = (t) => {
+      out.push(t);
+      for (const c of t.children) if (among.has(st.tasks[c])) visit(st.tasks[c]);
+    };
+    for (const t of tasks) if (!among.has(st.tasks[t.parent])) visit(t);
+    if (out.length === tasks.length) tasks = out;
+  }
   const shown = [];
   for (const t of tasks) {
     if ((t.path ?? []).some((a) => st.tasks[a]?.children.length && taskFolded(p, st.tasks[a]) && tasks.includes(st.tasks[a]))) continue;
