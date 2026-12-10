@@ -3506,18 +3506,21 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     assert.equal((await fetch(`${base}/api/action`, { method: 'POST', headers: { ...H, 'content-type': 'text/plain' }, body: '{}' })).status, 415);
     assert.equal((await post('/api/action', {}, { origin: 'http://evil.example' })).status, 403);
 
-    // live updates: an approval is announced on the stream
+    // live updates: first the page's version (a page started on another reloads), then an approval is announced
     const ac = new AbortController();
     const stream = await fetch(`${base}/api/stream`, { headers: H, signal: ac.signal });
     const reader = stream.body.getReader();
+    const onStream = [];
     const announced = (async () => {
       let text = '';
       for (const t0 = Date.now(); Date.now() - t0 < 5000; ) {
         const { value, done } = await reader.read();
         if (done) break;
         text += new TextDecoder().decode(value);
-        const m = text.match(/data: (.*)\n\n/);
-        if (m) return JSON.parse(m[1]);
+        for (const m of text.matchAll(/data: (.*)\n\n/g)) onStream.push(JSON.parse(m[1]));
+        text = text.slice(text.lastIndexOf('\n\n') + 2);
+        const found = onStream.find((m) => m.plans);
+        if (found) return found;
       }
       return null;
     })();
@@ -3526,6 +3529,7 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     assert.equal(r.status, 200);
     assert.equal((await r.json()).message, 'approved T1: done');
     assert.deepEqual((await announced).plans, [plan.key]);
+    assert.match(onStream[0].version ?? '', /^[0-9a-f]{12}$/, 'the page\'s version first');
     ac.abort();
     assert.equal(run(['show', 'T1']).status, 'done');
     const evs = fs.readFileSync(path.join(dir, '.atf', 'plans', plan.id, 'events.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);

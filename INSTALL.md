@@ -203,7 +203,9 @@ on your own computer: it signs the browser in for a year. After that,
 cd ~/dev/agent-task-framework && git pull
 ```
 
-Then `atf-web restart` (or `systemctl --user restart atf-web`), and reload the page. It
+Then `atf-web restart` (or `systemctl --user restart atf-web`). An open page reloads
+itself when the update changed it (when something is being typed in it, it shows "atf-web
+was updated · reload" at the top instead, and keeps the text until you click it). It
 restarts the session daemon too, so the new code applies everywhere: running agents and
 shells end, and resume when started again. `atf-web restart --web-only` restarts only
 atf-web and keeps the agents running; it warns when the update also needs the daemon

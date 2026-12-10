@@ -515,6 +515,19 @@ async function load(plans = null) {
   return loading;
 }
 setInterval(() => load(), 30_000); // what depends on time (ages, an orphan after 10 minutes)
+/**
+ * atf-web restarted with changes to the page (its version, sent on connecting, is not the one
+ * this page started on): reload, unless something is being typed in it (an answer, a note, a
+ * filter): then a notice in the top of the page, a click reloads. Folds, panels, the lens and the open
+ * details come back (this browser keeps them).
+ */
+let pageVersion = null;
+const typing = () => !!S.compose || [...document.querySelectorAll('textarea, input:not([type]), input[type=text], input[type=search]')].some((e) => !e.closest('.xterm') && e.value.trim());
+function pageUpdated() {
+  if (!typing()) return location.reload();
+  if ($('#updated')) return;
+  document.body.append(h('button', { id: 'updated', class: 'updated', title: 'atf-web restarted with changes to this page: reload it (what you are typing is not kept)', onclick: () => location.reload() }, 'atf-web was updated · reload'));
+}
 function stream() {
   const es = new EventSource('/api/stream');
   let t = null;
@@ -524,6 +537,11 @@ function stream() {
     try {
       m = JSON.parse(e.data);
     } catch {}
+    if (m.version) {
+      if (pageVersion && m.version !== pageVersion) pageUpdated();
+      pageVersion ??= m.version;
+      return;
+    }
     if (m.sessions || !Array.isArray(m.plans)) acc.all = true;
     else m.plans.forEach((k) => acc.plans.add(k));
     clearTimeout(t);

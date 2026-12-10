@@ -90,6 +90,27 @@ import { teamEnabled } from '../../src/team.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(HERE, 'public');
+/**
+ * The page's version: a fingerprint of what it is made of (public/, and the text field vi keys
+ * use), taken at start. Sent to each page when it connects: a page that started on another one
+ * reloads (or, something typed in it, offers to), so a restart with changes to the page needs no
+ * reload by hand; changes to the server alone leave pages as they are.
+ */
+function pageSig() {
+  const h = crypto.createHash('sha1');
+  const walk = (d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const f = path.join(d, e.name);
+      if (e.isDirectory()) walk(f);
+      else h.update(`${path.relative(PUBLIC, f)}\n`).update(fs.readFileSync(f));
+    }
+  };
+  walk(PUBLIC);
+  const tf = path.join(HERE, '..', 'herdr', 'lib', 'textfield.mjs');
+  if (fs.existsSync(tf)) h.update(fs.readFileSync(tf));
+  return h.digest('hex').slice(0, 12);
+}
+const PAGE = pageSig();
 const SESSIONS_CLI = path.resolve(HERE, '../../bin/atf-sessions.mjs');
 const ATF_CLI = path.resolve(HERE, '../../bin/atf.mjs');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.json': 'application/json', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json', '.txt': 'text/plain; charset=utf-8' };
@@ -1459,6 +1480,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       case 'GET /api/stream': {
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
         res.write(': hello\n\n');
+        res.write(`data: ${JSON.stringify({ version: PAGE })}\n\n`);
         streams.add(res);
         req.on('close', () => streams.delete(res));
         return;

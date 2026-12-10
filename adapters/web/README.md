@@ -16,6 +16,11 @@ atf-web restart --web-only  # only atf-web: the agents go on (it warns if the da
 atf-web stop                # atf-web, the session daemon, its agents, the sync
 ```
 
+After a restart that changed the page, an open page reloads itself (folds, panels, the lens
+and the open details come back); with something typed in it, it says "atf-web was updated ·
+reload" at the top and waits for a click. A restart that changed only the server leaves it
+as it is.
+
 Open the printed URL once per browser: the token sets a cookie for a year, after which
 `http://localhost:7420` is enough. `atf-web url` prints it again. The server listens on
 127.0.0.1 only and answers requests addressed to `localhost` only (a web page cannot reach
