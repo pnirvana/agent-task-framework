@@ -47,8 +47,10 @@ do), show the user, then build it.
 - Commit and push only when the user asks.
 - `npm test` takes about 3 minutes: run it with a long timeout. Add tests for what you
   build.
-- **Do not restart the user's real atf-web or session daemon** (`atf-sessions stop`
-  ends every running agent and shell). To try things, start a separate atf-web on its
-  own port with its own `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `ATF_SESSIOND_SOCKET`,
-  and `ATF_HERDR_SOCKET=` (empty) so it does not take herdr's agents.
+- **Do not stop or restart the user's real atf-web or session daemon** (`atf-web stop`,
+  `atf-web restart` and `atf-sessions stop` end every running agent and shell). To try
+  things, start a separate atf-web on its own port with its own `XDG_CONFIG_HOME` (it
+  then has a session daemon of its own) and `XDG_STATE_HOME`, and `ATF_HERDR_SOCKET=`
+  (empty) so it does not take herdr's agents; `atf-web stop --port N` in that environment
+  stops it.
 - This instance runs inside herdr: unset `HERDR_*` for test servers and agents.

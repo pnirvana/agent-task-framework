@@ -58,8 +58,10 @@ do), show the user, then build it.
 - A local cluster exists on this Mac for trying things: kubectl context
   `rancher-desktop`. Never act on any other context; create your own test namespace
   and delete only what you created.
-- **Do not restart the user's real atf-web or session daemon** (`atf-sessions stop`
-  ends every running agent and shell). To try things, start a separate atf-web on its
-  own port with its own `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `ATF_SESSIOND_SOCKET`,
-  and `ATF_HERDR_SOCKET=` (empty) so it does not take herdr's agents.
+- **Do not stop or restart the user's real atf-web or session daemon** (`atf-web stop`,
+  `atf-web restart` and `atf-sessions stop` end every running agent and shell). To try
+  things, start a separate atf-web on its own port with its own `XDG_CONFIG_HOME` (it
+  then has a session daemon of its own) and `XDG_STATE_HOME`, and `ATF_HERDR_SOCKET=`
+  (empty) so it does not take herdr's agents; `atf-web stop --port N` in that environment
+  stops it.
 - This instance runs inside herdr: unset `HERDR_*` for test servers and agents.

@@ -377,8 +377,10 @@ Details: [adapters/opencode/README.md](adapters/opencode/README.md).
 is being worked on, and every agent's terminal, and you can act on all of it right there.
 
 ```sh
-atf-web            # starts it and prints the address to open (with its sign-in token)
+atf-web            # starts it in the background and prints the address to open (with its sign-in token)
 atf-web url        # the address again
+atf-web restart    # after an update (--web-only: atf-web alone, the agents go on)
+atf-web stop       # stops it, with the agents it runs
 ```
 
 ![The cockpit: plans, what needs you, what is in flight, and the coordinator's terminal](docs/images/web-cockpit.jpg)
@@ -448,6 +450,18 @@ atf projects         # known projects (registered automatically on init / plan c
 
 In herdr, the board's **Overview** tab (`0`) shows the same across projects, including
 stalled agents, and jumps into any plan, task or agent (see `adapters/herdr/README.md`).
+
+## With a team
+
+ATF is yours alone unless you switch **team mode** on (`atf team on`, or atf-web: Settings ›
+Yours › Team). Then a plan can be shared with your team (`atf plan share`) and joined on
+another devpod (`atf plan join <id>`): each person has their own coordinator, a task is
+held by one person, plan questions go to whoever takes them, and documents sync, checked
+for secrets first. Plans are shared through the team's Postgres (`[team]` in your config;
+`atf team setup` prints the SQL to run once, `atf team check` tries the connection) or a
+shared folder. Off, nothing is shared, synced or connected, and nothing of it shows.
+
+Details: [docs/team-plans.md](docs/team-plans.md).
 
 ## Configuration (env)
 

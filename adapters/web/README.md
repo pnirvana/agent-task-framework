@@ -9,7 +9,11 @@ without herdr or a terminal. Design: [docs/webui-design.md](../../docs/webui-des
 Installing, step by step (also for an agent helping you): [INSTALL.md](../../INSTALL.md).
 
 ```sh
-atf-web                     # prints http://localhost:7420/?token=…
+atf-web                     # starts it in the background; prints http://localhost:7420/?token=…
+atf-web status              # what runs (atf-web, its log, the session daemon)
+atf-web restart             # after a pull: atf-web and the session daemon (agents end)
+atf-web restart --web-only  # only atf-web: the agents go on (it warns if the daemon is out of date)
+atf-web stop                # atf-web, the session daemon, its agents, the sync
 ```
 
 Open the printed URL once per browser: the token sets a cookie for a year, after which
@@ -23,10 +27,12 @@ On a remote machine (a devpod), tunnel the one port and open the URL locally:
 ssh -L 7420:localhost:7420 <devpod>
 ```
 
-`atf-web` starts ATF's session daemon (`atf-sessiond`) if it is not running, and runs the
-supervisor: finished agents are closed, an idle coordinator is nudged when something
-needs it. Agents run in the daemon, so they keep running when you close the page or
-restart `atf-web`. Pick the agent kind in the settings (`,`) or in `~/.config/atf/config.toml`:
+`atf-web` starts ATF's session daemon (`atf-sessiond`) if it is not running (and replaces
+one running older code), and runs the supervisor: finished agents are closed, an idle
+coordinator is nudged when something needs it. Agents run in the daemon, so they keep
+running when you close the page or restart only atf-web (`--web-only`); `atf-web stop`
+or a plain restart ends them. Each config folder (`XDG_CONFIG_HOME`) has its own daemon:
+a test setup runs beside yours on its own port. Pick the agent kind in the settings (`,`) or in `~/.config/atf/config.toml`:
 
 ```toml
 [sessions]
