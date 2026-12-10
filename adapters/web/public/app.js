@@ -57,7 +57,8 @@ const S = {
   logs: new Map(),
   plansFolded: new Set(store.get('plansFolded', [])),
   pausedOpen: store.get('pausedOpen', false), // the "Paused plans" list unfolded (kept)
-  todoFold: store.get('todoFold', {}), // Your tasks: a plan's folded ("<plan key>": true; this browser)
+  todoFold: store.get('todoFold', {}),
+  groupFold: store.get('groupFold', {}), // Tasks (the whole plan, V): a person's group folded ("<plan key>|<who>": true; this browser) // Your tasks: a plan's folded ("<plan key>": true; this browser)
   taskFold: store.get('taskFold', {}), // a task with parts folded or unfolded by you: {"<plan key>#T3": 'folded' | 'open'} (this browser)
   doneOpen: new Set(), // runs of finished tasks unfolded ("<plan key>#<first id>"), until a reload
   hidden: new Set(store.get('hiddenPlans', [])), // plans you hid from your lists (this browser; nobody else's)
@@ -1835,7 +1836,10 @@ const isTask = (it) => it.kind === 'your-task' || it.kind === 'team-task';
 /** What waits on others now (Needs you), apart from tasks: theirs to do eventually (Your tasks). */
 const othersNow = (p) => (p.attention.others ?? []).filter((x) => !isTask(x));
 const othersTasks = (p) => (p.attention.others ?? []).filter(isTask);
-function planGroups(p, mine, others = othersNow(p), queued = p.attention.queued ?? [], { red = true } = {}) {
+function planGroups(p, mine, others = othersNow(p), queued = p.attention.queued ?? [], { red = true, tasks = false } = {}) {
+  // Tasks (V): your tasks a line each, the plan and each person's group folding (the plan's fold shared with Mine)
+  const folded = tasks && !!S.todoFold[p.key];
+  const mineItem = tasks ? (it, pp) => (S.compose?.nkey === it.nkey ? needItem(it, pp) : todoRow(it, pp)) : needItem;
   const byWhom = new Map();
   for (const it of others) {
     const w = it.whose ?? '';
@@ -1848,17 +1852,28 @@ function planGroups(p, mine, others = othersNow(p), queued = p.attention.queued 
     const el = item(it, p);
     const tid = it.task ?? focusOfActor(p, it.actor);
     const top = tid && p.st.tasks[tid] ? p.st.tasks[(p.st.tasks[tid].path ?? [])[0] ?? tid] : null;
-    if (top && teamPlan(p)) (el.querySelector('.t') ?? el).prepend(h('span', { class: 'ttag', title: `${top.id} ${top.title}` }, top.id));
+    // (not when it is that task, nor on a line of yours: it names its parent)
+    if (top && teamPlan(p) && top.id !== tid && !el.classList.contains('todo-row')) (el.querySelector('.t') ?? el).prepend(h('span', { class: 'ttag', title: `${top.id} ${top.title}` }, top.id));
     return el;
   };
-  const grp = (title, items, item, cls = '') => groups.push(h('div', { class: `lens-g${cls}` }, h('div', { class: 'lens-h' }, h('span', {}, title), h('span', { class: 'n' }, String(items.length))), items.map((it) => tagged(item)(it))));
-  if (mine.length) grp('You', mine, needItem, ' you');
+  const grp = (title, items, item, cls = '') => {
+    if (!tasks) return grpFull(title, items, item, cls);
+    const k = `${p.key}|${title}`;
+    const shut = !!S.groupFold[k];
+    const toggle = () => (shut ? delete S.groupFold[k] : (S.groupFold[k] = true), store.set('groupFold', S.groupFold), renderTodos());
+    groups.push(h('div', { class: `lens-g${cls}${shut ? ' shut' : ''}` }, h('div', { class: 'lens-h click', title: shut ? `show ${title}’s` : 'fold', onclick: toggle }, h('span', {}, h('span', { class: 'gfold' }, shut ? '▸ ' : '▾ '), title), h('span', { class: 'n' }, String(items.length))), shut ? '' : items.map((it) => tagged(item)(it))));
+  };
+  const grpFull = (title, items, item, cls = '') => groups.push(h('div', { class: `lens-g${cls}` }, h('div', { class: 'lens-h' }, h('span', {}, title), h('span', { class: 'n' }, String(items.length))), items.map((it) => tagged(item)(it))));
+  if (mine.length) grp('You', tasks ? [...mine].sort((a, b) => (a.waiting?.length ? 0 : isNewTodo(a) ? 1 : 2) - (b.waiting?.length ? 0 : isNewTodo(b) ? 1 : 2)) : mine, mineItem, ' you');
   for (const w of people) grp(whoOf(p, w), byWhom.get(w), otherItem);
   if (byWhom.has('')) grp('Nobody yet', byWhom.get(''), otherItem, ' nobody');
   if (queued.length) grp(p.coordinator?.id ? `The coordinator (${p.coordinator.id})` : 'The coordinator', queued, otherItem);
   if (!groups.length) return null;
   const total = mine.length + others.length + queued.length;
-  return h('section', { class: 'pgrp', style: `--pc:${colourOf(p)}` }, planHead(p, [h('span', { class: `n${mine.length && red ? ' c-red' : ''}`, title: `${mine.length} for you, ${total} open on the plan` }, mine.length ? `${mine.length} / ${total}` : String(total))]), h('div', { class: 'grp-body' }, groups));
+  const head = planHead(p, [h('span', { class: `n${mine.length && red ? ' c-red' : ''}`, title: `${mine.length} for you, ${total} open on the plan` }, mine.length ? `${mine.length} / ${total}` : String(total))]);
+  if (tasks)
+    head.prepend(h('span', { class: 'fold', title: folded ? 'show its tasks' : 'fold its tasks', onclick: (e) => (e.stopPropagation(), folded ? delete S.todoFold[p.key] : (S.todoFold[p.key] = true), store.set('todoFold', S.todoFold), renderTodos()) }, folded ? '▸' : '▾'));
+  return h('section', { class: `pgrp${folded ? ' folded' : ''}`, style: `--pc:${colourOf(p)}` }, head, folded ? '' : h('div', { class: 'grp-body' }, groups));
 }
 /** Who asked a plan question: their person's name when recorded (you: you), else the actor. */
 const askerOf = (p, it) => {
@@ -2009,12 +2024,12 @@ function renderTodos() {
   );
   // what nobody has taken up yet, in the open plans: in the header (Mine; V: the whole plan)
   const nobody = planOrder().flatMap((p) => othersTasks(p).filter((x) => !x.whose).map((x) => ({ ...x, p })));
-  const many = !whole && plans.length > 1;
+  const many = plans.length > 1;
   const allFolded = many && plans.every((p) => S.todoFold[p.key]);
   $('#todos-fold')?.replaceChildren(many ? h('button', { class: 'linkish', title: allFolded ? 'show every plan’s tasks' : 'fold every plan: its header still says what is new and what blocks others', onclick: () => foldAllTodos(!allFolded) }, allFolded ? 'unfold all' : 'fold all') : '');
   $('#todos-nobody').replaceChildren(whole ? '' : nobodyChip(nobody, (x) => `${x.task}: ${x.p.st.tasks[x.task]?.title ?? ''}${planOrder().length > 1 ? ` (${planTitle(x.p)})` : ''}`) || '');
   if (whole) {
-    const kids = plans.map((p) => planGroups(p, p.attention.todos, othersTasks(p), [], { red: false })).filter(Boolean);
+    const kids = plans.map((p) => planGroups(p, p.attention.todos, othersTasks(p), [], { red: false, tasks: true })).filter(Boolean);
     return redraw($('#todos .body'), kids.length ? kids : [h('div', { class: 'empty' }, S.focus ? 'No open tasks for people in this plan.' : 'No open tasks for people in the open plans.')]);
   }
   redraw($('#todos .body'), n ? plans.map((p) => todoGroup(p)) : [h('div', { class: 'empty' }, S.focus ? 'No tasks of yours in this plan.' : 'No tasks of yours in the open plans.')]);
@@ -2545,8 +2560,8 @@ function renderFlight() {
       kids.push(...flightBand(p, fs, work));
       continue;
     }
-    // Mine, nothing of yours in progress in it: its line alone (the whole plan, V: its card)
-    if (S.lens !== 'plan' && !work.length && !(S.focus === p.id)) {
+    // nothing in progress in it (Mine: of yours; the whole plan, V: of anyone's): its line alone
+    if (!work.length && !(S.focus === p.id)) {
       kids.push(planLine(p));
       continue;
     }

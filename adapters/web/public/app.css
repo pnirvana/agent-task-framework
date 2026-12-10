@@ -172,7 +172,7 @@ body.hide-needs #needs, body.hide-todos #todos, body.hide-needs [data-row=needs]
 #todos-new .chip-new { color: var(--yellow); cursor: pointer; }
 #todos-new .linkish { background: none; border: 0; padding: 0; font: inherit; font-weight: 400; color: var(--fg-dim); cursor: pointer; }
 #todos-new .linkish:hover { color: var(--text); }
-.item .act { grid-column: 2 / -1; display: flex; gap: 6px; margin-top: 3px; }
+.item .act { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 6px; margin-top: 3px; }
 .sub-h { display: flex; align-items: center; gap: 6px; padding: 12px 12px 4px; font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--subtext0); cursor: pointer; user-select: none; border-top: 1px solid var(--line); }
 .sub-h .n { color: var(--fg-dim); font-weight: 400; }
 .icompose { grid-column: 1 / -1; margin: 6px 0 2px; border: 1px solid var(--accent); border-radius: var(--radius); background: var(--base); cursor: auto; }
@@ -950,3 +950,5 @@ body.solo #top .brand::after { content: ' · ' attr(data-solo); color: var(--fg-
 /* a plan's tasks are a few lines: its header scrolls with them (sticky, it slid over its own last rows) */
 #todos .grp-h { position: relative; }
 #todos-fold .linkish { font-size: 11px; margin-right: 6px; white-space: nowrap; }
+#todos .lens-h.click { cursor: pointer; }
+#todos .lens-h .gfold { color: var(--fg-dim); font-size: 10px; }

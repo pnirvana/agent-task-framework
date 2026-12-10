@@ -123,7 +123,10 @@ Plans that need you come first, then those at work, then the quiet ones.
   parent's title, id, title; hover: its description; a click: its details, with its
   actions). What others wait on comes first (`blocks T5`), then what is new or updated, then
   the rest. Each plan folds (▸ / ▾, kept in this browser; `fold all` with several plans),
-  its header still saying how many, how many are new and how many block others.
+  its header still saying how many, how many are new and how many block others. In the
+  whole plan (V) the panel is Tasks: per plan, a group each for you, every other person,
+  nobody yet and the coordinator; yours as the same lines, each group folding, the plans'
+  folds the same as in Mine.
 - **In flight:** what is being worked on and how it goes. Per plan: progress, its
   coordinator, how many things wait for the coordinator, when it last changed, its
   parts (its top-level tasks that have parts, each with its state: in progress, done, or what it waits
@@ -131,8 +134,8 @@ Plans that need you come first, then those at work, then the quiet ones.
   plan's order (only their content changes), subtasks nested under their parent tasks as in the
   plan's tree, any depth (a subtask's own id says little): its agent, its steps (a track, a segment per step, then the current step and the next one), its run at a glance
   (the kind's compact view: modules, tests, failures, a pipeline's jobs, a deployment).
-  In Mine, a plan where nothing of yours is in progress is one line (its name, progress,
-  coordinator chip; a click opens it); the whole plan (V) shows every plan in full.
+  A plan where nothing is in progress is one line (its name, progress, coordinator chip; a
+  click opens it): in Mine nothing of yours, in the whole plan (V) nothing of anyone's.
 - **Details** slide in over In flight (a task, a plan, a run, a file, a diff), with
   tabs: a task's Overview, Live, Changes; a plan's Overview, Log, Changes, Diff. A task's
   state is beside its tabs: the dot of the Plans view with its status in words ("in
