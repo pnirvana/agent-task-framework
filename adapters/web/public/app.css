@@ -847,6 +847,9 @@ button[disabled]:not(.working) { opacity: .45; cursor: default; }
 textarea.vi-normal, input.vi-normal, textarea.vi-visual, input.vi-visual { caret-color: transparent; }
 textarea.vi-normal::selection, input.vi-normal::selection { background: var(--fg); color: var(--bg); }
 #vi-mode { position: fixed; z-index: 1000; pointer-events: none; font: 600 10px/1.4 var(--mono, monospace); padding: 0 5px; border-radius: 3px; background: var(--surface0, #363a4f); color: var(--green, #a6da95); opacity: .9; }
+/* room for the mode: a band under a textarea's text (a transparent border: text never scrolls into it; a field's own bottom border drawn below it), and on an input's right */
+textarea.vi-room { border-bottom: 16px solid transparent; box-shadow: 0 var(--vi-bw, 0px) 0 var(--vi-bc, transparent); }
+input.vi-room { padding-right: calc(var(--vi-pr, 0px) + var(--vi-w, 0px) + 8px); }
 #vi-mode[data-mode="normal"] { color: var(--blue, #8aadf4); }
 #vi-mode[data-mode="visual"] { color: var(--mauve, #c6a0f6); }
 
