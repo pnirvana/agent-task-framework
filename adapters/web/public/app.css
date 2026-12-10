@@ -939,3 +939,9 @@ body.solo #top .brand::after { content: ' · ' attr(data-solo); color: var(--fg-
 .newplan .np-facts .s-done { color: var(--ok); }
 .newplan .np-facts .s-in_progress, .newplan .np-facts .s-review { color: var(--accent); }
 .newplan .np-facts .s-blocked, .newplan .np-facts .s-failed { color: var(--err, var(--red)); }
+/* Your tasks: a line each (a click: its details, with its actions) */
+#todos .todo-rows .item.todo-row { padding-top: 3px; padding-bottom: 3px; }
+#todos .item.todo-row .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#todos .item.todo-row .t .par { font-weight: normal; }
+#todos .pgrp.folded .grp-h { border-bottom: 0; }
+#todos-fold .linkish { font-size: 11px; margin-right: 6px; white-space: nowrap; }

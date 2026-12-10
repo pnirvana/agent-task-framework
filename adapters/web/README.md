@@ -119,7 +119,11 @@ Plans that need you come first, then those at work, then the quiet ones.
   asked again in that agent's session) or Deny (a reason, which the agent reads) right
   there; its terminal asks too, the first answer counts. `[approvals] route` sends them to the coordinator first, or keeps
   them in the terminal only (adapters/copilot/README.md).
-- **Your tasks**, below it: what you will have to do eventually, per plan.
+- **Your tasks**, below it: what you will have to do eventually, per plan, a line each (its
+  parent's title, id, title; hover: its description; a click: its details, with its
+  actions). What others wait on comes first (`blocks T5`), then what is new or updated, then
+  the rest. Each plan folds (▸ / ▾, kept in this browser; `fold all` with several plans),
+  its header still saying how many, how many are new and how many block others.
 - **In flight:** what is being worked on and how it goes. Per plan: progress, its
   coordinator, how many things wait for the coordinator, when it last changed, its
   parts (its top-level tasks that have parts, each with its state: in progress, done, or what it waits

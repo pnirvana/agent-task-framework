@@ -57,6 +57,7 @@ const S = {
   logs: new Map(),
   plansFolded: new Set(store.get('plansFolded', [])),
   pausedOpen: store.get('pausedOpen', false), // the "Paused plans" list unfolded (kept)
+  todoFold: store.get('todoFold', {}), // Your tasks: a plan's folded ("<plan key>": true; this browser)
   taskFold: store.get('taskFold', {}), // a task with parts folded or unfolded by you: {"<plan key>#T3": 'folded' | 'open'} (this browser)
   doneOpen: new Set(), // runs of finished tasks unfolded ("<plan key>#<first id>"), until a reload
   hidden: new Set(store.get('hiddenPlans', [])), // plans you hid from your lists (this browser; nobody else's)
@@ -1937,6 +1938,57 @@ function sawAllTodos() {
   renderTodos();
   renderRail();
 }
+/**
+ * A plan's tasks of yours (Your tasks): a line each, what blocks others first, then what is
+ * new or updated, then the rest (plan order within each); folded by you, its header says
+ * what matters: how many, new, blocking others.
+ */
+function todoGroup(p) {
+  const its = p.attention.todos;
+  const rank = (it) => (it.waiting?.length ? 0 : isNewTodo(it) ? 1 : 2);
+  const sorted = its.map((it, i) => [it, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(([it]) => it);
+  const folded = !!S.todoFold[p.key];
+  const fresh = its.filter(isNewTodo).length;
+  const blocking = its.filter((it) => it.waiting?.length).length;
+  const fold = (e) => {
+    e.stopPropagation();
+    folded ? delete S.todoFold[p.key] : (S.todoFold[p.key] = true);
+    store.set('todoFold', S.todoFold);
+    renderTodos();
+  };
+  const head = planHead(p, [
+    fresh ? h('span', { class: 'new-tag', title: 'came or changed since you last looked' }, `${fresh} new`) : '',
+    blocking ? h('span', { class: 'c-yellow', title: 'others wait on these' }, `${blocking} block${blocking === 1 ? 's' : ''} others`) : '',
+    h('span', { class: 'n' }, String(its.length)),
+  ]);
+  head.prepend(h('span', { class: 'fold', title: folded ? 'show its tasks' : 'fold its tasks', onclick: fold }, folded ? '▸' : '▾'));
+  return h('section', { class: `pgrp${folded ? ' folded' : ''}`, style: `--pc:${colourOf(p)}` }, head, folded ? '' : h('div', { class: 'grp-body todo-rows' }, sorted.map((it) => (S.compose?.nkey === it.nkey ? needItem(it, p) : todoRow(it, p)))));
+}
+/** A task of yours on one line: its parent's title (dim), id, title, what is new, whom it blocks; hover: its description; a click: its details, with its actions. */
+function todoRow(it, p) {
+  const t = p.st.tasks[it.task];
+  const parent = t?.parent ? p.st.tasks[t.parent] : null;
+  const news = todoNews(it);
+  const desc = t?.description ? mdPlain(t.description) : '';
+  return h(
+    'div',
+    { class: `item todo-row${news ? ' new' : ''}`, dataset: { open: `need#${it.nkey}` }, title: [`${it.task} ${t?.title ?? ''}`, desc, it.waiting?.length ? `${it.waiting.join(', ')} wait${it.waiting.length === 1 ? 's' : ''} on it` : ''].filter(Boolean).join('\n\n'), onclick: () => openItem(it, p) },
+    h('span', { class: `ic k-${it.kind}` }, NEED[it.kind]?.[0] ?? '·'),
+    h('span', { class: 't' }, parent ? h('span', { class: 'dim par' }, `${parent.title} › `) : '', h('b', {}, it.task), ' ', t?.title ?? ''),
+    h(
+      'span',
+      { class: 'side' },
+      news ? h('span', { class: 'new-tag' }, `${news} `) : '',
+      it.waiting?.length ? h('span', { class: 'c-yellow', title: `${it.waiting.join(', ')} wait on it` }, `blocks ${it.waiting.slice(0, 3).join(', ')}${it.waiting.length > 3 ? '…' : ''} `) : '',
+      ago(news === 'updated' ? it.changed : it.ts),
+    ),
+  );
+}
+function foldAllTodos(fold) {
+  for (const p of planOrder()) if (p.attention.todos.length) fold ? (S.todoFold[p.key] = true) : delete S.todoFold[p.key];
+  store.set('todoFold', S.todoFold);
+  renderTodos();
+}
 /** Your tasks: what you will have to do eventually (Needs you: what needs you now). */
 function renderTodos() {
   const whole = S.lens === 'plan';
@@ -1957,12 +2009,15 @@ function renderTodos() {
   );
   // what nobody has taken up yet, in the open plans: in the header (Mine; V: the whole plan)
   const nobody = planOrder().flatMap((p) => othersTasks(p).filter((x) => !x.whose).map((x) => ({ ...x, p })));
+  const many = !whole && plans.length > 1;
+  const allFolded = many && plans.every((p) => S.todoFold[p.key]);
+  $('#todos-fold')?.replaceChildren(many ? h('button', { class: 'linkish', title: allFolded ? 'show every plan’s tasks' : 'fold every plan: its header still says what is new and what blocks others', onclick: () => foldAllTodos(!allFolded) }, allFolded ? 'unfold all' : 'fold all') : '');
   $('#todos-nobody').replaceChildren(whole ? '' : nobodyChip(nobody, (x) => `${x.task}: ${x.p.st.tasks[x.task]?.title ?? ''}${planOrder().length > 1 ? ` (${planTitle(x.p)})` : ''}`) || '');
   if (whole) {
     const kids = plans.map((p) => planGroups(p, p.attention.todos, othersTasks(p), [], { red: false })).filter(Boolean);
     return redraw($('#todos .body'), kids.length ? kids : [h('div', { class: 'empty' }, S.focus ? 'No open tasks for people in this plan.' : 'No open tasks for people in the open plans.')]);
   }
-  redraw($('#todos .body'), n ? plans.map((p) => h('section', { class: 'pgrp', style: `--pc:${colourOf(p)}` }, planHead(p, [h('span', { class: 'n' }, String(p.attention.todos.length))]), h('div', { class: 'grp-body' }, p.attention.todos.map((it) => needItem(it, p))))) : [h('div', { class: 'empty' }, S.focus ? 'No tasks of yours in this plan.' : 'No tasks of yours in the open plans.')]);
+  redraw($('#todos .body'), n ? plans.map((p) => todoGroup(p)) : [h('div', { class: 'empty' }, S.focus ? 'No tasks of yours in this plan.' : 'No tasks of yours in the open plans.')]);
 }
 
 // ---------------------------------------------------------------- Plans: every plan with its tasks
