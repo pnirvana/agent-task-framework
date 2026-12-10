@@ -234,7 +234,10 @@ a worktree per repository it touches, one branch name for the task in all of the
 (`~/atf/projects/fee-rules/T3-cancellation/payment-service`, branch `atf/fee-rules/T3`).
 Its agents start there, so tasks done in parallel (by one person or several) never share
 files. The task records its branch and repositories (by remote URL, not local path), so
-whoever continues it on another devpod rebuilds the directory from the pushed branches; the
+whoever continues it on another devpod gets the directory rebuilt from the pushed branches,
+from their own clones in the project folder: starting an agent, or a coordinator with the
+task as its focus, does it first (or `atf workspace T3`); with no clone of one of its
+repositories there it is refused, naming it, rather than started in the project folder. The
 directories stay local. A command makes and records it (`atf workspace T3 --repo …`):
 branch names and the record do not depend on a coordinator following the skill. The
 plan's `.atf/plans/<id>/` (log, documents, scratch) stays the plan's.

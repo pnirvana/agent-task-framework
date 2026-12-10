@@ -147,6 +147,26 @@ export function makeWorkspace({ root, planId, task, recorded = null, repos = [],
 }
 
 /**
+ * Before an agent or a task's coordinator starts: the task's directory (the nearest up the
+ * tree) made here when the plan records it but this devpod lacks it, or some of its
+ * repositories (another person's devpod, a fresh one): from a clone in the project folder and
+ * the pushed branch. null: no directory recorded. {task, dir, made}: made, what was made now.
+ * Throws when a repository has no clone here, naming it: not to work in the wrong place.
+ */
+export function ensureWorkspace(root, planId, plan, taskId) {
+  const ws = workspaceOf(plan, taskId);
+  if (!ws) return null;
+  const dir = workspaceDir(root, ws);
+  if ((ws.repos ?? []).every((r) => fs.existsSync(path.join(dir, r.name)))) return { task: ws.task, dir, made: [] };
+  const r = makeWorkspace({ root, planId, task: plan.tasks[ws.task], recorded: ws });
+  if (r.missing.length) {
+    const names = r.missing.map((m) => `${m.name} (${m.url})`).join(', ');
+    throw new Error(`${ws.task}'s directory cannot be made on this devpod: no clone of ${names} in ${path.dirname(root)}. Clone it there, then start again (atf workspace ${ws.task} makes the directory)`);
+  }
+  return { task: ws.task, dir, made: r.made.filter((m) => m.how !== 'there') };
+}
+
+/**
  * The plan's task directories as the coordinator sees them: [{task, title, status, name,
  * branch, repos, person, here}], and repositories that more than one open task changes:
  * [{repo, tasks: [{task, person}]}].

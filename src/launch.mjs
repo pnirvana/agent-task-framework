@@ -38,7 +38,7 @@ import { notBegun } from './attention.mjs';
 import { listPlanIds, loadPlan, transact, skillInstalled, resolveActor, hasLiveWaiter } from './store.mjs';
 import { resolveAgentDef, piArgsForAgent } from './agents.mjs';
 import { SKILL_DIR, buildPrompt, coordinatorPrompt } from './prompts.mjs';
-import { workspaceDir, workspaceOf } from './workspace.mjs';
+import { ensureWorkspace } from './workspace.mjs';
 import { readConfigFile } from './toml.mjs';
 import { userConfigDir } from './config.mjs';
 import { currentPerson } from './person.mjs';
@@ -433,12 +433,14 @@ export function launchAgent({ backend, root, planId, taskId, name, kind, agent, 
       note(`${leaf.id}: ${e.message}; the plan's or the config's setting is used`);
     }
   }
-  // where it works: its task's directory (the nearest up the tree), else the project folder
-  const ws = workspaceOf(s, leaf.id);
+  // where it works: its task's directory (the nearest up the tree; made here first when this
+  // devpod lacks it: refused when a repository has no clone here), else the project folder
+  const ws = ensureWorkspace(root, planId, s, leaf.id);
   let cwd = path.dirname(root);
-  if (ws && fs.existsSync(workspaceDir(root, ws))) cwd = workspaceDir(root, ws);
-  else if (ws) note(`${ws.task}'s directory is not on this devpod: the agent starts in the project folder (atf workspace ${ws.task} rebuilds it)`);
-  else if (s.task_dirs) note(`${target.id} has no task directory: its agent starts in the project folder. If it changes code: atf workspace ${target.id} --repo <repository>`);
+  if (ws) {
+    for (const m of ws.made) note(`${ws.task}'s directory made on this devpod: ${m.name} from ${m.how}`);
+    if (fs.existsSync(ws.dir)) cwd = ws.dir;
+  } else if (s.task_dirs) note(`${target.id} has no task directory: its agent starts in the project folder. If it changes code: atf workspace ${target.id} --repo <repository>`);
   const run = runArgs(backend, s, kind, kindCfg, 'agent', agent, cwd, over, root);
 
   const env = agentEnv(backend, root, { ATF_PLAN: planId, ATF_ACTOR: name, ATF_ROLE: 'subagent', ATF_LIFECYCLE: lifecycle(backend), ...kindEnv(kindCfg, { model: run.model, agent }) });
@@ -494,6 +496,11 @@ export function launchCoordinator({ backend, root, planId, fresh = false, kind, 
   const me = currentPerson(root)?.email ?? null;
   if (ft && s.shared && ft.holder && ft.holder !== me) throw new Error(`${ft.id} is ${ft.holder.split('@')[0]}'s: only their coordinator works on it (take it over first)`);
   const name = ft ? focusCoordinator(s, root, ft.id) : coordinatorFor(s, root);
+  // the task's directory: made here first when this devpod lacks it (its agents start there)
+  if (ft && !dryRun) {
+    const ws = ensureWorkspace(root, planId, s, ft.id);
+    for (const m of ws?.made ?? []) say(`${ws.task}'s directory made on this devpod: ${m.name} from ${m.how}`);
+  }
   if (ft && s.shared && !ft.holder && !dryRun) {
     if (!me) throw new Error('ATF does not know who you are (git user.email): a shared plan\'s task is taken by a person');
     // with its parts nobody holds: coordinating it is running all of it

@@ -4787,6 +4787,14 @@ test('a directory per task: a worktree per repository on one branch, recorded by
   assert.deepEqual(rb.made.map((m) => [m.name, m.how]), [['payment-service', 'the pushed branch']]);
   assert.equal(fs.readFileSync(path.join(rb.dir, 'payment-service', 'fees.txt'), 'utf8'), 'fees', 'Lea\'s pushed work');
   assert.deepEqual(rb.missing.map((m) => m.name), ['web-app']);
+  // before an agent (or a task's coordinator) starts: a missing directory made here; refused, naming the clone, when it cannot be
+  const stB = b.run(['plan', 'show', '--plan', plan]);
+  assert.throws(() => W.ensureWorkspace(rootB, plan, stB, sub), /T1's directory cannot be made on this devpod: no clone of web-app/, 'not started in the wrong place');
+  clone(b.dir, 'web-app');
+  const eb = W.ensureWorkspace(rootB, plan, stB, sub);
+  assert.deepEqual([eb.task, fs.realpathSync(eb.dir), eb.made.map((m) => m.name)], ['T1', rb.dir, ['web-app']], 'the missing repository added, for the subtask too');
+  assert.deepEqual(W.ensureWorkspace(rootB, plan, stB, 'T1').made, [], 'there already: nothing done');
+  assert.equal(W.ensureWorkspace(rootB, plan, { ...stB, tasks: { ...stB.tasks, T3: { id: 'T3', path: [] } } }, 'T3'), null, 'no directory recorded');
   // an older plan: no setting, nothing said about task directories
   const old = sandbox();
   const oldRoot = path.join(old.dir, '.atf');
