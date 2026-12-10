@@ -91,26 +91,44 @@ import { teamEnabled } from '../../src/team.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(HERE, 'public');
 /**
- * The page's version: a fingerprint of what it is made of (public/, and the text field vi keys
- * use), taken at start. Sent to each page when it connects: a page that started on another one
- * reloads (or, something typed in it, offers to), so a restart with changes to the page needs no
- * reload by hand; changes to the server alone leave pages as they are.
+ * The page's version: a fingerprint of what it is made of (public/, the text field vi keys use,
+ * and the workspaces shown: what of theirs the page loads, /ws/<name>/…), taken at start. Sent to
+ * each page when it connects: a page that started on another one reloads (or, something typed in
+ * it, offers to), so a restart with changes to the page needs no reload by hand; changes to a
+ * server alone (atf-web's, a workspace's server.mjs) leave pages as they are.
  */
-function pageSig() {
+export function pageSig(workspaceDirs = []) {
   const h = crypto.createHash('sha1');
-  const walk = (d) => {
-    for (const e of fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+  let n = 0;
+  const walk = (base, d, depth, ws) => {
+    let list = [];
+    try {
+      list = fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    } catch {
+      return;
+    }
+    for (const e of list) {
+      if (n > 3000) return; // a workspace folder that is a whole project: enough of it
       const f = path.join(d, e.name);
-      if (e.isDirectory()) walk(f);
-      else h.update(`${path.relative(PUBLIC, f)}\n`).update(fs.readFileSync(f));
+      const rel = path.relative(base, f);
+      if (ws && (e.name.startsWith('.') || e.name === 'node_modules')) continue;
+      const st = fs.statSync(f, { throwIfNoEntry: false }); // a link: what it points at
+      if (st?.isDirectory()) {
+        if (depth < 4) walk(base, f, depth + 1, ws);
+      } else if (st?.isFile() && (!ws || (TYPES[path.extname(e.name)] && rel !== 'server.mjs'))) {
+        n++;
+        try {
+          h.update(`${ws ?? ''}/${rel}\n`).update(fs.readFileSync(f));
+        } catch {}
+      }
     }
   };
-  walk(PUBLIC);
+  walk(PUBLIC, PUBLIC, 0, null);
   const tf = path.join(HERE, '..', 'herdr', 'lib', 'textfield.mjs');
   if (fs.existsSync(tf)) h.update(fs.readFileSync(tf));
+  for (const [name, dir] of [...workspaceDirs].sort((a, b) => a[0].localeCompare(b[0]))) walk(dir, dir, 0, name);
   return h.digest('hex').slice(0, 12);
 }
-const PAGE = pageSig();
 const SESSIONS_CLI = path.resolve(HERE, '../../bin/atf-sessions.mjs');
 const ATF_CLI = path.resolve(HERE, '../../bin/atf.mjs');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.json': 'application/json', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json', '.txt': 'text/plain; charset=utf-8' };
@@ -280,6 +298,7 @@ export const STALE_DAEMON = 'the session daemon runs older code than this checko
  * {webOnly})`: POST /api/stop | /api/restart (atf-web stop | restart) asked for it.
  */
 export async function startWebServer({ port = 7420, host = '127.0.0.1', token = webToken(), supervise = true, pollMs = 1000, herdr = herdrSocket(), log = () => {}, webOnly = false, control = null } = {}) {
+  let PAGE = null; // the page's version (pageSig), taken below before listening
   const socket = socketPath();
   ensureDaemon(socket);
   // a daemon of older code (started before a pull, or from another checkout): replaced, its
@@ -1105,10 +1124,28 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     return 'macchiato';
   };
 
+  /**
+   * The page's requests, by the id each carries (X-ATF-Req): running or done, for 10 minutes.
+   * A request with no answer after a while: the page asks (GET /api/req?id=) whether it arrived,
+   * so a request lost on the way (a dropped connection) ends instead of waiting for ever, and a
+   * slow one (an action taking minutes) is waited for.
+   */
+  const reqs = new Map();
+  function track(req, res) {
+    const id = String(req.headers['x-atf-req'] || '');
+    if (!/^[\w-]{8,64}$/.test(id)) return;
+    const now = Date.now();
+    for (const [k, v] of reqs) if (now - v.at > 600_000) reqs.delete(k);
+    reqs.set(id, { state: 'running', at: now });
+    res.on('close', () => reqs.has(id) && (reqs.get(id).state = 'done'));
+  }
+
   async function api(req, res, url) {
     const q = Object.fromEntries(url.searchParams);
     const route = `${req.method} ${url.pathname}`;
     if (req.method === 'POST' && !/^application\/json\b/.test(req.headers['content-type'] || '')) return json(res, 415, { error: 'JSON only' });
+    if (route === 'GET /api/req') return json(res, 200, { state: reqs.get(q.id)?.state ?? 'unknown' });
+    track(req, res);
     // a workspace's own routes
     const wsr = /^\/api\/ws\/([a-z0-9-]+)\/([\w/.-]+)$/.exec(url.pathname);
     if (wsr) {
@@ -1577,6 +1614,13 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     relayStats.here++;
     relay(wsAccept(req, sock), socket, herdr);
   });
+
+  // the page's version (pageSig): atf-web's page and the workspaces shown, as they are now
+  let wsDirs = [];
+  try {
+    wsDirs = [...workspaces().dirs];
+  } catch {}
+  PAGE = pageSig(wsDirs);
 
   await new Promise((resolve, reject) => {
     server.once('error', reject);

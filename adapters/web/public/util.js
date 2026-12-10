@@ -57,9 +57,46 @@ export function toast(msg, err = false) {
   toastTimer = setTimeout(() => (t.className = ''), err ? 6000 : 3500);
 }
 
+/**
+ * A request to atf-web. No answer after 15 s: ask atf-web whether it arrived (each request
+ * carries an id). Still running: wait on (an action may take minutes). Never arrived (lost on
+ * the way, a dropped connection), done with its answer lost, or atf-web not answering: end it
+ * with an error saying which, so nothing waits for ever (a button blinking).
+ */
+const LOST = {
+  unknown: 'the request did not reach atf-web (the connection?): nothing was done, try again',
+  done: 'atf-web did it, but its answer was lost on the way (the connection?)',
+  unreachable: 'atf-web does not answer (the connection?): reload to see whether it went through',
+};
 export async function api(path, body) {
-  const r = await fetch(`/api/${path}`, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
-  const j = await r.json().catch(() => ({}));
+  const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  const ac = new AbortController();
+  let lost = null;
+  let doneSeen = false;
+  let timer = null;
+  const watch = async () => {
+    let state = 'unreachable';
+    try {
+      state = (await (await fetch(`/api/req?id=${id}`, { signal: AbortSignal.timeout(5000) })).json()).state;
+    } catch {}
+    // running: wait on; done: its answer may still be on its way, a moment more
+    if (state === 'running' || (state === 'done' && !doneSeen)) return (doneSeen = state === 'done'), (timer = setTimeout(watch, state === 'done' ? 5000 : 15_000));
+    lost = state in LOST ? state : 'unreachable';
+    ac.abort();
+  };
+  timer = setTimeout(watch, 15_000);
+  let r, j;
+  try {
+    const headers = { 'X-ATF-Req': id, ...(body ? { 'Content-Type': 'application/json' } : {}) };
+    r = await fetch(`/api/${path}`, body ? { method: 'POST', headers, body: JSON.stringify(body), signal: ac.signal } : { headers, signal: ac.signal });
+    j = await r.json().catch(() => (lost ? null : {}));
+  } catch (e) {
+    if (lost) throw new Error(LOST[lost]);
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+  if (lost) throw new Error(LOST[lost]);
   if (r.status === 401) location.reload();
   if (!r.ok && !('ok' in j)) throw new Error(j.error || `${r.status}`);
   return j;

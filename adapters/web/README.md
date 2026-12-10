@@ -18,8 +18,14 @@ atf-web stop                # atf-web, the session daemon, its agents, the sync
 
 After a restart that changed the page, an open page reloads itself (folds, panels, the lens
 and the open details come back); with something typed in it, it says "atf-web was updated ·
-reload" at the top and waits for a click. A restart that changed only the server leaves it
-as it is.
+reload" at the top and waits for a click. The page includes the workspaces shown (their
+files the page loads; a `git pull` in a workspace's checkout counts). A restart that changed
+only a server (atf-web's, a workspace's `server.mjs`) leaves it as it is.
+
+A button waits (blinks) while its request runs. With no answer after 15 seconds the page asks
+atf-web whether the request arrived: still running (an action may take minutes), it waits on;
+lost on the way (a dropped connection), it stops and says nothing was done, try again; atf-web
+not answering, it stops and says to reload to see whether it went through.
 
 Open the printed URL once per browser: the token sets a cookie for a year, after which
 `http://localhost:7420` is enough. `atf-web url` prints it again. The server listens on

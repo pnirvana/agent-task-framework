@@ -3460,6 +3460,24 @@ process.stdin.on('data', (d) => process.stdout.write('got ' + JSON.stringify(Str
   }
 });
 
+test('atf-web: the page\'s version counts the workspaces\' page files, not their servers', async () => {
+  const { pageSig } = await import('../adapters/web/server.mjs');
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'atfws-'));
+  const put = (f, t) => (fs.mkdirSync(path.dirname(path.join(ws, f)), { recursive: true }), fs.writeFileSync(path.join(ws, f), t));
+  put('client.mjs', 'export default 1');
+  put('server.mjs', 'export default {}');
+  put('node_modules/x/index.js', '1');
+  const v = () => pageSig([['demo', ws]]);
+  const v0 = v();
+  assert.notEqual(v0, pageSig(), 'a workspace shown: part of the page');
+  put('server.mjs', 'export default { changed: 1 }');
+  put('node_modules/x/index.js', '2');
+  assert.equal(v(), v0, 'its server, its dependencies: no reload');
+  put('client.mjs', 'export default 2');
+  assert.notEqual(v(), v0, 'its page: the page reloads');
+  fs.rmSync(ws, { recursive: true, force: true });
+});
+
 test('atf-web: sign-in, overview with what needs you, actions as the human, live updates, terminal relay', async () => {
   const { dir, env, run } = sandbox(); // coordinator "lead"
   const sub = { ATF_ACTOR: 'be', ATF_ROLE: 'subagent' };
@@ -3501,6 +3519,10 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     assert.equal(plan.st.tasks.T1.status, 'review', 'open plans come with their state');
     assert.equal((await get(`/api/brief?root=${encodeURIComponent(plan.root)}&plan=${plan.id}&task=T2`)).question.message, 'SQLite or Postgres?');
     assert.equal((await fetch(`${base}/api/plan?root=/etc&plan=x`, { headers: H })).status, 404, 'only known projects');
+    // each request with its id: the page asks whether one it has no answer to arrived (lost, running or done)
+    await fetch(`${base}/api/overview`, { headers: { ...H, 'X-ATF-Req': 'test-req-0001' } });
+    assert.equal((await get('/api/req?id=test-req-0001')).state, 'done');
+    assert.equal((await get('/api/req?id=never-sent-01')).state, 'unknown', 'lost on the way: never arrived');
 
     // writes: JSON from this origin only
     assert.equal((await fetch(`${base}/api/action`, { method: 'POST', headers: { ...H, 'content-type': 'text/plain' }, body: '{}' })).status, 415);
