@@ -91,19 +91,55 @@ function toInsert(el) {
   showMode(el);
 }
 
-/** The mode under the focused field. */
+/** The mode in a band of its own in the focused field (below a textarea's text, right of an
+ *  input's), so it never covers text, and kept there when the page or a panel scrolls. */
 function showMode(el) {
   const f = el && fields.get(el);
   const text = on && editable(el) && el === document.activeElement ? (f ? fieldMode(f) : 'INSERT') : null;
-  if (!text) return badge?.remove();
+  if (!text) return hideMode();
   badge ??= Object.assign(document.createElement('div'), { id: 'vi-mode' });
   badge.textContent = `-- ${text} --`;
   badge.dataset.mode = text.split(' ')[0].toLowerCase();
   if (!badge.isConnected) document.body.append(badge);
-  const r = el.getBoundingClientRect();
-  badge.style.left = `${Math.max(0, r.right - badge.offsetWidth - 4)}px`;
-  badge.style.top = `${Math.max(0, r.bottom - badge.offsetHeight - 2)}px`;
+  if (shownIn !== el) {
+    hideMode(true);
+    shownIn = el;
+    const cs = getComputedStyle(el);
+    if (el.tagName === 'TEXTAREA') el.style.setProperty('--vi-bw', cs.borderBottomWidth), el.style.setProperty('--vi-bc', cs.borderBottomColor);
+    else el.style.setProperty('--vi-pr', cs.paddingRight);
+    el.classList.add('vi-room');
+    (sized ??= new ResizeObserver(() => placeMode())).observe(el);
+  }
+  el.style.setProperty('--vi-w', `${badge.offsetWidth}px`);
+  placeMode();
 }
+let shownIn = null; // the field with the band
+let sized = null;
+const BAND = 16; // px below a textarea's text (#vi-mode is 14 high)
+function hideMode(keepBadge) {
+  if (!keepBadge) badge?.remove();
+  if (!shownIn) return;
+  shownIn.classList.remove('vi-room');
+  for (const v of ['--vi-bw', '--vi-bc', '--vi-pr', '--vi-w']) shownIn.style.removeProperty(v);
+  sized?.unobserve(shownIn);
+  shownIn = null;
+}
+function placeMode() {
+  const el = shownIn;
+  if (!el || !badge?.isConnected) return;
+  const r = el.getBoundingClientRect();
+  const cs = getComputedStyle(el);
+  const w = badge.offsetWidth, h = badge.offsetHeight;
+  const x = r.right - parseFloat(cs.borderRightWidth) - w - 4;
+  const y = el.tagName === 'TEXTAREA' ? r.bottom - parseFloat(cs.getPropertyValue('--vi-bw') || 0) - BAND + (BAND - h) / 2 : r.top + (r.height - h) / 2;
+  badge.style.left = `${x}px`;
+  badge.style.top = `${y}px`;
+  // scrolled out of its panel or under something: not shown
+  const at = document.elementFromPoint(x + w / 2, y + h / 2);
+  badge.style.visibility = at === el ? '' : 'hidden';
+}
+addEventListener('scroll', () => placeMode(), { capture: true, passive: true });
+addEventListener('resize', () => placeMode());
 
 addEventListener(
   'keydown',
@@ -164,7 +200,7 @@ addEventListener(
   'focusout',
   (e) => {
     const el = e.target;
-    badge?.remove();
+    hideMode();
     if (!fields.has(el)) return;
     // left for good (not replaced by a redraw: then it is gone from the page)
     setTimeout(() => el.isConnected && document.activeElement !== el && toInsert(el));
