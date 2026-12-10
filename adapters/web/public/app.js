@@ -2412,6 +2412,11 @@ function renderFlight() {
       kids.push(...flightBand(p, fs, work));
       continue;
     }
+    // Mine, nothing of yours in progress in it: its line alone (the whole plan, V: its card)
+    if (S.lens !== 'plan' && !work.length && !(S.focus === p.id)) {
+      kids.push(planLine(p));
+      continue;
+    }
     const leaves = st.order.filter((id) => !st.tasks[id].children.length);
     const fin = leaves.filter((id) => ['done', 'cancelled'].includes(st.tasks[id].status)).length;
     const pct = Math.round((st.progress || 0) * 100);
@@ -2482,17 +2487,21 @@ function flightBand(p, fs, work) {
     u ? by.get(u).push(t) : rest.push(t);
   }
   const only = S.focusTask && S.focus === p.id ? S.focusTask : null;
-  const queued = p.attention.queued || [];
   const cards = (only ? [only] : fs).filter((id) => by.has(id)).map((id) => unitCard(p, id, by.get(id), fs));
   if (only) return cards;
-  const line = flightHead(p, [queued.length ? h('span', { title: queued.map((it) => `${it.task ?? 'plan'}: ${QUEUED[it.kind] ?? it.kind}`).join('\n') }, `${queued.length} waiting for a coordinator`) : '', ...planProgress(p)]);
-  line.classList.add('plan-line');
-  line.style.setProperty('--pc', colourOf(p));
   return [
-    line,
+    planLine(p),
     ...cards,
     rest.length ? h('div', { class: 'unit rest', style: `--pl:${colourOf(p)}` }, h('div', { class: 'unit-h' }, h('span', { class: 'pt' }, 'The rest of the plan'), h('span', { class: 'right' }, `${rest.length} in progress`)), h('div', { class: 'unit-b' }, workGroups(p, rest))) : '',
   ];
+}
+/** A plan in In flight as one line: its name, what waits for a coordinator, how far it is (a click opens it). */
+function planLine(p) {
+  const queued = p.attention.queued || [];
+  const line = flightHead(p, [queued.length ? h('span', { title: queued.map((it) => `${it.task ?? 'plan'}: ${QUEUED[it.kind] ?? it.kind}`).join('\n') }, `${queued.length} waiting for a coordinator`) : '', ...planProgress(p)]);
+  line.classList.add('plan-line');
+  line.style.setProperty('--pc', colourOf(p));
+  return line;
 }
 /** A task you coordinate: a plan of its own in In flight. */
 function unitCard(p, tid, work, fs) {

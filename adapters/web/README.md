@@ -122,6 +122,8 @@ Plans that need you come first, then those at work, then the quiet ones.
   plan's order (only their content changes), subtasks nested under their parent tasks as in the
   plan's tree, any depth (a subtask's own id says little): its agent, its steps (a track, a segment per step, then the current step and the next one), its run at a glance
   (the kind's compact view: modules, tests, failures, a pipeline's jobs, a deployment).
+  In Mine, a plan where nothing of yours is in progress is one line (its name, progress,
+  coordinator chip; a click opens it); the whole plan (V) shows every plan in full.
 - **Details** slide in over In flight (a task, a plan, a run, a file, a diff), with
   tabs: a task's Overview, Live, Changes; a plan's Overview, Log, Changes, Diff. A task's
   state is beside its tabs: the dot of the Plans view with its status in words ("in
