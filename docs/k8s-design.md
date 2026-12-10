@@ -80,6 +80,10 @@ no other host, so it works through the one SSH tunnel.
   clears it.
 - **Sort**: click a column's header, or `shift` + its marked letter (`N` name, `A` age,
   `S` status, `R` restarts, as k9s); again: reversed. Default: by name (events: newest first).
+- **Widths** (not in k9s): drag a header's right edge; a double click on it fits the content
+  again. Per kind (and view: a release's history has its own), for every context and tab,
+  kept per user (§7). The last column takes the spare width and has no edge. What does not
+  fit ends in `…` and shows whole on hover.
 
 ### Live, and nothing jumps
 
@@ -356,7 +360,7 @@ cursor or an open menu):
 
 **Kept per user on the server** (`atf.stateDir()/<user>.json`, as Shells keeps its layout):
 the tabs and the one shown, the last context, per context the namespace and the recent ones,
-the kind shown (a page sends only what it keeps: merged on the server). So the
+the kind shown, the columns' widths (per kind, the 60 sized last) (a page sends only what it keeps: merged on the server). So the
 laptop and the desktop come back to the same place (and which container a shell went into,
 per workload). Never kept: secrets' values, rows.
 
@@ -388,7 +392,7 @@ browser). 50 places per tab, while the page is open; a new context in the tab st
 
 Outside the table, the frame's keys work as everywhere (`n`, `F`, `g`, `⌘K`, …). The mouse:
 click a row (the cursor), double click (drill down), right click (its actions, the same as
-the keys), the trail, the headers (sort), the hints (each one is a button).
+the keys), the trail, the headers (sort; their right edge: the width), the hints (each one is a button).
 
 ## 9. Files
 
