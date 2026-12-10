@@ -59,7 +59,7 @@ import crypto from 'node:crypto';
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { knownRoots, listPlanIds, readEvents, eventsPath, readConfig, initRoot, resolveActor } from '../../src/store.mjs';
-import { brief, HUMAN, isPersonId } from '../../src/core.mjs';
+import { brief, fold, HUMAN, isPersonId } from '../../src/core.mjs';
 import { attentionOf, liveAgent } from '../../src/attention.mjs';
 import { humanAction, ACTIONS, saveCoordinatorHarness } from '../../src/actions.mjs';
 import { AGENT_KINDS, modelMenu, launcherConfig, launchNewCoordinator, coordinatorName, coordinatorFor } from '../../src/launch.mjs';
@@ -220,6 +220,38 @@ export function daemonCode(socket = socketPath()) {
     return /unknown op hello/.test(e.message) ? { stale: true, pid: null, started: null } : null;
   }
 }
+/**
+ * What Join a shared plan shows of a plan before it is joined, from its shared log: its
+ * goal, who is on it, its tasks (top level: whose, how far), open plan questions, documents.
+ */
+export function sharedSummary(events) {
+  const st = fold(events);
+  const people = new Set();
+  const docs = new Map();
+  for (const ev of events) {
+    if (ev.actor?.person) people.add(String(ev.actor.person).toLowerCase());
+    if (ev.type === 'plan.doc_saved' && ev.data?.path) docs.set(ev.data.path, ev.ts);
+    if (ev.type === 'plan.doc_deleted' && ev.data?.path) docs.delete(ev.data.path);
+  }
+  const all = st.order.map((id) => st.tasks[id]);
+  for (const t of all) if (t.holder) people.add(t.holder);
+  const statusOf = (t) => (t.children?.length ? t.rollup_status : t.status) ?? t.status;
+  const top = all.filter((t) => !t.parent);
+  const leaves = all.filter((t) => !t.children?.length);
+  return {
+    goal: st.goal || null,
+    status: st.status ?? null,
+    people: [...people].map((e) => ({ email: e, name: personName(e) })),
+    tasks: top.map((t) => ({ id: t.id, title: t.title, status: statusOf(t), holder: t.holder ? personName(t.holder) : null })),
+    done: leaves.filter((t) => t.status === 'done').length,
+    total: leaves.filter((t) => t.status !== 'cancelled').length,
+    questions: Object.values(st.fquestions ?? {})
+      .filter((q) => q.status === 'open')
+      .map((q) => ({ id: q.id, message: q.message, for: q.for ? personName(q.for) : null })),
+    docs: [...docs.keys()].sort(),
+  };
+}
+
 export const STALE_DAEMON = 'the session daemon runs older code than this checkout (an update since it started): atf-web restart (without --web-only) applies it; its agents and shells end then';
 
 /**
@@ -1174,6 +1206,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         return json(res, r.error ? 400 : 200, r.error ? { ok: false, message: r.error } : { ok: true, ...r });
       }
       case 'GET /api/shared': {
+        const remoteLabel = (r) => (r.kind === 'postgres' ? `the team's Postgres${r.where ? ` (${r.where})` : ''}` : r.kind === 'dir' ? `the shared folder${r.where ? ` ${r.where}` : ''}` : r.kind ?? 'the team');
         // the team's shared plans, and whether each is here already (Join plan)
         let remote, close;
         try {
@@ -1183,9 +1216,19 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         }
         try {
           const here = new Map();
-          for (const root of roots()) for (const id of listPlanIds(root)) here.set(id, path.dirname(root));
+          for (const root of roots()) for (const id of listPlanIds(root)) here.set(id, { dir: path.dirname(root), root: real(root) });
           const list = await remote.listPlans();
-          return json(res, 200, { ok: true, plans: list.map((p) => ({ ...p, by: p.by ? personName(p.by) : null, here: here.get(p.plan) ?? null })) });
+          // each with what it is (its log read once: goal, people, tasks, questions, documents)
+          const plans = await Promise.all(
+            list.slice(0, 100).map(async (p) => {
+              let summary = null;
+              try {
+                summary = sharedSummary(await remote.pull(p.plan, 0));
+              } catch {}
+              return { ...p, by: p.by ? personName(p.by) : null, here: here.get(p.plan)?.dir ?? null, hereRoot: here.get(p.plan)?.root ?? null, summary };
+            }),
+          );
+          return json(res, 200, { ok: true, source: remoteLabel(remote), plans });
         } catch (e) {
           return json(res, 200, { ok: false, message: e.message, plans: [] });
         } finally {

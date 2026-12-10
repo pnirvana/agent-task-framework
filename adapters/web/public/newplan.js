@@ -6,8 +6,9 @@
 // its own in the projects folder ([web] projects_dir, ~/atf/projects) for the plan's
 // documents and its agents' worktrees, named after the plan. Else another plan in a project
 // there is, or, the exception, any folder. The form keeps what you typed while the cockpit
-// refreshes. Or join a plan someone shared (docs/team-plans.md): the team's shared plans
-// listed, the same choice of where it goes on this devpod.
+// refreshes. In team mode a second tab, Join a shared plan (docs/team-plans.md): the
+// team's shared plans as a table, the one picked shown (goal, people, tasks, questions,
+// documents), then the same choice of where it goes on this devpod.
 import { h, api, toast } from './util.js';
 import { folderPicker } from './folders.js';
 
@@ -53,34 +54,9 @@ function build(v) {
       .then((r) => (rt.shared = r))
       .catch((e) => (rt.shared = { ok: false, message: e.message, plans: [] }))
       .finally(() => ((rt.sharedLoading = null), redraw(v)));
-  return [
-    h('h1', {}, join ? 'Join a shared plan' : 'New plan'),
-    // ---- how
-    h('section', { class: 'sset' }, h('h2', {}, 'How'),
-      h('div', { class: 'choices' },
-        choice(f, 'how', 'shape', 'Start by shaping it (recommended)', 'the plan now, its first task: requirements, design and the implementation plan, with its coordinator; its questions come under Needs you', () => redraw(v)),
-        choice(f, 'how', 'talk', 'Talk it through first', 'a coordinator in a terminal; it creates the plan once you agree', () => redraw(v)),
-        choice(f, 'how', 'create', 'Create it as it is', 'a title and a goal, you know what it takes; its coordinator can start right away', () => redraw(v)),
-        !ctx.teamOn?.() ? '' : choice(f, 'how', 'join', 'Join a shared plan', 'one someone on your team shared: its log and documents, here; you work on it with them', () => ((rt.shared = null), redraw(v))),
-      ),
-      join
-        ? sharedList(v)
-        : f.how === 'shape'
-        ? [
-            row('Title', h('input', { class: 'field', value: f.title, placeholder: 'e.g. Refunds', oninput: (e) => ((f.title = e.target.value), showWhere(v)) }), ''),
-            row('What it is about', h('textarea', { class: 'field area', placeholder: 'A few sentences: what it is about, what matters, what you already know. The coordinator asks the rest, through ATF.', oninput: set('text') }, f.text), 'The plan’s description. T1 then shapes it with you: requirements, design, implementation plan, written into the plan’s documents; you approve it, then the work starts.'),
-          ]
-        : f.how === 'talk'
-        ? row('What you want', h('textarea', { class: 'field area', placeholder: 'A few sentences: what it is about, what matters, what you already know. The coordinator asks the rest.', oninput: (e) => ((f.text = e.target.value), showWhere(v)) }, f.text), 'Its first message. You continue in its terminal.')
-        : [
-            row('Title', h('input', { class: 'field', value: f.title, placeholder: 'e.g. Refunds', oninput: (e) => ((f.title = e.target.value), showWhere(v)) }), ''),
-            row('Goal', h('textarea', { class: 'field area small', oninput: set('goal') }, f.goal), 'What done looks like (optional).'),
-            row('Documents', h('input', { class: 'field', value: f.docs, placeholder: 'docs/brief.md, docs/design.md', spellcheck: 'false', oninput: set('docs') }), 'Paths in the project, comma-separated (optional).'),
-            row('Start its coordinator', h('input', { type: 'checkbox', checked: f.start ? true : null, onchange: set('start') }), ''),
-          ],
-    ),
-    // ---- where
-    h('section', { class: 'sset' }, h('h2', {}, 'Where'),
+  // where it goes (New plan; Join: where the joined plan lives here)
+  const whereSection = (title) =>
+    h('section', { class: 'sset' }, h('h2', {}, title),
       f.where === 'folder'
         ? [
             h('p', { class: 'meta' }, 'A folder you pick: the exception. ', h('a', { onclick: () => ((f.where = 'new'), redraw(v)) }, '← back to a new project (recommended)')),
@@ -122,32 +98,118 @@ function build(v) {
               : row('Project', h('select', { class: 'field', onchange: set('root') }, d.projects.map((p) => h('option', { value: p.root, selected: p.root === f.root ? true : null }, `${p.name} · ${p.dir}`))), 'Its folder holds the plans’ documents and worktrees together.'),
             h('p', { class: 'meta np-else' }, h('a', { onclick: () => ((f.where = 'folder'), redraw(v)) }, 'Somewhere else: a folder you pick…')),
           ],
+    );
+  // New plan · Join a shared plan: two pages (joining is not a way to create one)
+  const tabs = !ctx.teamOn?.()
+    ? ''
+    : h('div', { class: 'np-tabs' },
+        h('button', { class: `np-tab${join ? '' : ' on'}`, onclick: () => join && ((f.how = rt.lastHow || 'shape'), redraw(v)) }, 'New plan'),
+        h('button', { class: `np-tab${join ? ' on' : ''}`, onclick: () => !join && ((rt.lastHow = f.how), (f.how = 'join'), (rt.shared = null), redraw(v)) }, 'Join a shared plan'),
+      );
+  if (join) return joinPage(v, tabs, whereSection);
+  return [
+    tabs || h('h1', {}, 'New plan'),
+    // ---- how
+    h('section', { class: 'sset' }, h('h2', {}, 'How'),
+      h('div', { class: 'choices' },
+        choice(f, 'how', 'shape', 'Start by shaping it (recommended)', 'the plan now, its first task: requirements, design and the implementation plan, with its coordinator; its questions come under Needs you', () => redraw(v)),
+        choice(f, 'how', 'talk', 'Talk it through first', 'a coordinator in a terminal; it creates the plan once you agree', () => redraw(v)),
+        choice(f, 'how', 'create', 'Create it as it is', 'a title and a goal, you know what it takes; its coordinator can start right away', () => redraw(v)),
+      ),
+      f.how === 'shape'
+        ? [
+            row('Title', h('input', { class: 'field', value: f.title, placeholder: 'e.g. Refunds', oninput: (e) => ((f.title = e.target.value), showWhere(v)) }), ''),
+            row('What it is about', h('textarea', { class: 'field area', placeholder: 'A few sentences: what it is about, what matters, what you already know. The coordinator asks the rest, through ATF.', oninput: set('text') }, f.text), 'The plan’s description. T1 then shapes it with you: requirements, design, implementation plan, written into the plan’s documents; you approve it, then the work starts.'),
+          ]
+        : f.how === 'talk'
+        ? row('What you want', h('textarea', { class: 'field area', placeholder: 'A few sentences: what it is about, what matters, what you already know. The coordinator asks the rest.', oninput: (e) => ((f.text = e.target.value), showWhere(v)) }, f.text), 'Its first message. You continue in its terminal.')
+        : [
+            row('Title', h('input', { class: 'field', value: f.title, placeholder: 'e.g. Refunds', oninput: (e) => ((f.title = e.target.value), showWhere(v)) }), ''),
+            row('Goal', h('textarea', { class: 'field area small', oninput: set('goal') }, f.goal), 'What done looks like (optional).'),
+            row('Documents', h('input', { class: 'field', value: f.docs, placeholder: 'docs/brief.md, docs/design.md', spellcheck: 'false', oninput: set('docs') }), 'Paths in the project, comma-separated (optional).'),
+            row('Start its coordinator', h('input', { type: 'checkbox', checked: f.start ? true : null, onchange: set('start') }), ''),
+          ],
     ),
+    whereSection('Where'),
     // ---- who runs it (joined: your coordinator is started from the plan, as for any plan)
-    join ? '' : h('section', { class: 'sset' }, h('h2', {}, 'Its coordinator'),
+    h('section', { class: 'sset' }, h('h2', {}, 'Its coordinator'),
       row('Harness', h('select', { class: 'field', onchange: (e) => ((f.kind = e.target.value), (f.thinking = ''), redraw(v)) }, d.harness.kinds.map((x) => h('option', { value: x.kind, selected: x.kind === f.kind ? true : null }, x.kind + (x.kind === d.harness.default ? ' (yours)' : '')))), ''),
       row('Model', h('input', { class: 'field', value: f.model, disabled: k.model ? null : true, placeholder: k.config.model ? `${k.config.model} (yours)` : `${k.kind}’s own default`, spellcheck: 'false', oninput: set('model') }), ''),
       k.levels.length ? row('Thinking', h('select', { class: 'field', onchange: set('thinking') }, h('option', { value: '' }, k.config.thinking ? `${k.config.thinking} (yours)` : 'default'), k.levels.map((l) => h('option', { value: l, selected: l === f.thinking ? true : null }, l))), '') : '',
     ),
-    h('div', { class: 'savebar' }, h('span', {}), h('button', { class: 'btn primary', onclick: () => (join ? joinIt(v) : create(v)) }, join ? 'Join the plan' : f.how === 'talk' ? 'Start the coordinator' : f.how === 'shape' ? 'Create the plan and start shaping it' : 'Create the plan')),
+    h('div', { class: 'savebar' }, h('span', {}), h('button', { class: 'btn primary', onclick: () => create(v) }, f.how === 'talk' ? 'Start the coordinator' : f.how === 'shape' ? 'Create the plan and start shaping it' : 'Create the plan')),
   ];
 }
 
-/** The team's shared plans ([team]: Postgres), to pick one; those here already say where. */
-function sharedList(v) {
+const ICON = { todo: '○', in_progress: '◐', review: '◑', blocked: '⊘', done: '●', cancelled: '✕', failed: '✕' };
+const short = (at) => (at ? new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : '');
+
+/**
+ * Join a shared plan: the team's shared plans as a table (those here already: Open), the one
+ * picked shown (goal, people, tasks, open questions, documents), then where it lives here.
+ */
+function joinPage(v, tabs, whereSection) {
   const { rt } = v;
   const f = rt.f;
   const s = rt.shared;
-  if (!s) return h('p', { class: 'meta' }, 'asking the team’s server…');
-  if (!s.ok) return h('p', { class: 'meta err' }, s.message, ' ', h('a', { onclick: () => ((rt.shared = null), redraw(v)) }, 'again'));
-  if (!s.plans.length) return h('p', { class: 'meta' }, 'Nobody on your team has shared a plan yet.');
-  return h('div', { class: 'choices np-shared' }, s.plans.map((p) =>
-    h('label', { class: `choice${f.join === p.plan ? ' on' : ''}${p.here ? ' off' : ''}` },
-      h('input', { type: 'radio', name: 'np-join', checked: f.join === p.plan ? true : null, disabled: p.here ? true : null, onchange: () => ((f.join = p.plan), (f.title = p.title), showWhere(v), redraw(v)) }),
-      h('b', {}, p.title),
-      h('span', {}, `${p.plan} · shared by ${p.by ?? '?'}${p.at ? ` · ${String(p.at).slice(0, 10)}` : ''} · ${p.events} events${p.here ? ` · here already: ${p.here}` : ''}`),
+  const out = [tabs]; // the tab is its title
+  if (!s) return [...out, h('p', { class: 'meta' }, 'asking the team’s server…')];
+  if (!s.ok) return [...out, h('p', { class: 'meta err' }, s.message, ' ', h('a', { onclick: () => ((rt.shared = null), redraw(v)) }, 'try again'))];
+  const again = h('a', { onclick: () => ((rt.shared = null), redraw(v)) }, 'refresh');
+  if (!s.plans.length) return [...out, h('p', { class: 'meta' }, `Nobody on your team has shared a plan yet (${s.source ?? 'the team’s server'}). `, again)];
+  const q = (rt.joinFilter ?? '').trim().toLowerCase();
+  const shown = s.plans.filter((p) => !q || `${p.title} ${p.plan} ${p.by ?? ''}`.toLowerCase().includes(q));
+  const pick = (p) => ((f.join = p.plan), (f.title = p.title), f.named || (f.name = ''), redraw(v));
+  const row = (p) => {
+    const sm = p.summary;
+    return h(
+      'tr',
+      { class: `${f.join === p.plan ? 'on' : ''}${p.here ? ' here' : ''}`, onclick: () => !p.here && pick(p) },
+      h('td', {}, h('b', {}, p.title), h('div', { class: 'dim mono' }, p.plan)),
+      h('td', {}, p.by ?? '?'),
+      h('td', {}, short(p.at)),
+      h('td', { class: 'num' }, sm ? String(sm.people.length) : ''),
+      h('td', { class: 'num' }, sm ? `${sm.done}/${sm.total} done` : `${p.events} events`),
+      h('td', { class: 'num', title: 'open plan questions' }, sm?.questions.length ? String(sm.questions.length) : ''),
+      h('td', {}, p.here ? h('span', { title: `here already: ${p.here}` }, 'here · ', h('a', { onclick: (e) => (e.stopPropagation(), ctx.openPlan(`${p.hereRoot}#${p.plan}`) || toast('it does not show in the cockpit yet', true)) }, 'Open')) : ''),
+    );
+  };
+  out.push(
+    h('section', { class: 'sset' },
+      h('h2', {}, 'Which plan'),
+      h('p', { class: 'meta' }, `Shared on ${s.source ?? 'the team’s server'}. `, again),
+      s.plans.length > 6 ? h('input', { class: 'field np-filter', placeholder: 'filter: title, id, who shared it', value: rt.joinFilter ?? '', oninput: (e) => ((rt.joinFilter = e.target.value), redraw(v)) }) : '',
+      h('table', { class: 'np-shared' },
+        h('thead', {}, h('tr', {}, ['Plan', 'Shared by', 'Since', 'People', 'Tasks', 'Questions', ''].map((x) => h('th', {}, x)))),
+        h('tbody', {}, shown.map(row)),
+      ),
+      shown.length ? '' : h('p', { class: 'meta' }, 'None matches.'),
     ),
-  ));
+  );
+  const p = s.plans.find((x) => x.plan === f.join && !x.here);
+  if (!p) return [...out, h('p', { class: 'meta' }, 'Pick a plan to see what it is and where it would live here.')];
+  out.push(preview(p), whereSection('Where it lives here'));
+  out.push(h('div', { class: 'savebar' }, h('span', {}), h('button', { class: 'btn primary', onclick: () => joinIt(v) }, `Join ${p.title}`)));
+  return out;
+}
+
+/** A shared plan before it is joined: its goal, people, tasks, open questions, documents. */
+function preview(p) {
+  const sm = p.summary;
+  if (!sm) return h('section', { class: 'sset np-preview' }, h('h2', {}, p.title), h('p', { class: 'meta' }, `${p.events} events; what it holds shows once joined.`));
+  const list = (items, max, render) => [...items.slice(0, max).map(render), items.length > max ? h('li', { class: 'dim' }, `and ${items.length - max} more`) : ''];
+  return h(
+    'section',
+    { class: 'sset np-preview' },
+    h('h2', {}, p.title),
+    sm.goal ? h('p', {}, sm.goal) : h('p', { class: 'dim' }, 'No goal written down.'),
+    h('div', { class: 'np-facts' },
+      h('div', {}, h('h3', {}, 'People'), h('p', {}, sm.people.map((x) => x.name).join(', ') || '—')),
+      h('div', {}, h('h3', {}, `Tasks · ${sm.done}/${sm.total} done`), sm.tasks.length ? h('ul', {}, list(sm.tasks, 8, (t) => h('li', {}, h('span', { class: `s-${t.status}` }, ICON[t.status] ?? '○'), ' ', h('span', { class: 'dim' }, t.id), ` ${t.title}`, h('span', { class: 'dim' }, t.holder ? ` · ${t.holder}` : ' · nobody’s')))) : h('p', { class: 'dim' }, 'none yet')),
+      sm.questions.length ? h('div', {}, h('h3', {}, 'Open questions'), h('ul', {}, list(sm.questions, 5, (x) => h('li', {}, h('span', { class: 'dim' }, `${x.id} `), x.message, x.for ? h('span', { class: 'dim' }, ` · for ${x.for}`) : '')))) : '',
+      sm.docs.length ? h('div', {}, h('h3', {}, 'Documents'), h('ul', { class: 'mono' }, list(sm.docs, 8, (d) => h('li', {}, d)))) : '',
+    ),
+  );
 }
 
 async function joinIt(v) {

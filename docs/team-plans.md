@@ -245,8 +245,11 @@ plan's `.atf/plans/<id>/` (log, documents, scratch) stays the plan's.
 **Where things are is each devpod's own.** The log never relies on a local path: plan
 settings are events (the same for everyone), a task records its branch and repositories
 by remote URL. Each person chooses where a plan lives on their devpod, when creating it
-(as today) or when joining a shared one (`atf plan join <id> [--dir …]`, atf-web's Join
-plan: the same choice as New plan); their ATF finds it there (its registry, `.atf` up
+(as today) or when joining a shared one (`atf plan join <id> [--dir …]`, or atf-web's
+**Join a shared plan**, the second tab of New plan: the team's shared plans as a table,
+the one picked shown before joining (its goal, people, tasks and whose they are, open
+questions, documents, read from its shared log), then the same choice of where as for a
+new plan); their ATF finds it there (its registry, `.atf` up
 from where they are) and resolves everything against that folder (T3's directory:
 `<their folder>/T3-cancellation`). Nothing is filtered by person: no event says where
 anything is. Paths in the trace (recorded writes, snapshots) say where it happened, and

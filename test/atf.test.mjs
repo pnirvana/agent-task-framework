@@ -5308,6 +5308,15 @@ test('atf-web: share a plan, who is whose, the team\'s shared plans, a document\
     // the team's shared plans: this one, here already
     const s = await get(`/api/shared?from=${encodeURIComponent(`dir:${remoteDir}`)}`);
     assert.deepEqual(s.plans.map((p) => [p.plan, !!p.here]), [[plan, true]]);
+    // what it is, before it is joined (Join a shared plan): from its shared log
+    assert.match(s.source, /^the shared folder /);
+    assert.equal(s.plans[0].hereRoot, root, 'here already: Open goes to it');
+    const sm = s.plans[0].summary;
+    assert.deepEqual(sm.people.map((x) => x.email), ['lead@example.test']);
+    assert.ok(sm.tasks.some((t) => t.title === 'Ask the bursar' && t.status === 'todo'), JSON.stringify(sm.tasks));
+    assert.equal(sm.done, 0);
+    assert.equal(sm.total, sm.tasks.length);
+    assert.deepEqual([sm.questions, sm.docs], [[], []]);
     // a document, twice: its versions and what changed
     const doc = path.join(root, 'plans', plan, 'docs', 'fees.md');
     fs.writeFileSync(doc, 'one\n');
@@ -5319,6 +5328,7 @@ test('atf-web: share a plan, who is whose, the team\'s shared plans, a document\
     const d = await get(`/api/docdiff?${new URLSearchParams({ root, plan, path: 'fees.md', b: '2' })}`);
     assert.match(d.text, /^diff --git a\/fees\.md b\/fees\.md/m);
     assert.match(d.text, /^\+two$/m);
+    assert.deepEqual((await get(`/api/shared?from=${encodeURIComponent(`dir:${remoteDir}`)}`)).plans[0].summary.docs, ['fees.md'], 'its documents, once synced');
     // shared already: refused
     assert.equal((await post('/api/share', { root, plan, to: `dir:${remoteDir}` })).ok, false);
   } finally {

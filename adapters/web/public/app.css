@@ -654,6 +654,30 @@ dialog.dlg .field:focus { outline: none; border-color: var(--accent); }
 .newplan .choice > span { grid-column: 2; color: var(--fg-dim); font-size: 12px; }
 .newplan .choice.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .newplan .choice.off { opacity: .45; cursor: default; }
+.newplan .np-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: 0 0 12px; }
+.newplan .np-tab { font-size: 15px; }
+.newplan .np-tab { background: none; border: 0; border-bottom: 2px solid transparent; color: var(--fg-dim); padding: 6px 12px; font-family: inherit; cursor: pointer; margin-bottom: -1px; }
+.newplan .np-tab:hover { color: var(--fg); }
+.newplan .np-tab.on { color: var(--fg); border-bottom-color: var(--accent); font-weight: 600; }
+.newplan .np-filter { max-width: 320px; margin: 4px 0 8px; }
+.newplan table.np-shared { border-collapse: collapse; width: 100%; max-width: 900px; margin: 4px 0 10px; font-size: 13px; }
+.newplan .np-shared th { text-align: left; font-weight: normal; color: var(--fg-dim); font-size: 12px; padding: 4px 10px; border-bottom: 1px solid var(--line); }
+.newplan .np-shared td { padding: 6px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.newplan .np-shared td.num { font-variant-numeric: tabular-nums; }
+.newplan .np-shared th, .newplan .np-shared td:not(:first-child) { white-space: nowrap; }
+.newplan .np-shared td:first-child { width: 100%; }
+.newplan .np-shared td .dim { font-size: 11px; }
+.newplan .np-shared tbody tr { cursor: pointer; }
+.newplan .np-shared tbody tr:hover { background: color-mix(in srgb, var(--fg) 5%, transparent); }
+.newplan .np-shared tbody tr.on { background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 3px 0 0 var(--accent); }
+.newplan .np-shared tbody tr.here { cursor: default; color: var(--fg-dim); }
+.newplan .np-shared tbody tr.here:hover { background: none; }
+.newplan .np-preview { border: 1px solid var(--surface1); border-radius: 6px; padding: 10px 14px; max-width: 900px; }
+.newplan .np-preview > p { max-width: 70ch; }
+.newplan .np-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 6px 24px; }
+.newplan .np-facts h3 { font-size: 12px; font-weight: normal; color: var(--fg-dim); margin: 8px 0 4px; }
+.newplan .np-facts ul { list-style: none; padding: 0; margin: 0; font-size: 13px; }
+.newplan .np-facts li { padding: 1px 0; }
 .newplan .field.area { min-height: 6em; resize: vertical; max-width: 640px; font: inherit; }
 .newplan .field.area.small { min-height: 3em; }
 .newplan .where-path { color: var(--fg-dim); font-size: 12px; }
@@ -899,3 +923,6 @@ body.ws-other:not(.needs-slide) #lens { display: none; }
 body.solo { grid-template-columns: 0 minmax(0, 1fr); grid-template-rows: 38px minmax(0, 1fr) 0 0; }
 body.solo #rail, body.solo #ws-tabs, body.solo #terminals, body.solo #term-gutter { display: none; }
 body.solo #top .brand::after { content: ' · ' attr(data-solo); color: var(--fg-dim); font-weight: 400; }
+.newplan .np-facts .s-done { color: var(--ok); }
+.newplan .np-facts .s-in_progress, .newplan .np-facts .s-review { color: var(--accent); }
+.newplan .np-facts .s-blocked, .newplan .np-facts .s-failed { color: var(--err, var(--red)); }
