@@ -115,6 +115,18 @@ export default function mount(host, atf) {
     }, 800);
   };
 
+  /** A table's column widths, as dragged: kept per kind (and view), for every context and tab
+   * (a table of that kind shown again takes them, see show()). */
+  const widthsOf = (key) => ({
+    widths: S.kept.widths?.[key],
+    onWidths: (w) => {
+      const all = { ...(S.kept.widths || {}) };
+      delete all[key]; // the most recently sized last: 60 kinds at most
+      S.kept.widths = Object.fromEntries(Object.entries(all).concat(Object.keys(w).length ? [[key, w]] : []).slice(-60));
+      save();
+    },
+  });
+
   // ---------------------------------------------------------------- tabs: contexts open at once
   const TAB = ['ctx', 'status', 'resources', 'words', 'stack', 'can', 'hist'];
   const newTabOf = (ctx) => ({ ctx, status: null, resources: null, words: new Map(), stack: [], can: {}, hist: { list: [], i: -1 }, badge: { gen: 0, n: 0 } });
@@ -332,6 +344,7 @@ export default function mount(host, atf) {
       onMenu: (uid, x, y) => rowMenu(V, x, y),
       onSort: (col) => V.table.sortBy(col),
       onCursor: () => (view() === V ? drawHints() : null),
+      ...widthsOf((V.wkey = V.key + (vw ? `:${vw}` : ''))),
     });
     V.empty = `No ${res.name}${V.ns ? ` in ${V.ns}` : ''}${sel ? ` matching ${sel}` : ''}${fsel ? ` (${fsel})` : ''}.`;
     V.table.setEmpty('Loading…');
@@ -464,6 +477,7 @@ export default function mount(host, atf) {
     closeAsk();
     if (!v) return drawTrail(), drawHints();
     if (v.type === 'table') {
+      if (v.wkey) v.table.setWidths(S.kept.widths?.[v.wkey]);
       main.append(v.table.el);
       v.table.el.scrollTop = v.scroll || 0;
       if (!root.querySelector('.k8-modal') && document.activeElement !== cmdIn) v.table.el.focus({ preventScroll: true }); // at once: a quick second key (esc esc) lands here
@@ -872,7 +886,7 @@ export default function mount(host, atf) {
     leaveAll();
     const res = { kind: 'Context', name: 'contexts', namespaced: false, local: true };
     const V = { type: 'table', res, key: 'contexts', ns: '', title: '', filter: '', state: 'live', since: Date.now(), scroll: 0 };
-    V.table = createTable({ onOpen: (uid) => (V.table.setCursor(uid), enter()), onMenu: () => {}, onSort: (c) => V.table.sortBy(c), onCursor: () => drawHints() });
+    V.table = createTable({ onOpen: (uid) => (V.table.setCursor(uid), enter()), onMenu: () => {}, onSort: (c) => V.table.sortBy(c), onCursor: () => drawHints(), ...widthsOf((V.wkey = 'contexts')) });
     V.table.setColumns(
       [
         { id: 'name', label: 'NAME', type: 'text', letter: 'N' },
