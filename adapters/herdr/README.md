@@ -168,7 +168,8 @@ Every tab shows its content for the scope (`Tab` / `0`–`4`):
     task (`⊘ question … for you`, with its question, your recommendation and the
     subagent's original question) or about the whole plan (`? plan`), tasks whose
     reviewer is the human (`◎ review`), a coordinator waiting in its prompt (`? input`,
-    with the last lines of its terminal) and finished plans to close. The coordinator's
+    with the last lines of its terminal). A plan whose tasks are all finished is not listed:
+    its coordinator asks whether to close it. The coordinator's
     own work (its reviews, subagents' questions, failures, stalled agents) appears here
     only when no coordinator runs for the plan; otherwise the plan row counts it as
     queued. Each item has its message on a second line.

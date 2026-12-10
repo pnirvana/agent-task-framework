@@ -1048,15 +1048,15 @@ test('herdr notifications: once per item that needs the human; terminal toast, b
     run(['done', 'T1', '-m', 'approved'], { ATF_ACTOR: 'human', ATF_ROLE: 'human' });
     run(['done', 'T2', '-m', 'ok']);
     fs.writeFileSync(tty, '');
-    assert.deepEqual(tick().items, [], 'the coordinator works: it may add the next tasks');
+    assert.deepEqual(tick().items, [], 'all finished: nothing waits');
+    assert.equal(fs.readFileSync(tty, 'utf8'), '\x1b]9;4;0;0\x1b\\', 'nothing waits any more: the mark is cleared');
     fs.writeFileSync(tty, '');
-    r = tick(idx()); // none runs: nobody adds any
-    assert.deepEqual(r.items.map((i) => i.text), ['all tasks finished: more work, or close the plan?']);
-    assert.match(fs.readFileSync(tty, 'utf8'), /777;notify;ATF · Test plan;all tasks finished/);
+    r = tick(idx()); // none runs
+    assert.ok(!r.items.some((i) => /all tasks finished/.test(i.text)), 'all finished: nobody is notified (its coordinator asks whether to close it)');
     run(['plan', 'status', 'completed', '-m', 'done', '--relay', 'close it']);
     fs.writeFileSync(tty, '');
     assert.equal(tick().count, 0);
-    assert.equal(fs.readFileSync(tty, 'utf8'), '\x1b]9;4;0;0\x1b\\', 'nothing waits any more: the mark is cleared');
+    assert.equal(fs.readFileSync(tty, 'utf8'), '', 'closed: no mark to clear');
     // an item one caller misses (the board sees its plans, a sweep only the known projects):
     // notified once, not again each time it is seen anew; again only after two minutes gone
     run(['plan', 'status', 'active', '-m', 'again']);
@@ -3029,30 +3029,17 @@ test('attention: what needs the human, from any liveness source (src/attention.m
   assert.deepEqual(kinds(a).filter((k) => k.startsWith('no-')), []);
 });
 
-test('attention: a plan whose tasks are all finished is asked about only once its coordinator adds no more', async () => {
-  const { attentionOf, NO_LIVENESS, CLOSE_MS } = await import('../src/attention.mjs');
+test('attention: a plan whose tasks are all finished needs nobody (its coordinator asks whether to close it)', async () => {
+  const { attentionOf, NO_LIVENESS } = await import('../src/attention.mjs');
   const root = path.join(os.tmpdir(), 'atf-attention-nowhere', '.atf');
   const lead = { id: 'lead', role: 'coordinator' };
-  // the last task was finished `age` ms ago; then `more` events
-  const plan = (age, ...more) => {
-    const evs = [['plan.created', undefined, { title: 'P', coordinator: 'lead' }], ['task.created', 'T1', { title: 'spike' }], ['task.status', 'T1', { status: 'done' }], ...more];
-    const st = fold(evs.map(([type, task, data, actor = lead], i) => ({ v: 1, seq: i + 1, ts: new Date(Date.now() - age + i).toISOString(), plan: 'p', type, task, actor, data })));
-    st.root = root;
-    return { root, id: 'p', st, key: 'k' };
-  };
-  const lv = (status, age, local = true) => ({ known: true, local: () => local, agent: () => (status ? { status, since: Date.now() - age, handle: 's' } : null) });
-  const asks = (l, p) => attentionOf(l, p).mine.some((x) => x.kind === 'finished');
-  const long = CLOSE_MS + 5000;
-  assert.equal(asks(lv('working', long), plan(long)), false, 'it works: it may add the next tasks');
-  assert.equal(asks(lv('idle', long), plan(0)), false, 'idle, about to be woken by the result');
-  assert.equal(asks(lv('idle', 0), plan(long)), false, 'its turn ended just now');
-  assert.equal(asks(lv('idle', long), plan(long)), true, 'it added nothing');
-  assert.equal(asks(lv('idle', long), plan(long, ['plan.note', undefined, { kind: 'question', for: 'human', message: 'A or B next?' }])), false, 'its question comes first');
-  assert.equal(asks(lv('idle', long), plan(long, ['task.created', 'T2', { title: 'next' }])), false, 'more work');
-  assert.equal(asks(lv(null), plan(0)), true, 'no coordinator runs');
-  assert.equal(asks(NO_LIVENESS, plan(0)), true);
-  assert.equal(asks(lv(null, 0, false), plan(0)), false, 'a coordinator elsewhere: only once the plan is quiet');
-  assert.equal(asks(lv(null, 0, false), plan(long)), true);
+  const evs = [['plan.created', undefined, { title: 'P', coordinator: 'lead' }], ['task.created', 'T1', { title: 'spike' }], ['task.status', 'T1', { status: 'done' }]];
+  const st = fold(evs.map(([type, task, data], i) => ({ v: 1, seq: i + 1, ts: new Date(Date.now() - 60_000 + i).toISOString(), plan: 'p', type, task, actor: lead, data })));
+  st.root = root;
+  const p = { root, id: 'p', st, key: 'k' };
+  const idle = { known: true, local: () => true, agent: () => ({ status: 'idle', since: Date.now() - 60_000, handle: 's' }) };
+  assert.deepEqual(attentionOf(idle, p).mine.filter((x) => x.kind === 'finished'), []);
+  assert.deepEqual(attentionOf(NO_LIVENESS, p).mine.filter((x) => x.kind === 'finished'), []);
 });
 
 test('atf spawn / coordinate: started by the backend that runs agents here, arguments as given', () => {
@@ -5564,15 +5551,16 @@ test('a plan with open questions for the team is not finished, its tasks all don
   const root = path.join(dir, '.atf');
   const id = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
   const { loadPlan } = await import('../src/store.mjs');
-  const { driverInbox } = await import('../src/core.mjs');
+  const { allFinished, driverInbox } = await import('../src/core.mjs');
   run(['add', 'Requirements']);
   run(['start', 'T1']);
   run(['done', 'T1', '-m', 'gathered']);
   const q = run(['question', 'ask', 'Staff loans too?']).question.id;
   run(['plan', 'ask', 'Close the plan?']); // its coordinator's to its person: does not hold it open
-  assert.ok(!driverInbox(loadPlan(root, id)).some((i) => i.kind === 'finished'), 'an open question: not finished');
+  assert.ok(!allFinished(loadPlan(root, id)), 'an open question: not finished');
   run(['question', 'answer', q, 'no']);
-  assert.ok(driverInbox(loadPlan(root, id)).some((i) => i.kind === 'finished'));
+  assert.ok(allFinished(loadPlan(root, id)));
+  assert.ok(!driverInbox(loadPlan(root, id)).some((i) => i.kind === 'finished'), 'finished: no item for anyone (its coordinator asks)');
 });
 
 test("a coordinator's focus: a task as its implementation plan (its parts, checkpoint, documents, questions), knowing the whole plan", async () => {

@@ -84,13 +84,12 @@ export function coordinatorOf(lv, st, person = null, named = null) {
   return { id, live: id ? liveAgent(lv, st, id) : null, away: !!id && elsewhere(lv, st, id) };
 }
 
-/** driverInbox plus stalled agents, less a `finished` that is not due yet (needs liveness). p: {root, id, st}. */
+/** driverInbox plus stalled agents. p: {root, id, st}. */
 export function inboxOf(lv, p) {
   if (p.st.status === 'paused') return [];
   const coord = coordinatorOf(lv, p.st);
   // (a coordinator elsewhere: what it does is unknown, only when the plan last changed)
-  const due = closeDue(p.st, coord.live ?? (coord.away ? { status: 'idle', since: 0 } : null));
-  const items = driverInbox(p.st).filter((it) => it.kind !== 'finished' || due).map((it) => ({ ...it, root: p.root, plan: p.id, st: p.st }));
+  const items = driverInbox(p.st).map((it) => ({ ...it, root: p.root, plan: p.id, st: p.st }));
   for (const tid of p.st.order) {
     const t = p.st.tasks[tid];
     if (t.status !== 'in_progress' || t.children.length || !t.owner) continue;

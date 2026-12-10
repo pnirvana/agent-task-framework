@@ -374,6 +374,11 @@ function colourOf(p) {
 
 /** The open plans in the cockpit's order: those that need you, then those at work, then the quiet ones. */
 const paused = (p) => p.st?.status === 'paused';
+/** Every task finished, none in review (src/core.mjs allFinished): Close plan is its main action. */
+const allFinished = (st) => {
+  const leaves = st.order.filter((id) => !st.tasks[id].children.length);
+  return st.status === 'active' && leaves.length > 0 && leaves.every((id) => ['done', 'failed', 'cancelled'].includes(st.tasks[id].status)) && !st.order.some((id) => st.tasks[id].status === 'review');
+};
 /** Hidden by you (◎ menu, its header's hide, ⌘K): out of Plans, In flight, Your tasks; Needs you still shows it. */
 const hiddenPlan = (p) => S.hidden.has(p.key) && S.focus !== p.id;
 function setHidden(p, hide) {
@@ -938,7 +943,7 @@ function actionsFor({ p, task, tab }) {
     if (paused(p)) out.unshift({ label: 'Resume plan', primary: true, run: () => act('resume-plan', p), tip: 'back in the lists; its coordinator is woken to go on' });
     else out.push({ label: 'Pause plan', run: c('pause-plan', `Pause "${planTitle(p)}": why? (optional, shown with it)`, { button: 'Pause plan' }), tip: 'set it aside: off Needs you and the lists, no notifications, its coordinator stops until you resume it' });
     out.push({ key: 'm', label: 'Ask the coordinator', run: c('plan-note', `Ask the coordinator about “${planTitle(p)}”`, ASK) });
-    const finished = !!p.attention?.mine.some((i) => i.kind === 'finished');
+    const finished = allFinished(p.st);
     out.push({ key: 'c', label: 'Close plan', primary: finished, danger: !finished, run: c('close-plan', `Close "${planTitle(p)}": a closing note (optional)`, { button: 'Close plan' }) });
   } else out.push({ label: 'Reopen plan', primary: true, run: c('reopen-plan', `Reopen "${planTitle(p)}": why? (optional, for its coordinator)`, { button: 'Reopen plan' }), tip: 'active again, its tasks as they were; then start its coordinator' });
   return dedupe(out);
@@ -1568,8 +1573,6 @@ function actionsOfNeed(it, p, { inDetails = false } = {}) {
     case 'coordinator':
     case 'prompt':
       return [b('Terminal', () => showTerminal(it.pane, true), true), ...(it.task ? [b('Open', () => openTask(p, it.task))] : [])];
-    case 'finished':
-      return [b('Close plan', inline(it, p, 'close-plan', `Close "${planTitle(p)}": a closing note (optional)`, 'Close plan', true), true), b('Open the plan', open)];
     case 'failed':
       return [b('Ask the coordinator', inline(it, p, 'note', `Ask the coordinator about ${it.task}`, 'Ask')), b('Open', open)];
     case 'approval': {
@@ -1683,7 +1686,7 @@ function needPage(v, el) {
       if (waiting.length) out.push(sec('Waiting on it', h('div', { class: 'rows' }, waiting.map((x) => h('div', { class: 'r click', onclick: () => openTask(p, x) }, h('span', { class: 'mono' }, x), h('span', { class: 'm' }, p.st.tasks[x].title), h('span', { class: 'dim' }, p.st.tasks[x].owner ?? ''))))));
     }
   }
-  if (it.kind === 'no-coordinator' || it.kind === 'finished' || it.kind === 'coordinator-question' || it.kind === 'plan-reply') {
+  if (it.kind === 'no-coordinator' || it.kind === 'coordinator-question' || it.kind === 'plan-reply') {
     const leaves = p.st.order.filter((x) => !p.st.tasks[x].children.length);
     const fin = leaves.filter((x) => ['done', 'cancelled'].includes(p.st.tasks[x].status)).length;
     out.push(sec('The plan', h('p', {}, `${fin} of ${leaves.length} tasks done`), p.st.checkpoint?.message ? prose(p.st.checkpoint.message) : '', h('p', {}, h('a', { onclick: () => openPlan(p) }, 'the plan’s overview'))));

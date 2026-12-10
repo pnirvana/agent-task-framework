@@ -789,11 +789,17 @@ export function focusesOf(plan, person = null, except = null) {
 /**
  * What in this plan needs a decision (as opposed to an agent's own work): tasks in
  * review, question-blocks (blocked without `on`), failed tasks, open plan questions for
- * the human, and a plan whose work is all finished but which is still open. Each item
- * says `for` whom: 'human' or 'coordinator' (or a named reviewer). Oldest first.
- * Harness-specific signals (e.g. stalled agents) are added by frontends; they also hold
- * `finished` back while the coordinator may still add tasks (closeDue in attention.mjs).
+ * the human. Each item says `for` whom: 'human' or 'coordinator' (or a named reviewer).
+ * Oldest first. Harness-specific signals (e.g. stalled agents) are added by frontends. A
+ * plan whose tasks are all finished is not an item: its coordinator asks whether to close
+ * it, and the human sees which plans are done (allFinished).
  */
+/** Every task of an active plan finished (done, failed, cancelled), none in review, no team question open. */
+export function allFinished(plan) {
+  const leaves = plan.order.filter((id) => !plan.tasks[id].children.length);
+  return plan.status === 'active' && leaves.length > 0 && leaves.every((id) => TERMINAL.has(plan.tasks[id].status)) && !plan.order.some((id) => plan.tasks[id].status === 'review') && !plan.open_team_questions?.length;
+}
+
 export function driverInbox(plan) {
   // `for`: who acts on the item. Frontends show the human's items as "needs you", and the
   // coordinator's too when no coordinator is running (else they would wait unseen).
@@ -828,9 +834,6 @@ export function driverInbox(plan) {
             ? `${c.item} was changed by ${c.persons.map((p) => String(p).split('@')[0]).join(' and ')} at the same time (out of sync): check it is as it should be`
             : `${c.item} was changed on two devpods${c.persons[0] ? ` of ${String(c.persons[0]).split('@')[0]}` : ''} at the same time (out of sync): check it is as it should be` });
   for (const r of plan.replies ?? []) items.push({ kind: 'plan-reply', for: 'human', ...(r.person ? { person: r.person } : {}), task: null, ts: r.ts, actor: r.actor, message: r.message });
-  const leaves = plan.order.filter((id) => !plan.tasks[id].children.length);
-  if (plan.status === 'active' && leaves.length && leaves.every((id) => TERMINAL.has(plan.tasks[id].status)) && !plan.order.some((id) => plan.tasks[id].status === 'review') && !plan.open_team_questions?.length)
-    items.push({ kind: 'finished', for: 'human', task: null, ts: leaves.map((id) => plan.tasks[id].finished_at ?? '').sort().pop() || plan.updated_at, actor: null, message: 'all tasks finished: give it more work, or close the plan' });
   return items.sort((a, b) => (a.ts || '').localeCompare(b.ts || ''));
 }
 
@@ -1018,7 +1021,7 @@ export function findCycles(plan) {
  */
 export function brief(plan, taskId = null) {
   if (!taskId)
-    return { kind: 'plan', plan: plan.id, title: plan.title, goal: plan.goal ?? null, docs: plan.documents ?? plan.docs ?? [], questions: (plan.questions ?? []).map((q) => ({ ...(q.question ? { id: q.question } : {}), ts: q.ts, actor: q.actor, message: q.message })), finished: driverInbox(plan).some((i) => i.kind === 'finished'), checkpoint: plan.checkpoint?.message ?? null };
+    return { kind: 'plan', plan: plan.id, title: plan.title, goal: plan.goal ?? null, docs: plan.documents ?? plan.docs ?? [], questions: (plan.questions ?? []).map((q) => ({ ...(q.question ? { id: q.question } : {}), ts: q.ts, actor: q.actor, message: q.message })), finished: allFinished(plan), checkpoint: plan.checkpoint?.message ?? null };
   // a plan question (Q2): the question, who asked it, its links
   const fq = plan.fquestions?.[taskId];
   if (fq) return { kind: 'plan-question', for: fq.for, plan: plan.id, id: fq.id, status: fq.status, question: { for: fq.for, message: fq.message, asked_by: fq.actor, ts: fq.ts }, answer: fq.answer, links: fq.links, linked_from: fq.linked_from ?? [] };
