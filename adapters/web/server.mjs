@@ -1562,7 +1562,8 @@ const HELP = `atf-web — ATF in the browser
 
   atf-web [start] [--port 7420]   start in the background (prints the URL to open, with its
                             token; its output: ~/.local/state/atf/atf-web-<port>.log)
-  atf-web --foreground      run in this terminal instead (ctrl-c stops it)
+  atf-web --foreground      run in this terminal instead (ctrl-c stops it); under systemd
+                            (a service) it does not detach either
   atf-web stop              stop it, with the session daemon, its agents and the sync
   atf-web restart           start it again (from the code on disk: after a pull), with the
                             session daemon (its agents and shells end, the sync restarts);
@@ -1685,8 +1686,10 @@ if (process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.
     if (webOnly && r.daemonStale) say(`warning: ${STALE_DAEMON}`);
     process.exit(0);
   }
-  // start: in the background, unless --foreground (the background process itself is that)
-  if (!argv.includes('--foreground')) {
+  // start: in the background, unless --foreground (the background process itself is that),
+  // or a service manager keeps it in the background (systemd sets INVOCATION_ID for a
+  // service: it watches this very process, which must not detach)
+  if (!argv.includes('--foreground') && !process.env.INVOCATION_ID) {
     if (await answers(port)) {
       say(`atf-web runs already on port ${port}: ${url(port)} (atf-web restart, atf-web stop)`);
       process.exit(0);

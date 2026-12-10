@@ -49,7 +49,8 @@ you) stays the cockpit's: your workspace links to it.
   in the URL (`?ws=<name>`), its routes (`/api/ws/<name>/…`) and its files
   (`/ws/<name>/<file>`).
 - atf-web reads the folders when the page loads: after adding or changing a workspace,
-  **reload the page**. A `server.mjs` is loaded once: after changing it, **restart atf-web**.
+  **reload the page**. A `server.mjs` is loaded once: after changing it, **restart atf-web**
+  (`atf-web restart --web-only`: the agents keep running).
 - A workspace that does not load is listed with the reason in **Settings › Yours ›
   Workspaces** (and a message shows when the page loads). There each workspace has a switch:
   off, it is not loaded at all (its tab, keys, search and routes go). The cockpit is always on.
@@ -358,7 +359,7 @@ and keep secrets (tokens) on the server: declare them as `secret` settings and r
    none of the frame's keys.
 6. **The server part**, if any: routes that check what they get (`atf.project(root)`), no
    secrets to the page.
-7. **Try it:** reload the page (restart atf-web after changing `server.mjs`). The workspace's
+7. **Try it:** reload the page (`atf-web restart --web-only` after changing `server.mjs`). The workspace's
    tab shows; if it does not, Settings › Yours › Workspaces says why. The browser's console
    shows errors of `client.mjs`; atf-web's log those of `server.mjs`.
 8. **Check:** another theme (Settings › Yours › Theme) still reads well; the terminal panel

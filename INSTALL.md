@@ -127,34 +127,35 @@ about = "code projects"
 ## 5. Start the cockpit
 
 ```sh
-atf-web                  # prints: atf-web: http://localhost:7420/?token=…
+atf-web                  # starts it in the background; prints: atf-web: http://localhost:7420/?token=…
+atf-web status           # what runs: atf-web (its URL, its log), the session daemon
+atf-web stop             # stops it, with the session daemon and its agents
 ```
 
-It also starts ATF's session daemon, where the agents run: agents keep running when the
-browser or `atf-web` closes. `atf-web url` prints the address again; `--port N` uses another
-port (default 7420).
+It runs in the background (its output in `~/.local/state/atf/atf-web-7420.log`) and keeps
+running when the SSH session or the terminal ends. It also starts ATF's session daemon,
+where the agents run: they keep running when the browser closes, and stop with `atf-web
+stop`. `atf-web url` prints the address again; `--port N` uses another port (default 7420);
+`atf-web --foreground` runs it in the terminal instead (ctrl-c stops it).
 
-**Keep it running** after the SSH session ends (setup A). **Ask** which the person prefers:
+**Started with the machine** (optional; **ask** the person): as a systemd user service, if
+the machine has one (`systemctl --user status` works). Under systemd, atf-web does not
+detach: systemd keeps it running and stops it (`systemctl --user stop atf-web`).
 
-- in a terminal multiplexer they already use (`tmux`, `screen`): start `atf-web` there;
-- in the background: `nohup atf-web > ~/.local/state/atf-web.log 2>&1 &`
-  (`mkdir -p ~/.local/state` first);
-- as a systemd user service, if the machine has one (`systemctl --user status` works):
+```ini
+# ~/.config/systemd/user/atf-web.service
+[Unit]
+Description=ATF web cockpit
+[Service]
+ExecStart=%h/.local/bin/atf-web
+Restart=on-failure
+[Install]
+WantedBy=default.target
+```
 
-  ```ini
-  # ~/.config/systemd/user/atf-web.service
-  [Unit]
-  Description=ATF web cockpit
-  [Service]
-  ExecStart=%h/.local/bin/atf-web
-  Restart=on-failure
-  [Install]
-  WantedBy=default.target
-  ```
-
-  then `systemctl --user daemon-reload && systemctl --user enable --now atf-web`
-  (`which atf-web` gives the path for `ExecStart`; `loginctl enable-linger $USER` keeps it
-  running without a login, if the machine allows it).
+then `systemctl --user daemon-reload && systemctl --user enable --now atf-web`
+(`which atf-web` gives the path for `ExecStart`; `loginctl enable-linger $USER` keeps it
+running without a login, if the machine allows it).
 
 **Check:** `curl -s -o /dev/null -w '%{http_code}\n' http://localhost:7420/` prints `401`
 (it runs; the browser signs in with the token, next).
@@ -202,8 +203,11 @@ on your own computer: it signs the browser in for a year. After that,
 cd ~/dev/agent-task-framework && git pull
 ```
 
-Then restart `atf-web` (stop it and start it again, or `systemctl --user restart atf-web`),
-and reload the page. Agents keep running across the restart. The skill and the Copilot
+Then `atf-web restart` (or `systemctl --user restart atf-web`), and reload the page. It
+restarts the session daemon too, so the new code applies everywhere: running agents and
+shells end, and resume when started again. `atf-web restart --web-only` restarts only
+atf-web and keeps the agents running; it warns when the update also needs the daemon
+restarted (then a plain `atf-web restart` when it suits you). The skill and the Copilot
 extension point into the checkout, so they are current after the pull (no reinstall).
 
 ## Troubleshooting
@@ -212,7 +216,8 @@ extension point into the checkout, so they are current after the pull (no reinst
 |---|---|
 | The page says *Open the URL with the token…* (401) | This browser is not signed in yet: open the `?token=…` URL once (`atf-web url` prints it). |
 | *atf-web answers to localhost only* (421) | The page was opened under another name; use `http://localhost:7420`. |
-| *port 7420 is in use* | Another `atf-web` runs (`atf-web url` still works), or another program: `atf-web --port 7421` (and tunnel that port). |
+| *port 7420 is in use* | Another `atf-web` runs (`atf-web status` says; `atf-web url` still works), or another program: `atf-web --port 7421` (and tunnel that port). |
+| `atf-web` does not start | Its log says why: `~/.local/state/atf/atf-web-7420.log` (or run `atf-web --foreground`). |
 | The page does not load at all (setup A) | The tunnel is not open: is the `ssh -L …` session running? Does `curl http://localhost:7420/` on the dev machine print `401`? |
 | A Copilot agent hangs at its start | Copilot asks to trust the folder: start `copilot` there once yourself and accept; or approve the `atf` extension (`copilot --experimental`). |
 | The coordinator is not woken when something needs it (Copilot) | The extension is missing or not approved: `atf-copilot install`, then approve it in Copilot. |
