@@ -56,7 +56,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execFile, execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { knownRoots, listPlanIds, readEvents, eventsPath, readConfig, initRoot, resolveActor } from '../../src/store.mjs';
 import { brief, HUMAN, isPersonId } from '../../src/core.mjs';
@@ -70,7 +70,7 @@ import { liveDir, activeRuns, taskLive, liveBadge, liveView, liveItem, hasView, 
 import { planChanges, changeMode, levelSets, totals, onlyFile, patchText, projectPath } from '../../src/changes.mjs';
 import { keyOf, describe } from '../../src/notify.mjs';
 import { userConfigDir } from '../../src/config.mjs';
-import { sessionsBackend, sessionsLiveness, sessionAgent, socketPath, ensureDaemon, connect, sessionsConfig } from '../../src/sessions.mjs';
+import { sessionsBackend, sessionsLiveness, sessionAgent, socketPath, ensureDaemon, daemonUp, call, connect, sessionsConfig } from '../../src/sessions.mjs';
 import { startSupervisor } from '../../src/supervisor.mjs';
 import { planCache as newPlanCache } from '../../src/plancache.mjs';
 import { wsAccept } from './ws.mjs';
@@ -85,7 +85,7 @@ import { currentPerson, personName, showPersons } from '../../src/person.mjs';
 import { remoteFromArg } from '../../src/share.mjs';
 import { syncRunning } from '../../src/syncd.mjs';
 import { repositoriesOf, workspacesOf } from '../../src/workspace.mjs';
-import { startSync } from '../../src/syncd.mjs';
+import { codeSig } from '../../src/sessiond.mjs';
 import { teamEnabled } from '../../src/team.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -207,9 +207,42 @@ export function childEnv(extra = {}) {
   return { ...env, ...extra };
 }
 
-export async function startWebServer({ port = 7420, host = '127.0.0.1', token = webToken(), supervise = true, pollMs = 1000, herdr = herdrSocket(), log = () => {} } = {}) {
+/**
+ * Does the session daemon run older code than this checkout has now (an update since it
+ * started)? {stale, pid, started}; null: no daemon (or no answer).
+ */
+export function daemonCode(socket = socketPath()) {
+  try {
+    const hi = call({ op: 'hello' }, socket);
+    return { stale: hi.code !== codeSig(), pid: hi.pid, started: hi.started };
+  } catch (e) {
+    // a daemon from before `hello`: older code for sure
+    return /unknown op hello/.test(e.message) ? { stale: true, pid: null, started: null } : null;
+  }
+}
+export const STALE_DAEMON = 'the session daemon runs older code than this checkout (an update since it started): atf-web restart (without --web-only) applies it; its agents and shells end then';
+
+/**
+ * `webOnly`: a daemon of older code is kept (its agents go on), and said; `control(what,
+ * {webOnly})`: POST /api/stop | /api/restart (atf-web stop | restart) asked for it.
+ */
+export async function startWebServer({ port = 7420, host = '127.0.0.1', token = webToken(), supervise = true, pollMs = 1000, herdr = herdrSocket(), log = () => {}, webOnly = false, control = null } = {}) {
   const socket = socketPath();
   ensureDaemon(socket);
+  // a daemon of older code (started before a pull, or from another checkout): replaced, its
+  // sessions ended (the agents resume when started again); only atf-web restarted: kept, said
+  try {
+    const dc = daemonCode(socket);
+    if (dc?.stale && webOnly) log(`warning: ${STALE_DAEMON}`);
+    else if (dc?.stale) {
+      const r = call({ op: 'shutdown' }, socket);
+      for (const t0 = Date.now(); daemonUp(socket) && Date.now() - t0 < 5000; ) await new Promise((res) => setTimeout(res, 100));
+      ensureDaemon(socket);
+      log(`the session daemon ran older code${dc.pid ? ` (pid ${dc.pid})` : ''}: started again${r.ended ? `, its ${r.ended} session${r.ended === 1 ? '' : 's'} ended` : ''}`);
+    }
+  } catch (e) {
+    log(`session daemon: ${e.message}`);
+  }
   // live kinds from plugins (docs/live-plugins.md); their refresh (e.g. a CI API) runs in
   // the background for what is looked at
   enableAutoRefresh();
@@ -229,6 +262,9 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
           if (m.ev === 'exit' && sessions.find((x) => x.id === m.id)?.meta?.edit) daemon?.request({ op: 'remove', id: m.id }).catch(() => {});
           if (m.ev === 'closed') daemon = null;
         }, socket);
+        // this connection is an atf-web's: the daemon stops with the last one (close below)
+        // (a daemon of older code does not know it: kept with --web-only, nothing to tell it)
+        await daemon.request({ op: 'hello', web: { port, pid: process.pid } }).catch(() => {});
       }
       sessions = (await daemon.request({ op: 'list' })).list;
     } catch (e) {
@@ -652,9 +688,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
   }, pollMs);
   const keepAlive = setInterval(() => streams.forEach((s) => s.write(': keep-alive\n\n')), 25_000);
 
-  // shared plans kept in sync while atf-web runs (src/syncd.mjs; one per machine: the
-  // session daemon's, or this one)
-  const syncing = startSync({ log: (m) => log(`sync: ${m}`) });
+  // shared plans are kept in sync by the session daemon (src/syncd.mjs): one place, stopped with it
   const stopSupervisor = supervise ? startSupervisor(backend, { load: (root, id) => plans.get(real(root), id).st, onActions: (a) => a.forEach((x) => log(`supervisor: ${x}`)), onError: (e) => log(`supervisor: ${e.message}`) }) : () => {};
 
   // ---------- HTTP ----------
@@ -1060,6 +1094,17 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         const t = fullTask(root, url.searchParams.get('plan'), url.searchParams.get('task'));
         return t ? json(res, 200, t) : json(res, 404, { error: 'no such task' });
       }
+      case 'POST /api/stop':
+      case 'POST /api/restart': {
+        // atf-web stop | restart [--web-only]: answered first, then done (the process's own)
+        const b = await readBody(req);
+        if (!control) return json(res, 404, { error: 'not here: atf-web was not started as a command' });
+        const what = route.endsWith('restart') ? 'restart' : 'stop';
+        const dc = daemonCode(socket);
+        json(res, 200, { ok: true, what, webOnly: !!b.webOnly, port: server.address()?.port, daemonStale: !!dc?.stale });
+        setTimeout(() => control(what, { webOnly: !!b.webOnly }), 50);
+        return;
+      }
       case 'GET /api/team-check': {
         // Settings › Team › Check: atf team check, as it says (the saved settings)
         const r = await new Promise((resolve) =>
@@ -1454,6 +1499,9 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     });
   };
   startRelay();
+  // every socket, upgraded ones (terminals) included: close() ends them all
+  const sockets = new Set();
+  server.on('connection', (sk) => (sockets.add(sk), sk.on('close', () => sockets.delete(sk))));
   server.on('upgrade', (req, sock) => {
     if (!hostOk(req) || !cookieOk(req) || !sameOrigin(req) || req.url !== '/ws') return sock.destroy();
     if (relayReady && relayProc?.connected) {
@@ -1476,33 +1524,64 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     url: `http://localhost:${actual}/?token=${token}`,
     overview,
     relay: () => ({ ...relayStats, ready: relayReady, pid: relayProc?.pid ?? null }),
-    close: () =>
-      new Promise((resolve) => {
-        closing = true;
-        relayProc?.kill();
-        clearInterval(pollTimer);
-        hw?.stop();
-        clearInterval(keepAlive);
-        stopSupervisor();
-        syncing?.stop();
-        daemon?.close();
-        for (const s of streams) s.end();
-        server.closeAllConnections?.();
-        server.close(() => resolve());
-      }),
+    /**
+     * Stop: the server and, unless another atf-web of this instance is connected or
+     * keepDaemon, the session daemon (its sessions, the sync). → {ended, kept}
+     */
+    close: async ({ keepDaemon = false } = {}) => {
+      closing = true;
+      relayProc?.kill();
+      clearInterval(pollTimer);
+      hw?.stop();
+      clearInterval(keepAlive);
+      stopSupervisor();
+      let stopped = { ended: 0, kept: true };
+      if (!keepDaemon)
+        try {
+          const c = daemon ?? connect(() => {}, socket);
+          const r = await Promise.race([c.request({ op: 'shutdown', ifLastWeb: true }), new Promise((_, rej) => setTimeout(() => rej(new Error('no answer')), 3000))]);
+          stopped = { ended: r.ended ?? 0, kept: !!r.kept, webs: r.webs ?? [] };
+          if (c !== daemon) c.close();
+          // gone before this returns (a restart's new atf-web would find it still answering)
+          if (!stopped.kept) for (const t0 = Date.now(); Date.now() - t0 < 3000 && fs.existsSync(socket) && daemonUp(socket); ) await new Promise((res) => setTimeout(res, 50));
+        } catch {}
+      daemon?.close();
+      for (const s of streams) s.end();
+      server.closeAllConnections?.();
+      for (const sk of sockets) sk.destroy();
+      // at most half a second: terminals handed to the relay stay counted until it says they
+      // closed, and it was just ended (server.close would wait for ever)
+      await Promise.race([new Promise((resolve) => server.close(() => resolve())), new Promise((resolve) => setTimeout(resolve, 500).unref())]);
+      return stopped;
+    },
   };
 }
 
 // ---------- the command ----------
 const HELP = `atf-web — ATF in the browser
 
-  atf-web [--port 7420]     serve on 127.0.0.1 (prints the URL to open, with its token)
+  atf-web [start] [--port 7420]   start in the background (prints the URL to open, with its
+                            token; its output: ~/.local/state/atf/atf-web-<port>.log)
+  atf-web --foreground      run in this terminal instead (ctrl-c stops it)
+  atf-web stop              stop it, with the session daemon, its agents and the sync
+  atf-web restart           start it again (from the code on disk: after a pull), with the
+                            session daemon (its agents and shells end, the sync restarts);
+                            started when it does not run
+  atf-web restart --web-only  only atf-web: the session daemon and its agents go on; it
+                            warns when the daemon runs older code (then a plain restart)
+  atf-web stop --web-only   only atf-web
+  atf-web status            what runs: atf-web (port, URL, log), the session daemon
   atf-web url               the URL again
+  atf-web --web-only        start, keeping a session daemon of older code (warned)
   atf-web --no-supervise    without the supervisor (when atf-sessions supervise runs)
   atf-web --no-stats        without ~/.local/state/atf/web-stats.log (memory, CPU, every 30 s)
 
 From another machine: ssh -L 7420:localhost:7420 <host>, then open the URL there.
-Agents run in atf-sessiond (started when needed); they outlive the server.
+Agents run in ATF's session daemon, which also syncs shared plans: atf-web starts it (anew
+when it runs older code: after a pull) and stopping atf-web stops it, its agents and the
+sync, unless another atf-web of the same config folder runs (or --web-only). Each config
+folder (XDG_CONFIG_HOME) has a daemon of its own: test setups run beside yours, on their
+own port.
 `;
 
 if (process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.url))) {
@@ -1515,19 +1594,152 @@ if (process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.
     process.stdout.write(HELP);
     process.exit(0);
   }
+  const SELF = fileURLToPath(import.meta.url);
+  const sub = ['start', 'stop', 'restart', 'status', 'url'].includes(argv[0]) ? argv[0] : null;
+  const webOnly = argv.includes('--web-only');
   const port = Number(flag('port') || process.env.ATF_WEB_PORT || 7420);
-  if (argv[0] === 'url') {
-    process.stdout.write(`http://localhost:${port}/?token=${webToken()}\n`);
+  const url = (p) => `http://localhost:${p}/?token=${webToken()}`;
+  // what a background atf-web prints: a log per port, in your state folder
+  const logOf = (p) => path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state'), 'atf', `atf-web-${p}.log`);
+  const answers = (p) =>
+    fetch(`http://127.0.0.1:${p}/`, { redirect: 'manual', signal: AbortSignal.timeout(1500) })
+      .then(() => true)
+      .catch(() => false);
+  // the options a server is started with (the command's word left out)
+  const serveArgs = (only) => [...argv.filter((a, i) => !(i === 0 && sub) && !['--web-only', '--foreground', '--detached'].includes(a)), ...(only ? ['--web-only'] : [])];
+  /** Start atf-web in the background (its own session, output to its log); wait until it answers. */
+  const startDetached = async (p, only) => {
+    const log = logOf(p);
+    fs.mkdirSync(path.dirname(log), { recursive: true });
+    const fd = fs.openSync(log, 'a');
+    const child = spawn(process.execPath, [SELF, ...serveArgs(only), '--foreground', '--detached'], { detached: true, stdio: ['ignore', fd, fd], env: process.env });
+    child.unref();
+    let exited = null;
+    child.on('exit', (code) => (exited = code ?? 1));
+    for (let i = 0; i < 150 && exited === null; i++) {
+      if (await answers(p)) return { ok: true, log, pid: child.pid };
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return { ok: false, log, exited };
+  };
+  const lastLines = (f, n = 5) => {
+    try {
+      return fs.readFileSync(f, 'utf8').trim().split('\n').slice(-n).join('\n');
+    } catch {
+      return '';
+    }
+  };
+  const runningWebs = () => {
+    try {
+      return call({ op: 'hello' }).webs ?? [];
+    } catch {
+      return [];
+    }
+  };
+  const say = (m) => process.stdout.write(`${m}\n`);
+  const fail = (m) => (process.stderr.write(`atf-web: ${m}\n`), process.exit(1));
+  if (sub === 'url') {
+    say(url(port));
     process.exit(0);
   }
+  if (sub === 'status') {
+    const webs = flag('port') ? ((await answers(port)) ? [{ port }] : []) : runningWebs();
+    if (!webs.length) say(`atf-web is not running${!flag('port') && (await answers(port)) ? ` (something answers on port ${port}: an older atf-web?)` : ''}`);
+    for (const x of webs) say(`atf-web runs on port ${x.port}${x.pid ? ` (pid ${x.pid})` : ''}: ${url(x.port)}\n  log (in the background): ${logOf(x.port)}`);
+    const dc = daemonCode();
+    say(dc ? `session daemon: pid ${dc.pid}, since ${new Date(dc.started).toLocaleString()}${dc.stale ? ` — ${STALE_DAEMON}` : ''}` : 'session daemon: not running');
+    process.exit(0);
+  }
+  if (sub === 'stop' || sub === 'restart') {
+    // the running atf-web of this config folder (the daemon knows it), or --port's
+    let target = flag('port') ? port : null;
+    if (!target) {
+      const webs = runningWebs();
+      if (webs.length > 1) fail(`atf-web runs on ports ${webs.map((x) => x.port).join(', ')}: which one? (--port N)`);
+      target = webs[0]?.port ?? port;
+    }
+    const r = await fetch(`http://127.0.0.1:${target}/api/${sub}`, { method: 'POST', headers: { 'content-type': 'application/json', cookie: `atf_token_${target}=${webToken()}` }, body: JSON.stringify({ webOnly }) })
+      .then((x) => x.json().then((j) => ({ status: x.status, ...j })))
+      .catch(() => null);
+    if (!r) {
+      if (sub === 'stop') {
+        say(`atf-web is not running (port ${target})`);
+        process.exit(0);
+      }
+      // nothing to restart: started
+      const st = await startDetached(target, webOnly);
+      if (!st.ok) fail(`did not start (log ${st.log}):\n${lastLines(st.log)}`);
+      say(`atf-web was not running; started in the background: ${url(target)}\n  log: ${st.log} · atf-web stop ends it`);
+      process.exit(0);
+    }
+    if (!r.ok) fail(`${sub}: ${r.error ?? `the atf-web on port ${target} does not know ${sub} (an older version: stop it with ctrl-c, then atf-web start)`}`);
+    // gone (then back)
+    for (let i = 0; i < 50 && (await answers(target)); i++) await new Promise((res) => setTimeout(res, 100));
+    if (sub === 'stop') say(webOnly ? `atf-web on port ${target} stopped; the session daemon and its agents go on` : `atf-web on port ${target} stopped, with the session daemon, its agents and the sync`);
+    else {
+      let up = false;
+      for (let i = 0; i < 150 && !(up = await answers(target)); i++) await new Promise((res) => setTimeout(res, 100));
+      if (!up) fail(`restarted, but nothing answers on port ${target} yet (log ${logOf(target)})`);
+      say(webOnly ? `atf-web on port ${target} restarted; the session daemon and its agents went on: ${url(target)}` : `atf-web on port ${target} restarted, with the session daemon (its agents and shells ended; they resume when started again) and the sync: ${url(target)}`);
+    }
+    if (webOnly && r.daemonStale) say(`warning: ${STALE_DAEMON}`);
+    process.exit(0);
+  }
+  // start: in the background, unless --foreground (the background process itself is that)
+  if (!argv.includes('--foreground')) {
+    if (await answers(port)) {
+      say(`atf-web runs already on port ${port}: ${url(port)} (atf-web restart, atf-web stop)`);
+      process.exit(0);
+    }
+    const st = await startDetached(port, webOnly);
+    if (!st.ok) fail(`did not start (log ${st.log}):\n${lastLines(st.log)}`);
+    say(`atf-web: ${url(port)}\n  in the background (pid ${st.pid}); log: ${st.log}\n  atf-web stop ends it (with the session daemon and its agents); atf-web restart after a pull`);
+    const dc = daemonCode();
+    if (dc?.stale) say(`warning: ${STALE_DAEMON}`);
+    process.exit(0);
+  }
+  const detached = argv.includes('--detached');
   process.on('SIGHUP', () => {}); // survive the terminal that started it
-  if (!argv.includes('--no-stats')) startStats(); // ~/.local/state/atf/web-stats.log (./stats.mjs)
+  const stopStats = argv.includes('--no-stats') ? () => {} : startStats(); // ~/.local/state/atf/web-stats.log (./stats.mjs)
   const stamp = () => new Date().toLocaleTimeString();
-  startWebServer({ port, supervise: !argv.includes('--no-supervise'), log: (m) => process.stdout.write(`${stamp()} ${m}\n`) })
-    .then((w) => process.stdout.write(`atf-web: ${w.url}\n`))
+  let w = null;
+  let stopping = false;
+  /**
+   * Stop (ctrl-c, atf-web stop): with the session daemon, its agents and the sync, unless
+   * webOnly or another atf-web of this config folder is connected. Restart: then this
+   * command again, from the code on disk now: in the background, a new background process;
+   * in a terminal, in it (this process waits for it, ctrl-c reaching it).
+   */
+  const finish = async (what, { webOnly: only = false } = {}) => {
+    if (stopping) process.exit(0); // a second ctrl-c: now
+    stopping = true;
+    const r = await Promise.race([w.close({ keepDaemon: only }), new Promise((res) => setTimeout(() => res(null), 5000))]);
+    const said = !r ? 'atf-web stopped' : only ? 'atf-web stopped; the session daemon and its agents go on' : r.kept ? `atf-web stopped; the session daemon runs on for another atf-web (port ${r.webs?.map((x) => x.port).join(', ')})` : `atf-web stopped, with the session daemon${r.ended ? ` (${r.ended} session${r.ended === 1 ? '' : 's'} ended)` : ''} and the sync`;
+    process.stdout.write(`${stamp()} ${said}\n`);
+    if (what !== 'restart') process.exit(0);
+    stopStats();
+    process.stdout.write(`${stamp()} atf-web: starting again${only ? ' (atf-web only)' : ''}\n`);
+    const args = [SELF, ...serveArgs(only), '--foreground', ...(detached ? ['--detached'] : [])];
+    if (detached) {
+      const fd = fs.openSync(logOf(port), 'a');
+      spawn(process.execPath, args, { detached: true, stdio: ['ignore', fd, fd], env: process.env }).unref();
+      process.exit(0);
+    }
+    const child = spawn(process.execPath, args, { stdio: 'inherit' });
+    // ctrl-c reaches it too (the terminal's process group); a TERM sent here is passed on
+    process.removeAllListeners('SIGINT').on('SIGINT', () => {});
+    process.removeAllListeners('SIGTERM').on('SIGTERM', () => child.kill('SIGTERM'));
+    child.on('exit', (code) => process.exit(code ?? 0));
+  };
+  startWebServer({ port, webOnly, supervise: !argv.includes('--no-supervise'), log: (m) => process.stdout.write(`${stamp()} ${m}\n`), control: (what, o) => finish(what, o) })
+    .then((x) => {
+      w = x;
+      process.stdout.write(`atf-web: ${w.url}\n`);
+      process.on('SIGINT', () => finish('stop'));
+      process.on('SIGTERM', () => finish('stop'));
+    })
     .catch((e) => {
       process.stderr.write(`atf-web: ${e.code === 'EADDRINUSE' ? `port ${port} is in use (another atf-web? --port N)` : e.message}\n`);
       process.exit(1);
     });
 }
-

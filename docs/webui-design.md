@@ -73,8 +73,10 @@ What the spike proved (Linux in a container with util-linux 2.38, on the devpod 
   keys and resizing; Copilot's folder-trust prompt answered from the browser.
 
 Protocol (newline-delimited JSON over `$XDG_RUNTIME_DIR/atf-<uid>/sessiond.sock`, mode
-0600): `list`, `create {name, cmd, cwd, env, cols, rows, meta}`, `attach`, `detach`,
-`input`, `resize`, `kill`, `remove`; events `sessions`, `replay`, `out`, `exit`. Sessions
+0600; another config folder than `~/.config/atf`, a test setup's `XDG_CONFIG_HOME`, has a
+socket and daemon of its own, `sessiond-<hash>.sock`): `list`, `create {name, cmd, cwd,
+env, cols, rows, meta}`, `attach`, `detach`, `input`, `resize`, `kill`, `remove`,
+`hello`, `shutdown`; events `sessions`, `replay`, `out`, `exit`. Sessions
 carry `meta` (root, plan, actor, task, role, kind, harness session id) so the launcher
 and the UI find the agent of a task without a separate registry.
 
@@ -171,8 +173,22 @@ working).
 Tried with real agents through the backend (macOS): pi took its prompt as the
 message argument, did its task and reported idle; Copilot took `-i`, after its folder
 trust and extension questions (answered in the session), then asked to run its first
-command, as it does in herdr. A daemon keeps running the code it started with: after
-an update its sessions must end (`atf-sessions stop`) before new code applies.
+command, as it does in herdr.
+
+**Starting and stopping ATF is starting and stopping atf-web.** `atf-web` (or `atf-web
+start`) runs it in the background (its output in `~/.local/state/atf/atf-web-<port>.log`;
+`--foreground` keeps it in the terminal, ctrl-c stopping it); `atf-web stop`, `atf-web
+restart` and `atf-web status` act on the running one. atf-web starts the daemon
+(which runs the sync of shared plans) and, when it stops (ctrl-c), stops it: its agents
+and shells end and the sync with them, unless another atf-web of the same config folder
+is still connected. A daemon keeps the code it started with, so atf-web replaces one that
+runs older code when it starts (after a pull, or a daemon `atf spawn` started without
+atf-web); its agents resume when started again. `atf-web restart` does both (after a pull;
+it starts atf-web when it does not run); `atf-web restart --web-only` restarts only
+atf-web, the daemon and its agents going on, and warns when the daemon runs older code than
+the checkout (an update since it started: a plain restart applies it). `atf-web stop
+[--web-only]` likewise. `atf-sessions status` shows what runs: since when, on which code,
+the atf-webs connected, the sync.
 
 **Supervisor** (in atf-web, running whether or not a browser is open): the lifecycle
 sweep (close sessions of subagents that finished, report a missing coordinator, nudge

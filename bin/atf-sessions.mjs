@@ -6,14 +6,18 @@ import { findRoot, getCurrentPlan, loadPlan } from '../src/store.mjs';
 import { launchPlan } from '../src/core.mjs';
 import { launchAgent, launchCoordinator, spawnTarget, agentKinds } from '../src/launch.mjs';
 import { sessionsBackend, socketPath, ensureDaemon, daemonUp, call, connect } from '../src/sessions.mjs';
-import { serve } from '../src/sessiond.mjs';
+import { serve, codeSig } from '../src/sessiond.mjs';
+import { syncRunning } from '../src/syncd.mjs';
 import { startSupervisor, superviseOnce } from '../src/supervisor.mjs';
 
 const HELP = `atf-sessions — run ATF agents in ATF's session daemon (no herdr, no tmux)
 
   atf-sessions start            start the daemon (if it is not running); prints its socket
   atf-sessions daemon           run the daemon in the foreground
-  atf-sessions stop             end the daemon and every session in it
+  atf-sessions stop             end the daemon and every session in it (stopping atf-web does)
+  atf-sessions status           the daemon of this config folder: since when, its code (older
+                                than this checkout's: atf-web starts a new one), its sessions,
+                                the atf-webs connected, the sync
   atf-sessions list             sessions: name, project, plan, task, status, size, viewers
   atf-sessions sizes [name|id]  the last resizes: when, size, who asked and why (a terminal that narrows)
   atf-sessions attach <name|id> this terminal shows the session (ctrl-] detaches; the agent goes on)
@@ -227,6 +231,20 @@ try {
       if (!daemonUp()) say('not running');
       else call({ op: 'shutdown' }), say('stopped (all sessions ended)');
       break;
+    case 'status': {
+      if (!daemonUp()) {
+        say(`not running (${socketPath()})`);
+        break;
+      }
+      const hi = call({ op: 'hello' });
+      const sync = syncRunning();
+      say(`running: pid ${hi.pid}, since ${new Date(hi.started).toLocaleString()}, ${socketPath()}`);
+      say(`  code: ${hi.code === codeSig() ? "this checkout's" : 'older than this checkout (atf-web starts a new one)'}`);
+      say(`  sessions: ${hi.sessions}`);
+      say(`  atf-web: ${hi.webs.length ? hi.webs.map((w) => `port ${w.port} (pid ${w.pid})`).join(', ') : 'none connected'}`);
+      say(`  sync: ${sync ? (sync === hi.pid ? 'in this daemon' : `pid ${sync} (not this daemon)`) : 'not running'}`);
+      break;
+    }
     case 'list':
     case 'ls':
       list();

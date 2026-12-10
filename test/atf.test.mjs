@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -17,6 +17,18 @@ process.env.GIT_CONFIG_GLOBAL = GITCONFIG;
 process.env.GIT_CONFIG_NOSYSTEM = '1';
 // team mode on for the tests in this process (the shared plans' tests); the solo test turns it off
 process.env.ATF_TEAM = '1';
+// never your own session daemon (or its sync): a throwaway one for this process, unless a
+// test sets one of its own; stopped at the end
+const TEST_SOCKET = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'atfd-')), 'sd.sock');
+process.env.ATF_SESSIOND_SOCKET = TEST_SOCKET;
+// nor your config folder (its projects, team mode, the sync's lock): one of this process's own
+process.env.XDG_CONFIG_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-xdg-'));
+after(async () => {
+  const { call } = await import('../src/sessions.mjs');
+  try {
+    call({ op: 'shutdown' }, TEST_SOCKET);
+  } catch {}
+});
 
 function sandbox({ outline = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-test-'));
@@ -3865,6 +3877,68 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     assert.notEqual(found.status, 'active');
   } finally {
     await w.close();
+    try {
+      call({ op: 'shutdown' });
+    } catch {}
+    process.env = saved;
+  }
+});
+
+test('atf-web stops ATF: the session daemon (its sessions, the sync) stops with the last atf-web; a daemon per config folder', async () => {
+  const { dir, env } = sandbox();
+  const sock = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'atfl-')), 'sd.sock');
+  const saved = { ...process.env };
+  Object.assign(process.env, env, { ATF_SESSIOND_SOCKET: sock, ATF_SESSIONS_STATE_DIR: path.join(dir, 'sessions-state'), ATF_ACTOR: '', ATF_ROLE: '' });
+  delete process.env.HERDR_ENV;
+  const { startWebServer } = await import('../adapters/web/server.mjs');
+  const { call, daemonUp } = await import('../src/sessions.mjs');
+  const { socketPath, codeSig } = await import('../src/sessiond.mjs');
+  let a, b;
+  try {
+    // a socket per config folder: a test setup's own daemon, never yours
+    delete process.env.ATF_SESSIOND_SOCKET;
+    const home = process.env.XDG_CONFIG_HOME;
+    process.env.XDG_CONFIG_HOME = path.join(os.homedir(), '.config');
+    const yours = socketPath();
+    process.env.XDG_CONFIG_HOME = home;
+    assert.equal(path.basename(yours), 'sessiond.sock', 'yours as before');
+    assert.match(path.basename(socketPath()), /^sessiond-[0-9a-f]{10}\.sock$/, "another config folder's own");
+    assert.notEqual(socketPath(), yours);
+    process.env.ATF_SESSIOND_SOCKET = sock;
+    // two atf-webs of one instance: the daemon knows both, its code is this checkout's
+    const asked = [];
+    a = await startWebServer({ port: 0, token: 'tok', supervise: false, pollMs: 150, control: (what, o) => asked.push([what, o.webOnly]) });
+    b = await startWebServer({ port: 0, token: 'tok', supervise: false, pollMs: 150 });
+    // atf-web stop | restart [--web-only]: asked of the running one (the command does it), told whether the daemon is older
+    const ask = (w, what, body) => fetch(`http://127.0.0.1:${w.port}/api/${what}`, { method: 'POST', headers: { cookie: 'atf_token=tok', 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json().then((j) => ({ status: r.status, ...j })));
+    const rr = await ask(a, 'restart', { webOnly: true });
+    assert.deepEqual([rr.ok, rr.what, rr.webOnly, rr.daemonStale], [true, 'restart', true, false]);
+    assert.equal((await ask(b, 'stop', {})).status, 404, 'not started as the command: nothing to restart');
+    await new Promise((r) => setTimeout(r, 100));
+    assert.deepEqual(asked, [['restart', true]]);
+    const hi = call({ op: 'hello' });
+    assert.equal(hi.code, codeSig());
+    assert.equal(hi.webs.length, 2);
+    call({ op: 'create', id: 's1', name: 'sh', argv: ['sh', '-c', 'sleep 30'], cwd: dir, env: {}, meta: {} });
+    // only atf-web (--web-only): the daemon and its sessions go on
+    const c = await startWebServer({ port: 0, token: 'tok', supervise: false, pollMs: 150 });
+    assert.equal(call({ op: 'hello' }).webs.length, 3);
+    await c.close({ keepDaemon: true });
+    assert.equal(call({ op: 'hello' }).sessions, 1);
+    // the first stops: the daemon runs on for the other
+    const ra = await a.close();
+    a = null;
+    assert.equal(ra.kept, true);
+    assert.ok(daemonUp(), 'still there for the other atf-web');
+    // the last stops: the daemon with it, its sessions ended
+    const rb = await b.close();
+    b = null;
+    assert.deepEqual([rb.kept, rb.ended], [false, 1]);
+    for (const t0 = Date.now(); daemonUp() && Date.now() - t0 < 3000; ) await new Promise((r) => setTimeout(r, 50));
+    assert.ok(!daemonUp(), 'the daemon stopped');
+  } finally {
+    await a?.close();
+    await b?.close();
     try {
       call({ op: 'shutdown' });
     } catch {}
