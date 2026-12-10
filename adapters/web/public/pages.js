@@ -305,7 +305,7 @@ function planPage(tab, p) {
   const dir = p.project?.dir ?? '';
   const copy = h('button', { class: 'btn small', title: 'copy the full path', onclick: () => navigator.clipboard.writeText(dir).then(() => toast(`copied ${dir}`), () => toast('could not copy', true)) }, 'Copy path');
   const proj = h('div', { class: 'facts proj-path' }, h('span', {}, 'project ', h('b', {}, p.project?.name ?? '')), h('span', { class: 'mono path', title: dir }, ctx.shortPath(dir)), dir ? copy : '');
-  const out = [h('h1', {}, st.title), facts, proj, h('div', { class: 'progress', style: 'max-width:420px' }, h('i', { style: `width:${Math.round((st.progress || 0) * 100)}%` }))];
+  const out = [h('h1', {}, st.title, ' ', ctx.sharedChip?.(p) ?? ''), facts, proj, h('div', { class: 'progress', style: 'max-width:420px' }, h('i', { style: `width:${Math.round((st.progress || 0) * 100)}%` }))];
   out.push(h('div', { class: 'toolbar' }, ctx.actionsFor({ p, tab }).map(btn)));
   out.push(composer(tab));
   if (st.status === 'paused') out.push(h('div', { class: 'card' }, h('h3', {}, '⏸ Paused'), h('p', {}, st.status_message && st.status_message !== 'paused by the human' ? st.status_message : 'Set aside: nothing of it shows under Needs you, no notifications, its coordinator starts nothing.'), h('p', { class: 'meta' }, 'Resume it (above) to go on.')));

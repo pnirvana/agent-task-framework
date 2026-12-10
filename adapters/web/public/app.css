@@ -74,6 +74,12 @@ kbd { font: 11px var(--mono); color: var(--subtext0); background: var(--surface0
 .grp-h:hover .focusb, .grp-h .focusb.on { visibility: visible; }
 .grp-h .focusb.on { color: var(--accent); }
 .grp-h .focusb:hover { color: var(--fg); }
+.shchip { flex: none; display: inline-block; vertical-align: middle; font-weight: normal; font-size: 11px; color: var(--sky, var(--accent)); border: 1px solid color-mix(in srgb, var(--sky, var(--accent)) 45%, transparent); border-radius: 8px; padding: 0 5px; line-height: 15px; cursor: help; }
+.shchip.err { color: var(--err); border-color: color-mix(in srgb, var(--err) 50%, transparent); }
+.grp-h .hideb { padding: 0 4px; font-size: 11px; color: var(--overlay1); visibility: hidden; }
+.grp-h:hover .hideb { visibility: visible; }
+.grp-h .hideb:hover { color: var(--fg); }
+.trow .unhide { margin-left: 6px; font-size: 11px; }
 .conn { color: var(--err); font-size: 10px; }
 .conn.up { color: var(--ok); }
 

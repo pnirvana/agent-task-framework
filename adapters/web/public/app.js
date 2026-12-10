@@ -57,6 +57,8 @@ const S = {
   logs: new Map(),
   plansFolded: new Set(store.get('plansFolded', [])),
   pausedOpen: store.get('pausedOpen', false), // the "Paused plans" list unfolded (kept)
+  hidden: new Set(store.get('hiddenPlans', [])), // plans you hid from your lists (this browser; nobody else's)
+  hiddenOpen: store.get('hiddenOpen', false), // the "Hidden plans" list unfolded (kept)
   closedOpen: store.get('closedOpen', false), // the "Closed plans" list unfolded (kept)
   pane: store.get('pane', null), // the terminal shown: a session, `ph#<plan>` (no coordinator) or null
   compose: null, // the inline composer in Needs you: {nkey, action, p, task, label, button, optional}
@@ -310,6 +312,7 @@ function focusMenu(p = currentPlan(), anchor = null) {
     { key: 't', label: 'In a new browser tab, focused', run: () => planInTab(p) },
     { key: 'w', label: 'In a new window, focused (a second screen)', run: () => planInTab(p, true) },
     ...(teamOn() && p.team && !p.team.shared && p.open ? [{ key: 's', label: 'Share with your team…', run: () => askShare(p) }] : []),
+    ...(p.open ? [{ key: 'h', label: S.hidden.has(p.key) ? 'Show in my lists again' : 'Hide from my lists (yours only)', run: () => setHidden(p, !S.hidden.has(p.key)) }] : []),
   ];
   const done = () => (closeMenu(), document.removeEventListener('keydown', onKey, true), removeEventListener('pointerdown', onAway, true));
   const onKey = (e) => {
@@ -371,10 +374,18 @@ function colourOf(p) {
 
 /** The open plans in the cockpit's order: those that need you, then those at work, then the quiet ones. */
 const paused = (p) => p.st?.status === 'paused';
-function planOrder({ withPaused = false } = {}) {
+/** Hidden by you (◎ menu, its header's hide, ⌘K): out of Plans, In flight, Your tasks; Needs you still shows it. */
+const hiddenPlan = (p) => S.hidden.has(p.key) && S.focus !== p.id;
+function setHidden(p, hide) {
+  hide ? S.hidden.add(p.key) : S.hidden.delete(p.key);
+  store.set('hiddenPlans', [...S.hidden]);
+  toast(hide ? `${planTitle(p)} hidden: under Hidden plans, at the end of Plans (what needs you from it still shows)` : `${planTitle(p)} shows again`);
+  render();
+}
+function planOrder({ withPaused = false, withHidden = false } = {}) {
   const rank = (p) => (actOf(p).length ? 0 : currentWork(p.st).length ? 1 : 2);
-  // a paused plan is set aside: out of the lists, unless it is in focus (or asked for)
-  return openPlans().filter((p) => inFocus(p) && (withPaused || S.focus === p.id || !paused(p))).sort((a, b) => rank(a) - rank(b) || planTitle(a).localeCompare(planTitle(b)));
+  // a paused plan is set aside: out of the lists, unless it is in focus (or asked for); a hidden one too
+  return openPlans().filter((p) => inFocus(p) && (withPaused || S.focus === p.id || !paused(p)) && (withHidden || !hiddenPlan(p))).sort((a, b) => rank(a) - rank(b) || planTitle(a).localeCompare(planTitle(b)));
 }
 
 /** A subtask's parents, outermost first: its id alone says little, its parents' titles do. */
@@ -549,7 +560,7 @@ function headOf(v) {
       tools: [],
     };
   const p = planByKey(v.pk);
-  const crumbs = [{ label: planTitle(p) || 'plan', run: v.kind === 'plan' ? null : () => openPlan(p), tip: `the plan ${planTitle(p)}${p?.project?.name ? ` · ${p.project.name}` : ''}`, cls: 'pchip' }];
+  const crumbs = [{ label: planTitle(p) || 'plan', run: v.kind === 'plan' ? null : () => openPlan(p), tip: `the plan ${planTitle(p)}${p?.project?.name ? ` · ${p.project.name}` : ''}`, cls: 'pchip', after: sharedChip(p) }];
   const t = v.task ? p?.st?.tasks[v.task] : null;
   if (t) for (const x of parentsOf(p, t)) crumbs.push({ label: `${x.id} ${x.title}`, run: () => openTask(p, x.id) });
   if (v.task) crumbs.push({ label: `${v.task} ${t?.title ?? ''}`, run: v.kind === 'task' ? null : () => openTask(p, v.task) });
@@ -988,7 +999,7 @@ const shellItem = (sh) => ({ id: sh.id, sh, a: { name: sh.name, handle: sh.id, s
 /** A shell's state in words: the command running in it, or at its prompt. */
 const shellState = (sh) => (sh.exited ? `exited${sh.code != null ? ` (${sh.code})` : ''}` : sh.fg ? `running ${sh.fg} · ${ago(sh.since)}` : `at its prompt · ${ago(sh.since)}`);
 function termGroups() {
-  const groups = planOrder({ withPaused: true }).filter((p) => !paused(p) || S.focus === p.id || (p.agents || []).some((a) => !a.exited) || shells().some((x) => x.pk === p.key)).map((p) => {
+  const groups = planOrder({ withPaused: true, withHidden: true }).filter((p) => !(paused(p) || hiddenPlan(p)) || S.focus === p.id || (p.agents || []).some((a) => !a.exited) || shells().some((x) => x.pk === p.key)).map((p) => {
     const agents = (p.agents || []).filter((a) => !a.exited);
     const coord = agents.find((a) => a.role === 'coordinator' && !a.focus);
     // the tasks you coordinate: a group each (its coordinator, its agents), under the plan's
@@ -1084,7 +1095,7 @@ function renderTerminals() {
         g.unit
           ? h('div', { class: 'tl-h tl-unit', title: `${g.unit} ${g.p.st.tasks[g.unit]?.title ?? ''}: a task you coordinate in ${planTitle(g.p)} · open it`, onclick: () => openTask(g.p, g.unit) }, h('span', { class: 'mk' }), h('span', { class: 'sup' }, `${planTitle(g.p)} ›`), h('span', { class: 'tid' }, g.unit), h('span', { class: 'pname' }, g.p.st.tasks[g.unit]?.title ?? ''))
           : g.p
-          ? h('div', { class: 'tl-h', title: `${planTitle(g.p)} · ${g.p.project.name} · open the plan`, onclick: () => openPlan(g.p) }, h('span', { class: 'mk' }), h('span', { class: 'pname' }, planTitle(g.p)), plus(`a new shell in ${shortPath(g.p.project.dir)}`, () => newShell(g.p)))
+          ? h('div', { class: 'tl-h', title: `${planTitle(g.p)} · ${g.p.project.name} · open the plan`, onclick: () => openPlan(g.p) }, h('span', { class: 'mk' }), h('span', { class: 'pname' }, planTitle(g.p)), sharedChip(g.p), plus(`a new shell in ${shortPath(g.p.project.dir)}`, () => newShell(g.p)))
           : g.drafts
             ? h('div', { class: 'tl-h', title: 'coordinators talking a new plan through with you: the plan shows once they create it' }, h('span', { class: 'pname' }, 'New plans'), plus('another new plan', () => openNewPlan()))
             : h('div', { class: 'tl-h', title: 'shells of no plan' }, h('span', { class: 'pname' }, 'Shells'), plus('a new shell in your home folder (ctrl+shift+`)', () => newShell())),
@@ -1111,7 +1122,7 @@ function renderTerminals() {
   if (x && !x.a && x.unit) {
     terms.clear(body);
     setTermPlan(x.p);
-    head.replaceChildren(h('span', { class: 'pchip click', title: `the plan ${planTitle(x.p)} · open it`, onclick: () => openPlan(x.p) }, planTitle(x.p)), sep(), ...unitCrumb(x), h('b', {}, 'Coordinator'), h('span', { class: 'dim' }, '  not running'));
+    head.replaceChildren(h('span', { class: 'pchip click', title: `the plan ${planTitle(x.p)} · open it`, onclick: () => openPlan(x.p) }, planTitle(x.p)), sharedChip(x.p), sep(), ...unitCrumb(x), h('b', {}, 'Coordinator'), h('span', { class: 'dim' }, '  not running'));
     if (!ph) body.append((ph = h('div', { class: 'placeholder' })));
     ph.replaceChildren(h('div', {}, `No coordinator runs for ${x.unit}.`), h('div', {}, h('button', { class: 'btn primary', onclick: () => coordinator(x.p, false, x.unit) }, 'Start coordinator')));
     ph.style.display = '';
@@ -1121,7 +1132,7 @@ function renderTerminals() {
     terms.clear(body);
     const p = x?.p;
     setTermPlan(p);
-    head.replaceChildren(...(p ? [h('span', { class: 'pchip click', title: `the plan ${planTitle(p)} · ${p.project?.name ?? ''} · open it`, onclick: () => openPlan(p) }, planTitle(p)), sep(), h('b', {}, 'Coordinator'), h('span', { class: 'dim' }, '  not running')] : ['No terminal']));
+    head.replaceChildren(...(p ? [h('span', { class: 'pchip click', title: `the plan ${planTitle(p)} · ${p.project?.name ?? ''} · open it`, onclick: () => openPlan(p) }, planTitle(p)), sharedChip(p), sep(), h('b', {}, 'Coordinator'), h('span', { class: 'dim' }, '  not running')] : ['No terminal']));
     if (!ph) body.append((ph = h('div', { class: 'placeholder' })));
     const exited = p?.agents?.find((a) => a.role === 'coordinator' && !a.focus && a.exited);
     ph.replaceChildren(
@@ -1141,7 +1152,7 @@ function renderTerminals() {
   }
   if (x.sh) {
     head.replaceChildren(
-      ...(x.p ? [h('span', { class: 'pchip click', title: `the plan ${planTitle(x.p)} · ${x.p.project?.name ?? ''} · open it`, onclick: () => openPlan(x.p) }, planTitle(x.p)), sep()] : []),
+      ...(x.p ? [h('span', { class: 'pchip click', title: `the plan ${planTitle(x.p)} · ${x.p.project?.name ?? ''} · open it`, onclick: () => openPlan(x.p) }, planTitle(x.p)), sharedChip(x.p), sep()] : []),
       h('b', {}, 'Shell'),
       h('span', { class: 'mono path', title: x.sh.cwd }, `  ${shortPath(x.sh.cwd)}`),
       h('span', { class: 'dim' }, `   ${x.sh.name} · `),
@@ -1151,7 +1162,7 @@ function renderTerminals() {
     return placeInPanel(x.id, body);
   }
   head.replaceChildren(
-    h('span', { class: 'pchip click', title: `the plan ${planTitle(x.p)} · ${x.p.project?.name ?? ''} · open it`, onclick: () => openPlan(x.p) }, planTitle(x.p)),
+    h('span', { class: 'pchip click', title: `the plan ${planTitle(x.p)} · ${x.p.project?.name ?? ''} · open it`, onclick: () => openPlan(x.p) }, planTitle(x.p)), sharedChip(x.p),
     sep(),
     ...unitCrumb(x),
     x.a.task ? h('b', { class: 'click', title: 'open the task', onclick: () => openTask(x.p, x.a.task) }, termLabel(x, x.p)) : h('b', {}, termLabel(x, x.p)),
@@ -1390,8 +1401,20 @@ function planHead(p, extra = []) {
     h('span', { class: 'mk' }),
     h('span', { class: 'pname' }, planTitle(p)),
     h('span', { class: 'proj', title: `project ${p.project.name}: ${shortPath(p.project.dir)}` }, p.project.name),
+    sharedChip(p),
     h('span', { class: 'right' }, coordChip(p), extra, focusButton(p)),
   );
+}
+/** ⇄ on a shared plan's header: how many people are on it; who shared it, when, its sync, on hover. */
+function sharedChip(p) {
+  const sh = p?.team?.shared;
+  if (!sh) return '';
+  const tm = p.team;
+  const name = (e) => (e ? tm.names?.[e] ?? e : '?');
+  const people = Object.keys(tm.names ?? {});
+  const sync = sh.error ? `sync failing: ${sh.error}` : sh.syncedAt ? `synced ${ago(sh.syncedAt)} ago` : 'not synced yet';
+  const tip = [`shared with your team · by ${sh.by === tm.me ? 'you' : name(sh.by)}${sh.at ? `, ${ago(sh.at)} ago` : ''}`, `people: ${people.map(name).join(', ') || '—'}`, sync].join('\n');
+  return h('span', { class: `shchip${sh.error ? ' err' : ''}`, title: tip }, '⇄', people.length > 1 ? ` ${people.length}` : '');
 }
 /** In flight's plan head: with news from its coordinator, its part of the border lit and the chip saying what. */
 function flightHead(p, extra) {
@@ -1745,7 +1768,8 @@ function orphansOf(p) {
  * plan's coordinator chip (every plan head) opens it, until you mark it seen.
  */
 const isInfo = (it) => it.kind === 'plan-reply';
-const actOf = (p) => p.attention.mine.filter((it) => !isInfo(it));
+// a hidden plan: what asks something of you (questions, reviews, …), not that no coordinator runs
+const actOf = (p) => p.attention.mine.filter((it) => !isInfo(it) && !(it.kind === 'no-coordinator' && hiddenPlan(p)));
 /** What Needs you shows of a plan: all that needs you; focused on a task you coordinate, its own. */
 const needsShown = (p) => {
   const items = [...actOf(p), ...orphansOf(p)];
@@ -1758,7 +1782,7 @@ const repliesOf = (p) => p.attention.mine.filter(isInfo);
 const needsOf = (p) => actOf(p).length + orphansOf(p).length;
 function renderNeeds() {
   const kids = [];
-  const plans = planOrder();
+  const plans = planOrder({ withHidden: true }); // a hidden plan: what needs you from it still shows
   let n = 0;
   for (const p of plans) {
     const items = [...actOf(p), ...orphansOf(p)].sort((a, b) => RANK[a.kind] - RANK[b.kind] || (a.ts || '').localeCompare(b.ts || ''));
@@ -2068,7 +2092,7 @@ function mineTree(p) {
 function renderPlans() {
   if (document.body.classList.contains('hide-plans')) return;
   const kids = [];
-  const open = openPlans().filter((p) => inFocus(p) && (!paused(p) || S.focus === p.id)).sort((a, b) => a.project.name.localeCompare(b.project.name) || planTitle(a).localeCompare(planTitle(b)));
+  const open = openPlans().filter((p) => inFocus(p) && (!paused(p) || S.focus === p.id) && !hiddenPlan(p)).sort((a, b) => a.project.name.localeCompare(b.project.name) || planTitle(a).localeCompare(planTitle(b)));
   for (const p of open) {
     const st = p.st;
     const folded = S.plansFolded.has(p.key);
@@ -2082,6 +2106,7 @@ function renderPlans() {
     };
     const head = planHead(p, [`${fin}/${leaves.length}`]);
     head.prepend(h('span', { class: 'fold', title: folded ? 'show its tasks' : 'hide its tasks', onclick: fold }, folded ? '▸' : '▾'));
+    if (S.focus !== p.id) head.querySelector('.right')?.prepend(h('button', { class: 'icon hideb', title: 'hide this plan from your lists (yours only; under Hidden plans, at the end; what needs you from it still shows)', onclick: (e) => (e.stopPropagation(), setHidden(p, true)) }, 'hide'));
     kids.push(h('section', { class: 'pgrp', style: `--pc:${colourOf(p)}` }, head, folded ? '' : h('div', { class: 'tree' }, mineTree(p) ?? (st.order.length ? st.order.map((id) => treeRow(p, st.tasks[id])) : h('div', { class: 'empty' }, 'no tasks yet')))));
   }
   if (!open.length) kids.push(h('div', { class: 'empty' }, 'No open plans. ', h('a', { onclick: () => openNewPlan() }, '+ New plan')));
@@ -2089,6 +2114,13 @@ function renderPlans() {
   if (held.length) {
     kids.push(h('div', { class: 'sub-h', title: 'set aside: nothing of them needs you until you resume them', onclick: () => ((S.pausedOpen = !S.pausedOpen), store.set('pausedOpen', S.pausedOpen), renderPlans()) }, S.pausedOpen ? '▾' : '▸', 'Paused plans', h('span', { class: 'n' }, held.length)));
     if (S.pausedOpen) for (const p of held) kids.push(h('div', { class: 'trow fin', dataset: { open: `plan#${p.key}` }, title: p.st.status_message ?? '', onclick: () => openPlan(p) }, h('span', {}, '⏸'), h('span', { class: 'tt' }, planTitle(p)), h('span', { class: 'side' }, p.st.status_message && !/^paused by the human$/.test(p.st.status_message) ? p.st.status_message : p.project.name)));
+  }
+  const hid = S.focus ? [] : openPlans().filter(hiddenPlan).sort((a, b) => planTitle(a).localeCompare(planTitle(b)));
+  if (hid.length) {
+    kids.push(h('div', { class: 'sub-h', title: 'hidden by you (this browser): what needs you from them still shows', onclick: () => ((S.hiddenOpen = !S.hiddenOpen), store.set('hiddenOpen', S.hiddenOpen), renderPlans()) }, S.hiddenOpen ? '▾' : '▸', 'Hidden plans', h('span', { class: 'n' }, hid.length)));
+    if (S.hiddenOpen)
+      for (const p of hid)
+        kids.push(h('div', { class: 'trow fin', dataset: { open: `plan#${p.key}` }, onclick: () => openPlan(p) }, h('span', {}, p.team?.shared ? '⇄' : '▣'), h('span', { class: 'tt' }, planTitle(p)), h('span', { class: 'side' }, p.project.name, ' ', h('a', { class: 'unhide', title: 'show it in your lists again', onclick: (e) => (e.stopPropagation(), setHidden(p, false)) }, 'show'))));
   }
   const closed = S.focus ? [] : allPlans().filter((p) => !p.open);
   if (closed.length) {
@@ -2567,6 +2599,8 @@ function paletteItems(wide = false) {
     cmd(`Coordinator of ${planTitle(p)}`, c.tip, () => openCoordinator(p), here?.key === p.key ? 'C' : null, here?.key === p.key ? 1 : 2, h('span', { class: `dot ${c.cls}` }), 'open go to jump switch show terminal chat talk');
   }
   if (S.focus) cmd('Show all plans', 'end the focus', () => setFocus(null), 'F F', 1, '◎');
+  if (here?.open && !S.hidden.has(here.key)) cmd(`Hide ${planTitle(here)}`, 'from your lists (yours only; what needs you still shows)', () => setHidden(here, true), null, 2, '◌', 'hide plan remove declutter list');
+  for (const p of openPlans().filter((x) => S.hidden.has(x.key))) cmd(`Show ${planTitle(p)} again`, 'a plan you hid', () => setHidden(p, false), null, 2, '◌', 'unhide hidden plan show');
   if (teamOn() && (ws.current() === 'cockpit' || ws.needsOpen())) cmd(S.lens === 'plan' ? 'Lens: Mine' : 'Lens: Whole plan', S.lens === 'plan' ? 'only what needs you' : 'everything open on the plan, by whom it waits for', () => setLens(), 'V', 1, '◐', 'lens view everything unfiltered all people team whole plan mine filter');
   cmd('atf in a window of its own', 'install as an app, or a shortcut that opens it without tabs', () => openSettings('browser'), null, 3, '▣', 'install app window shortcut pwa desktop taskbar standalone');
   cmd('Reset the layout', 'panel sizes, what is hidden or folded: as it comes (this browser)', resetLayout, null, 3, '↺', 'restore factory default layout panels sizes');
@@ -3188,6 +3222,7 @@ initSettings({
   resetLayout,
 });
 initPages({
+  sharedChip,
   // workspaces that open a file of a project (Files): its view in the details offers them
   fileOpeners: () => ws.openers('file').map((o) => ({ title: o.title, icon: o.icon, run: (root, path, opts) => (drawer.close(), o.fn(root, path, opts)) })),
   treeRow,

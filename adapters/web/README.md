@@ -147,6 +147,11 @@ shown and the terminal.
   terminal list show that plan only; the top bar still counts what needs you in the others
   and takes you there. `F` then `t` / `w` opens the plan, focused, in a new browser tab or
   window (a second screen). In focus, `g` and `C` bring up its coordinator.
+- **Hide a plan** (hide on its header in Plans, the ◎ menu's `h`, or the search): it leaves
+  Plans, In flight and Your tasks for Hidden plans, at the end of Plans (show brings it
+  back). Yours only (this browser), nobody else's on a shared plan; what it asks of you
+  still shows under Needs you (not that no coordinator runs). Pausing a plan sets it aside
+  for everyone; hiding only takes it out of your sight.
 - **New plan** (`+` on Plans, or the search): where it goes (by default a new project: a
   folder of its own in the projects folder, `~/atf/projects` unless Settings › Yours says
   otherwise, for the plan's documents and worktrees, named after the plan; else another plan

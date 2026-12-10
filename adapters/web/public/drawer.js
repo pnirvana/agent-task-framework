@@ -91,6 +91,7 @@ export function createDrawer({ host, render, head, onChange = () => {}, storeKey
         hd.crumbs.map((c, i) => [
           i ? h('span', { class: 'sep' }, '›') : '',
           c.run ? h('a', { class: c.cls ?? null, onclick: c.run, title: c.tip ?? '' }, c.label) : h('b', { class: c.cls ?? null, title: c.tip ?? '' }, c.label),
+          c.after ?? '',
         ]),
       ),
       ...(hd.tools ?? []),

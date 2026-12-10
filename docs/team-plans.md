@@ -362,7 +362,9 @@ share`): its event log moves in its order and becomes the shared plan's beginnin
 as imported; events from before people were recorded get the person (`w1` →
 `greg/w1`); its listed documents are copied into the plan's document folder, finished
 tasks' stashes with them. Others take part with `atf plan join`, choosing where the plan
-lives on their devpod.
+lives on their devpod. In atf-web a shared plan's header says so everywhere (`⇄ 3`: how
+many people are on it; who shared it, when, and its sync on hover, red while the sync
+fails).
 
 **`human` is the writer's person.** Agents, coordinators and atf-web go on writing
 `human` ("for the human", a review or a task for the human, a permission request, the
