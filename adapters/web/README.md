@@ -16,9 +16,9 @@ atf-web restart --web-only  # only atf-web: the agents go on (it warns if the da
 atf-web stop                # atf-web, the session daemon, its agents, the sync
 ```
 
-After a restart that changed the page, an open page reloads itself (folds, panels, the lens
-and the open details come back); with something typed in it, it says "atf-web was updated ·
-reload" at the top and waits for a click. The page includes the workspaces shown (their
+After a restart that changed the page, an open page says "atf-web was updated · reload" at
+the top and waits for a click (it never reloads by itself; folds, panels, the lens and the
+open details come back). The page includes the workspaces shown (their
 files the page loads; a `git pull` in a workspace's checkout counts). A restart that changed
 only a server (atf-web's, a workspace's `server.mjs`) leaves it as it is.
 

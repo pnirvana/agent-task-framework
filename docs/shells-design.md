@@ -118,6 +118,11 @@ prefix is waiting; `esc` cancels.
 | `o` | Shells in its own window / back (§6) | — |
 | `?` | these keys | same |
 
+The prefix is one for the page: the cockpit's terminal panel (in the other workspaces
+too) takes it as well, with `z` making the panel taller over the panels above it, or
+back (its ⤢; a hidden panel is shown taller). A mark in the panel's header shows the
+prefix waiting. The helpers are the frame's (`public/keys.js`).
+
 Without the prefix: `ctrl+]` leaves the terminal (as now: the page has the keys); then
 the frame's keys work as everywhere. Mouse: click a pane to give it the keys, drag the
 borders, the tab and space lists are clickable, a right click on a pane's header has its

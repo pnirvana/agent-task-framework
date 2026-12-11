@@ -17,6 +17,7 @@ import { initNewPlan, newPlanPage } from './newplan.js';
 import { markNav, navKey, enterList, leaveList } from './nav.js';
 import { createWorkspaces } from './workspaces.js';
 import { setVi } from './vi.js';
+import { parseKey, keyMatches } from './keys.js';
 import { renderMarkdown, codeBlock, langOf, diffBlock, prose } from './viewer.js';
 
 // ---------------------------------------------------------------- what the board says
@@ -517,14 +518,12 @@ async function load(plans = null) {
 setInterval(() => load(), 30_000); // what depends on time (ages, an orphan after 10 minutes)
 /**
  * atf-web restarted with changes to the page (its version, sent on connecting, is not the one
- * this page started on): reload, unless something is being typed in it (an answer, a note, a
- * filter): then a notice in the top of the page, a click reloads. Folds, panels, the lens and the open
- * details come back (this browser keeps them).
+ * this page started on): a notice in the top of the page, a click reloads (never by itself: you
+ * reload when it suits you). Folds, panels, the lens and the open details come back (this
+ * browser keeps them).
  */
 let pageVersion = null;
-const typing = () => !!S.compose || [...document.querySelectorAll('textarea, input:not([type]), input[type=text], input[type=search]')].some((e) => !e.closest('.xterm') && e.value.trim());
 function pageUpdated() {
-  if (!typing()) return location.reload();
   if ($('#updated')) return;
   document.body.append(h('button', { id: 'updated', class: 'updated', title: 'atf-web restarted with changes to this page: reload it (what you are typing is not kept)', onclick: () => location.reload() }, 'atf-web was updated · reload'));
 }
@@ -1002,7 +1001,8 @@ const terms = createTerms({
   onKey: (e, id) => {
     const w = terms.hostOf(id)?.closest?.('#ws-host > .ws')?.dataset.ws;
     const fn = w && wsKeyHooks.get(w);
-    return !!fn && fn(e, id) === true;
+    if (fn) return fn(e, id) === true;
+    return !w && framePrefix(e); // the terminal panel: the prefix (prefix z)
   },
   onFocus: (id) => {
     if (!id) return;
@@ -2788,6 +2788,7 @@ function paletteItems(wide = false) {
   for (const p of openPlans()) if (S.focus !== p.id) cmd(`Focus on ${planTitle(p)}`, `only this plan · ${p.project.name}`, () => setFocus(p), here?.key === p.key && !S.focus ? 'F F' : null, here?.key === p.key ? 1 : 2, '◎');
   if (v) cmd(document.body.classList.contains('dwide') ? 'Details back to their width' : 'Details over all the panels', 'more room to read', () => drawer.toggleWide(), 'f', 1);
   PANELS.forEach((x, i) => cmd(`Show / hide ${x.label}`, 'panel', () => togglePanel(x.id), x.id === 'terms' ? 'ctrl+`' : `alt+shift+${i + 1}`));
+  if (!ws.solo() && !ownTerminals()) cmd(document.body.classList.contains('terms-max') ? 'Terminal back to its height' : 'Terminal taller', 'over the panels above it', toggleTermsMax, `${prefix.text} z`, 2, '⤢', 'expand maximize enlarge bigger taller full zoom terminal panel console more room');
   cmd('New shell', 'in your home folder', () => newShell(), 'ctrl+shift+`');
   const dirs = new Set(); // one per project (its plans share its folder)
   for (const p of openPlans().filter(inFocus)) if (!dirs.has(p.project.dir)) dirs.add(p.project.dir), cmd(`New shell in ${p.project.name}`, shortPath(p.project.dir), () => newShell(p));
@@ -3184,7 +3185,47 @@ $('#palette-open').onclick = () => palette();
 for (const b of document.querySelectorAll('.panel > header .hide')) b.onclick = (e) => (e.stopPropagation(), togglePanel(b.dataset.hide, false));
 renderRail();
 $('#term-hide').onclick = () => toggleTerminals(false);
-$('#term-max').onclick = () => (document.body.classList.toggle('terms-max'), requestAnimationFrame(() => terms.refit()));
+/** The terminal taller (over the panels above it), or back; a hidden one is shown taller. */
+function toggleTermsMax() {
+  if (ws.solo() || ownTerminals()) return toast('this workspace shows its terminals itself: no terminal panel here', true);
+  if (document.body.classList.contains('terms-hidden')) toggleTerminals(true); // (shown at its height: taller below)
+  document.body.classList.toggle('terms-max');
+  requestAnimationFrame(() => terms.refit());
+}
+$('#term-max').onclick = () => toggleTermsMax();
+
+// The prefix (Shells' setting, one for the page: ctrl+b unless changed), then a key, in the
+// terminal panel and on the page: z the terminal taller / back. Twice: the terminal gets it.
+const PREFIX0 = 'ctrl+b';
+let prefix = { text: PREFIX0, key: parseKey(PREFIX0) };
+let prefixWaits = false;
+async function readPrefix() {
+  const s = await api(`ws-settings?${q({ name: 'shells' })}`).then((r) => r.settings, () => null);
+  const k = parseKey(s?.prefix);
+  prefix = k ? { text: s.prefix, key: k } : { text: PREFIX0, key: parseKey(PREFIX0) };
+  $('#term-max').title = `terminal taller / back (${prefix.text} z)`;
+}
+function prefixWaiting(on) {
+  prefixWaits = on;
+  $('#term-prefix').textContent = on ? `${prefix.text} …` : '';
+  $('#term-prefix').classList.toggle('on', on);
+}
+/** A key for the frame's prefix: true if it took it. */
+function framePrefix(e) {
+  if (e.type !== 'keydown') return false;
+  if (['Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'CapsLock'].includes(e.key)) return prefixWaits;
+  if (prefixWaits) {
+    prefixWaiting(false);
+    if (keyMatches(e, prefix.key)) return false; // twice: the terminal gets it
+    if (e.key === 'z') toggleTermsMax();
+    else if (e.key !== 'Escape') toast(`${prefix.text} ${e.key}: not a key here (${prefix.text} z: the terminal taller; the rest are Shells')`, true);
+    return true;
+  }
+  if (!keyMatches(e, prefix.key)) return false;
+  prefixWaiting(true);
+  return true;
+}
+readPrefix();
 addEventListener('resize', () => terms.refit());
 
 // ---------------------------------------------------------------- keys
@@ -3200,6 +3241,7 @@ const HELP = [
     ['alt+1 … 9', 'Open a coordinator’s terminal, in the order of the plans', 'go to jump switch show coordinator chat talk'],
     ['C', 'Open the coordinator of the plan you are at (the details’, else the one in focus, else the terminal’s); g too when no details are open', 'go to jump switch show coordinator terminal chat talk'],
     ['ctrl+`', 'Hide / show the terminal', 'toggle open close terminal panel console'],
+    ['prefix z', 'Make the terminal taller (over the panels above it), or back (⤢ in its header; shows a hidden one). The prefix is Shells’ (ctrl+b unless changed); twice: the terminal gets it', 'expand maximize enlarge bigger taller full zoom terminal panel console more room ctrl+b'],
     ['ctrl+shift+`', 'Open a new shell (in the shown plan’s project, else your home folder)', 'new create start terminal console shell bash zsh'],
     ['alt+shift+1 … 4', 'Hide / show Plans, Needs you, Your tasks, the terminal (or the rail on the left)', 'toggle open close panel sidebar'],
     ['ctrl+]', 'Leave a terminal (the page has the keys again)', 'exit unfocus escape back detach'],
@@ -3279,6 +3321,8 @@ document.addEventListener('keydown', (e) => {
       console.warn('atf: a workspace key hook failed', err);
     }
   }
+  // the frame's prefix (prefix z) where the workspace takes no keys; in a terminal: terms' onKey
+  if (!(hook && ws.current() !== 'cockpit') && !e.target.closest?.('.xterm, dialog, #palette') && !['TEXTAREA', 'INPUT', 'SELECT'].includes(e.target.tagName) && $('#palette').hidden && framePrefix(e)) return e.preventDefault(), e.stopPropagation();
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') return e.preventDefault(), palette();
   if (e.ctrlKey && e.shiftKey && e.code === 'Backquote') return e.preventDefault(), newShell(drawer.current() ? planByKey(drawer.current().pk) : null);
   if (e.ctrlKey && (e.key === '`' || e.code === 'Backquote')) return e.preventDefault(), ws.solo() || toggleTerminals();
@@ -3386,6 +3430,7 @@ initSettings({
   openScope: (scope, root) => openSettings(scope, root),
   workspacesChanged: () => ws.load(),
   workspaceSettingsChanged: (n) => {
+    if (n === 'shells') readPrefix();
     for (const x of wsSettingsFns.filter((x) => x.ws === n))
       try {
         x.fn();
