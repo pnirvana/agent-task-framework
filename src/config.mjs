@@ -64,6 +64,7 @@ export const USER_TEMPLATE = `# ATF: your own settings (atf config shows the fil
 #                       # frappe, latte, intellij-dark, intellij-light, darcula, intellij-classic,
 #                       # dracula, one-dark, nord, gruvbox-dark, solarized-dark, solarized-light
 # vi_mode = false       # vi keys in the page's text fields (the board's: vi_mode in herdr's)
+# prefix = "ctrl+b"     # pressed before a key: Shells', Files' panes, ctrl+b z the terminal taller
 # projects_dir = "~/atf/projects"   # where New plan makes a project per plan: a folder for
 #                       # its documents and its worktrees
 

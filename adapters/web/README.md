@@ -216,7 +216,13 @@ leave it in each.
   switch, or `a` in it, adds the ones whose plans are all paused or closed) and **Folders** (any folder: a path to click
   up or type with ✎; it starts in your start folder, then where you left it; Settings ›
   Workspace: Files): the same tree, viewer, download, upload, delete, editor and shells,
-  without the plans' marks and the coordinator.
+  without the plans' marks and the coordinator. **Panes:** the view splits right or down
+  (◫ ⬓ on a pane's tabs, or the prefix as in Shells: `ctrl+b v`, `ctrl+b -`), each pane with
+  its own tabs; a file from the tree opens in the pane you were in last. `ctrl+h j k l` (as
+  in Neovim; the tree is left of the panes) or `ctrl+b h j k l` (or arrows) goes to the pane
+  beside, `ctrl+b z` zooms one (again: back), `ctrl+b x` closes
+  it (its last tab closed closes it too); drag a border to resize it, a double click evens
+  it. Kept per project or folder, in this browser.
 - **Shells:** terminals arranged as in herdr ([docs/shells-design.md](../../docs/shells-design.md)):
   spaces on the left, tabs along the top, panes in a tab, a terminal in each. The **Agents**
   space comes first and stays: the cockpit's terminals laid out for you, a tab per plan (its
@@ -224,7 +230,8 @@ leave it in each.
   Settings › Workspace: Shells); the shells of no plan, and any shell not in a pane of yours,
   in its Shells tab. Your own spaces after it: a new tab or split opens a shell in the folder
   of the pane it comes from; closing a pane ends its shell (asked first while a command
-  runs). Keys: the **prefix** `ctrl+b` (as in herdr; changeable in Settings), then `c` new
+  runs). Keys: the **prefix** `ctrl+b` (as in herdr; changeable in Settings › The web UI, one for
+  the page), then `c` new
   tab, `v` / `-` split right / down, `x` close, `z` zoom, `h j k l` move, `n p 1…9` tabs,
   `shift+N` new space, `w` pick a space, `a` Agents, `r` resize, `shift+H J K L` and `{ }` change
   places with a neighbour, `m` move the pane (to a tab, a space, Agents), `o` its own window, `?` all

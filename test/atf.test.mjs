@@ -2410,6 +2410,11 @@ test('coordinator name: $ATF_ACTOR, else [coordinator] name in your settings, el
   const { checkChange } = await import('../src/settings.mjs');
   assert.equal(checkChange('user', { path: ['coordinator', 'name'], value: 'murdock' }), 'murdock');
   assert.throws(() => checkChange('user', { path: ['coordinator', 'name'], value: 'B.A.' }), /a name/);
+  // the prefix key, one for the page: ctrl, alt or cmd with a key
+  assert.equal(checkChange('user', { path: ['web', 'prefix'], value: ' Ctrl+S ' }), 'ctrl+s');
+  assert.equal(checkChange('user', { path: ['web', 'prefix'], value: 'alt+space' }), 'alt+space');
+  assert.equal(checkChange('user', { path: ['web', 'prefix'], value: 'ctrl+shift+f2' }), 'ctrl+shift+f2');
+  for (const v of ['b', 'shift+b', 'ctrl+', 'hyper+b', 'ctrl+bb', '<b>']) assert.throws(() => checkChange('user', { path: ['web', 'prefix'], value: v }), /ctrl, alt or cmd/, v);
 });
 
 test('your task "updated": by agents, and in a shared plan by another person (each writes as human); your own changes are no news', async () => {
@@ -5687,6 +5692,48 @@ test("a task's parts wait on its dependencies: ready once they are done", async 
   st = loadPlan(root, id);
   assert.ok(st.tasks['T2.1.1'].ready);
   assert.deepEqual(st.tasks['T2.2'].waiting_on, ['T2.1'], 'its own, inside T2, stays');
+});
+
+test('Files (adapters/web/workspaces/files): panes, each with its tabs; split, close, move, kept', async () => {
+  const Px = await import('../adapters/web/workspaces/files/panes.mjs');
+  // one pane from the tabs kept before panes
+  const L = Px.freshLayout(['a.js', 'b.md'], 'a.js');
+  assert.deepEqual([Px.paneIds(L.root), L.panes.p1, L.focus], [['p1'], { tabs: ['a.js', 'b.md'], tab: 'a.js' }, 'p1']);
+  // split right: the new pane shows the same file, and has the focus
+  const p2 = Px.split(L, 'p1', 'right');
+  assert.deepEqual([Px.paneIds(L.root), L.panes[p2], L.focus], [['p1', p2], { tabs: ['a.js'], tab: 'a.js' }, p2]);
+  // below the first: three panes, in reading order
+  const p3 = Px.split(L, 'p1', 'down');
+  assert.deepEqual(Px.paneIds(L.root), ['p1', p3, p2]);
+  const R = Px.rects(L.root);
+  assert.deepEqual([R.panes.get('p1'), R.panes.get(p3), R.panes.get(p2)], [{ x: 0, y: 0, w: 0.5, h: 0.5 }, { x: 0, y: 0.5, w: 0.5, h: 0.5 }, { x: 0.5, y: 0, w: 0.5, h: 1 }]);
+  assert.equal(R.borders.length, 2);
+  // moving: by where the panes are
+  assert.deepEqual([Px.neighbour(L, 'p1', 'right'), Px.neighbour(L, 'p1', 'down'), Px.neighbour(L, p2, 'left'), Px.neighbour(L, 'p1', 'left')], [p2, p3, 'p1', null]);
+  // a ratio stays inside its limits
+  const row = L.root.id;
+  assert.ok(Px.setRatio(L, row, 0.99));
+  assert.equal(L.root.r, 0.9);
+  // closing: the sibling takes its place; the focus moves off a closed pane; the last pane stays
+  L.focus = p3;
+  L.zoom = p3;
+  assert.ok(Px.closePane(L, p3));
+  assert.deepEqual([Px.paneIds(L.root), L.focus, L.zoom, L.panes[p3]], [['p1', p2], 'p1', null, undefined]);
+  assert.ok(Px.closePane(L, 'p1'));
+  assert.deepEqual([Px.paneIds(L.root), L.focus], [[p2], p2]);
+  assert.equal(Px.closePane(L, p2), false, 'the last pane stays');
+  // kept in this browser: what comes back is checked (anything may be there)
+  const K = Px.freshLayout(['x.js']);
+  Px.split(K, 'p1', 'down');
+  const back = Px.sanitize(JSON.parse(JSON.stringify(K)));
+  assert.deepEqual(back, K);
+  assert.equal(Px.sanitize({ root: { id: 'p1' }, panes: {} }), null, 'a pane without its tabs');
+  assert.equal(Px.sanitize('nonsense'), null);
+  const broken = Px.sanitize({ seq: 3, root: { id: 'n3', dir: 'row', r: 7, a: { id: 'p1' }, b: { id: 'p2' } }, panes: { p1: { tabs: ['a', 'a', 3], tab: 'zz' } }, focus: 'p2' });
+  assert.deepEqual(broken, { seq: 3, root: { id: 'p1' }, panes: { p1: { tabs: ['a'], tab: 'a' } }, focus: 'p1', zoom: null }, 'a side gone: the other takes its place; tabs cleaned');
+  // a new id never repeats a kept one
+  const again = Px.split(back, back.focus, 'right');
+  assert.ok(!Px.paneIds(K.root).includes(again));
 });
 
 test('Shells (adapters/web/workspaces/shells): the layout of spaces, tabs and panes; the prefix key', async () => {

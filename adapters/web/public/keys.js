@@ -1,5 +1,5 @@
 // A prefix key (as herdr's and tmux's ctrl+b): parsed from a setting and matched. One prefix for
-// the page: Shells' setting, also the cockpit's terminal panel's (prefix z).
+// the page ([web] prefix): Shells', Files' panes, the terminal panel's (prefix z).
 /** "ctrl+b" -> {ctrl, alt, shift, meta, key}; null if it is not a key with a modifier. */
 export function parseKey(s) {
   const parts = String(s || '').toLowerCase().split('+').map((x) => x.trim()).filter(Boolean);

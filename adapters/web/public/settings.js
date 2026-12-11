@@ -195,6 +195,7 @@ async function edit(v, p, value) {
     }, 1600);
     if (v.scope === 'user' && k === 'web.theme') ctx.applyTheme(value || 'macchiato');
     if (v.scope === 'user' && k === 'web.vi_mode') setVi(value === true);
+    if (v.scope === 'user' && k === 'web.prefix') ctx.prefixChanged?.(value);
     if (v.scope === 'user' && k === 'web.workspaces_off') ctx.workspacesChanged?.();
     if (p[0] === 'web' && p[1] === 'workspaces' && p.length === 4) ctx.workspaceSettingsChanged?.(p[2]);
   } catch (e) {

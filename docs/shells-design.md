@@ -195,7 +195,7 @@ The full reference: [`docs/workspaces.md`](workspaces.md#terminals-in-your-area)
 - **Per browser** (`localStorage`, `atf.layout.shells.*`, reset by "Reset the layout"):
   only the spaces list folded or not.
 - **Settings** (`[web.workspaces.shells]`, in the settings dialog, applied at once):
-  `prefix` (the prefix key, default `ctrl+b`), `new_pane_folder` (`follow` the focused
+  `new_pane_folder` (`follow` the focused
   pane, or `home`), `agents_tabs` (`plan`: a tab per plan; `one`: one tab), also switched
   live in the space (§2).
 
@@ -216,7 +216,9 @@ The full reference: [`docs/workspaces.md`](workspaces.md#terminals-in-your-area)
 ## Decided (2026-12-09)
 
 - Inside Shells they are **spaces**.
-- The prefix stays `ctrl+b` (herdr's default), changeable in Settings.
+- The prefix stays `ctrl+b` (herdr's default), changeable in Settings (`[web] prefix`, one
+  for the page since Files' panes and the terminal panel use it too; before, Shells' own
+  `prefix`, still read while `[web] prefix` is not set).
 - The Agents space: a tab per plan or one tab, switchable live and in Settings.
 - Panes rearranged by dragging and by keys (added 2026-12-09). Spaces per worktree: later.
 - The bottom terminal panel stays in the other workspaces, shown or hidden per workspace;

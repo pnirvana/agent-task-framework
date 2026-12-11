@@ -1003,7 +1003,7 @@ export default async function mount(host, atf) {
   ];
   function help() {
     closePop();
-    pop = el('div', { class: 'sh-pick sh-help' }, el('div', { class: 'sh-pt' }, `Shells: ${cfg.prefix}, then`), el('table', {}, KEYS.map(([k, d]) => el('tr', {}, el('td', {}, el('kbd', {}, k)), el('td', {}, d)))), el('div', { class: 'meta' }, `${cfg.prefix} twice: the terminal gets it. ctrl+] leaves a terminal (the page's keys). The prefix: Settings › Workspace: Shells.`));
+    pop = el('div', { class: 'sh-pick sh-help' }, el('div', { class: 'sh-pt' }, `Shells: ${cfg.prefix}, then`), el('table', {}, KEYS.map(([k, d]) => el('tr', {}, el('td', {}, el('kbd', {}, k)), el('td', {}, d)))), el('div', { class: 'meta' }, `${cfg.prefix} twice: the terminal gets it. ctrl+] leaves a terminal (the page's keys). The prefix: Settings › The web UI.`));
     document.body.append(pop);
     setTimeout(() => addEventListener('pointerdown', away1, true), 0);
   }
@@ -1109,6 +1109,7 @@ export default async function mount(host, atf) {
       const s = await A.settings();
       cfg = { ...cfg, ...s };
     } catch {}
+    if (A.prefix) cfg.prefix = A.prefix(); // the page's one ([web] prefix)
     prefixKey = parseKey(cfg.prefix);
     if (!prefixKey) {
       A.toast(`Shells: the prefix “${cfg.prefix}” is not a key with ctrl, alt or cmd: ctrl+b instead`, true);

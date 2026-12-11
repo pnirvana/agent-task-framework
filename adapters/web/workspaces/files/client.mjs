@@ -1,9 +1,12 @@
 // Files: the projects' files, with what the plans know about them. Built only on `atf`
 // (docs/workspaces-design.md §7): if something cannot be done through it, the API is not
 // right yet. Left: a project (its plans'; in focus, the focused plan's) and its folders;
-// right: the files you opened, as tabs, in the cockpit's viewer. A file a task changed
+// right: the files you opened, as tabs, in the cockpit's viewer, in panes split right or down
+// (each pane its own tabs; the prefix's keys, as in Shells). A file a task changed
 // carries the task's id (a click: the task; "diff": its change to that file); a plan's
 // documents are marked.
+
+import * as Px from './panes.mjs';
 
 /** A tiny element builder (text is never parsed as HTML). */
 function el(tag, props = {}, ...kids) {
@@ -156,8 +159,7 @@ export default function mount(host, atf) {
     view: [], // the tree's rows as drawn
     sel: null, // the selected row (keyboard)
     folded: new Set(), // folders folded in the search's results
-    tabs: [], // [{path}]
-    tab: null, // the path shown
+    L: Px.freshLayout(), // the panes (panes.mjs): each its tabs (paths) and the one shown; the focused one
     files: new Map(), // path -> {text, binary, size, truncated} | 'loading' | {error}
     actual: new Set(), // images shown at their own size, not fitted to the view
     mode: new Map(), // path -> 'rendered' | 'source' (Markdown)
@@ -173,6 +175,13 @@ export default function mount(host, atf) {
   const side = el('aside', { class: 'fx-side' });
   const main = el('main', { class: 'fx-main' });
   host.append(el('div', { class: 'fx' }, side, main));
+  // the panes: the focused one's tabs and file; every file shown (in any pane); every one open
+  const cur = () => S.L.panes[S.L.focus];
+  const curTab = () => cur()?.tab ?? null;
+  const shownPaths = () => new Set(Object.values(S.L.panes).map((p) => p.tab).filter(Boolean));
+  const openPaths = () => new Set(Object.values(S.L.panes).flatMap((p) => p.tabs));
+  const paneEls = new Map(); // pane id -> its element
+  const box = () => paneEls.get(S.L.focus) ?? main; // the focused pane's element
 
   // ---- which project
   const projects = () => {
@@ -217,16 +226,17 @@ export default function mount(host, atf) {
     })();
     S.open = new Set(['', ...(kept.open || [])]);
     S.cursor = new Map(Object.entries(kept.cursor || {}));
-    S.tabs = (kept.tabs || []).map((path) => ({ path }));
-    S.tab = kept.tab && S.tabs.some((t) => t.path === kept.tab) ? kept.tab : S.tabs.at(-1)?.path ?? null;
+    // (kept before panes: its tabs, one pane)
+    S.L = Px.sanitize(kept.panes) || Px.freshLayout(kept.tabs || [], kept.tab);
     for (const d of S.open) loadDir(d);
-    if (S.tab) openFile(S.tab);
+    for (const path of shownPaths()) loadFile(path);
     loadMarks();
     draw();
   }
   /** Remember what is open in this project (this browser). */
   function keep() {
-    if (S.root) localStorage.setItem(`atf.files.${S.root}`, JSON.stringify({ tabs: S.tabs.map((t) => t.path), tab: S.tab, open: [...S.open].filter(Boolean), cursor: Object.fromEntries([...S.cursor].filter(([p]) => S.tabs.some((t) => t.path === p))) }));
+    const open = openPaths();
+    if (S.root) localStorage.setItem(`atf.files.${S.root}`, JSON.stringify({ panes: S.L, open: [...S.open].filter(Boolean), cursor: Object.fromEntries([...S.cursor].filter(([p]) => open.has(p))) }));
   }
 
   // ---- folders
@@ -298,10 +308,16 @@ export default function mount(host, atf) {
   const changedUnder = (dir) => [...S.marks.keys()].some((p) => p.startsWith(dir + '/'));
 
   // ---- files
+  /** Open a file in the focused pane (a tab of its own there, shown). */
   async function openFile(path) {
-    if (!S.tabs.some((t) => t.path === path)) S.tabs.push({ path });
-    S.tab = path;
+    const p = cur();
+    if (!p.tabs.includes(path)) p.tabs.push(path);
+    p.tab = path;
     keep();
+    await loadFile(path);
+  }
+  /** Read a file (if not read yet), then draw. */
+  async function loadFile(path) {
     if (!S.files.has(path)) {
       S.files.set(path, 'loading');
       drawMain();
@@ -315,10 +331,54 @@ export default function mount(host, atf) {
     }
     draw();
   }
-  function closeTab(path) {
-    S.tabs = S.tabs.filter((t) => t.path !== path);
-    if (S.tab === path) S.tab = S.tabs.at(-1)?.path ?? null;
+  /** Close a file's tab in a pane (the focused one); its last tab closes the pane (not the last pane). */
+  function closeTab(path, id = S.L.focus) {
+    const p = S.L.panes[id];
+    if (!p) return;
+    p.tabs = p.tabs.filter((t) => t !== path);
+    if (p.tab === path) p.tab = p.tabs.at(-1) ?? null;
+    if (!p.tabs.length) Px.closePane(S.L, id);
     keep();
+    drawMain();
+  }
+
+  // ---- panes: split, close, zoom, move between them (the prefix's keys, the buttons on a pane's tabs)
+  function focusPane(id, { focusView = false } = {}) {
+    if (!S.L.panes[id]) return;
+    if (S.L.focus !== id) {
+      S.L.focus = id;
+      keep();
+      for (const [pid, b] of paneEls) b.classList.toggle('on', pid === id && paneEls.size > 1);
+      drawTree(); // (the tree marks the focused pane's file)
+    }
+    if (focusView) paneEls.get(id)?.querySelector('.fx-body')?.focus({ preventScroll: true });
+  }
+  function splitPane(where, id = S.L.focus) {
+    const nid = Px.split(S.L, id, where);
+    if (!nid) return atf.toast(`Files: ${Px.MAX_PANES} panes at most`, true);
+    keep();
+    drawMain();
+    focusPane(nid, { focusView: true });
+  }
+  function closePaneAt(id = S.L.focus) {
+    if (!Px.closePane(S.L, id)) return atf.toast('Files: the last pane stays (close its tabs instead)');
+    keep();
+    drawMain();
+    focusPane(S.L.focus, { focusView: true });
+  }
+  function zoomPane(id = S.L.focus) {
+    if (Px.paneIds(S.L.root).length < 2) return;
+    S.L.zoom = S.L.zoom === id ? null : id;
+    S.L.focus = id;
+    keep();
+    drawMain();
+    focusPane(id, { focusView: true });
+  }
+  function movePane(dir) {
+    if (S.L.zoom) S.L.zoom = null; // (as in Shells: moving leaves the zoom)
+    const to = Px.neighbour(S.L, S.L.focus, dir);
+    if (!to) return drawMain();
+    focusPane(to, { focusView: true });
     drawMain();
   }
 
@@ -714,7 +774,7 @@ export default function mount(host, atf) {
     const doc = S.docs.get(r.path);
     return el(
       'div',
-      { class: `fx-row file${r.ignored ? ' ign' : ''}${S.tab === r.path ? ' on' : ''}${sel}`, style: pad(24), title: `${r.path} · drag it onto the desktop or a folder to save it there`, 'data-path': r.path, draggable: 'true', ondragstart: (e) => dragOut(e, r.path), onclick: () => (select(r.path), openFile(r.path)) },
+      { class: `fx-row file${r.ignored ? ' ign' : ''}${curTab() === r.path ? ' on' : ''}${sel}`, style: pad(24), title: `${r.path} · drag it onto the desktop or a folder to save it there`, 'data-path': r.path, draggable: 'true', ondragstart: (e) => dragOut(e, r.path), onclick: () => (select(r.path), openFile(r.path)) },
       iconEl(r),
       nameEl(r.name, r.hl),
       doc ? el('span', { class: 'tag doc', title: `a document of ${doc.map((x) => x.title).join(', ')}` }, 'doc') : '',
@@ -767,7 +827,7 @@ export default function mount(host, atf) {
     } catch (e) {
       return atf.toast(`${path}: ${e.message}`, true);
     }
-    for (const t of S.tabs.filter((t) => under(t.path))) closeTab(t.path);
+    for (const [id, p] of Object.entries(S.L.panes)) for (const t of p.tabs.filter(under)) closeTab(t, id);
     for (const m of [S.files, S.diff]) for (const k of [...m.keys()]) if (under(k)) m.delete(k);
     for (const k of [...S.open]) if (under(k)) S.open.delete(k);
     for (const k of [...S.dirs.keys()]) if (k && under(k)) S.dirs.delete(k);
@@ -828,7 +888,7 @@ export default function mount(host, atf) {
     S.sel = last;
     S.reveal = true;
     await loadDir(dir);
-    if (S.files.has(last)) S.files.delete(last), S.tab === last && openFile(last);
+    if (S.files.has(last)) S.files.delete(last), shownPaths().has(last) && loadFile(last);
   }
   // dropped from this computer: onto a folder (into it), a file (its folder), the tree's empty
   // part (the top), the open file (its folder); the target marked while dragging
@@ -836,7 +896,8 @@ export default function mount(host, atf) {
   const dropDir = (e) => {
     const row = e.target.closest?.('.fx-row');
     if (row) return row.classList.contains('dir') ? row.dataset.path : parentOf(row.dataset.path);
-    if (main.contains(e.target) && S.tab) return parentOf(S.tab);
+    const shown = S.L.panes[e.target.closest?.('.fx-pane')?.dataset.pane]?.tab;
+    if (main.contains(e.target) && shown) return parentOf(shown);
     return '';
   };
   const mark = (dir) => {
@@ -1088,7 +1149,7 @@ export default function mount(host, atf) {
    */
   function ask(path) {
     if (isFolder(S.root)) return atf.toast('a folder outside projects: no coordinator to ask (open it as a project, if it is one)', true);
-    if (main.querySelector('.fx-ask')) return main.querySelector('.fx-ask textarea').focus();
+    if (box().querySelector('.fx-ask')) return box().querySelector('.fx-ask textarea').focus();
     const to = atf.currentPlan();
     if (!to) return atf.toast('no open plan to ask', true);
     if (!to.coordinator) return atf.toast(`${to.title}: ${to.tip}`, true);
@@ -1121,7 +1182,8 @@ export default function mount(host, atf) {
       msg += q;
       if (atf.askCoordinator(msg)) close();
     };
-    const close = () => (wrap.remove(), main.querySelector('.fx-body')?.focus({ preventScroll: true }));
+    const at0 = box();
+    const close = () => (wrap.remove(), at0.querySelector('.fx-body')?.focus({ preventScroll: true }));
     box.addEventListener('keydown', (e) => {
       e.stopPropagation();
       if (e.key === 'Enter' && !e.shiftKey) e.preventDefault(), send();
@@ -1133,7 +1195,7 @@ export default function mount(host, atf) {
       el('div', { class: 'fx-meta' }, `Ask ${to.coordinator} (${to.title}) about ${path}${at ? `, ${at.label}` : line ? `, line ${line}` : ''}`, el('span', { class: 'grow' }), '⏎ send · shift+⏎ new line · esc cancel'),
       box,
     );
-    main.querySelector('.fx-head').after(wrap);
+    box().querySelector('.fx-head').after(wrap);
     box.focus();
   }
 
@@ -1143,7 +1205,7 @@ export default function mount(host, atf) {
    * blocks under the cursor (rendered Markdown), with their section and line in the source.
    */
   function marked(path, lines, source, inDiff) {
-    const view = main.querySelector('.fx-body');
+    const view = box().querySelector('.fx-body');
     if (!view) return null;
     const quote = (t) => (t.length > 4000 ? `${t.slice(0, 4000)}…` : t).split('\n').map((l) => `> ${l}`).join('\n');
     const numbered = (a, b) => {
@@ -1235,7 +1297,7 @@ export default function mount(host, atf) {
         lists.delete(`${root}\0false`), lists.delete(`${root}\0true`); // finding by name: the new list
         drawTree();
         // the file shown: drawn again only if it is gone (its tab says so); else it stays as it is
-        if (S.tab && goneFromDisk(S.tab)) drawMain();
+        if ([...shownPaths()].some(goneFromDisk)) drawMain();
       }
     } finally {
       rereading = false;
@@ -1252,14 +1314,22 @@ export default function mount(host, atf) {
   // text in it (a redraw would take the selection away): after
   const stats = new Map(); // path -> mtime seen
   const readLater = new Set(); // changed while you selected in it: read when you are done
+  let watching = false;
   setInterval(async () => {
-    const path = S.tab;
-    if (!path || !S.root || document.hidden || !host.offsetParent) return;
+    if (watching || !S.root || document.hidden || !host.offsetParent) return;
+    watching = true;
+    try {
+      for (const path of shownPaths()) await reread(path);
+    } finally {
+      watching = false;
+    }
+  }, 2000);
+  async function reread(path) {
     const f = S.files.get(path);
     if (!f || f === 'loading' || f.error || (f.binary && !IMAGE.test(path))) return;
     if (!S.editing.has(path)) {
       const st = await atf.fetch(`stat?${placeQ(S.root)}&path=${encodeURIComponent(path)}`).catch(() => null);
-      if (!st || S.tab !== path) return;
+      if (!st || !shownPaths().has(path)) return;
       const seen = stats.get(path);
       stats.set(path, st.mtime);
       if (!readLater.has(path) && (seen == null || seen === st.mtime)) return;
@@ -1268,12 +1338,12 @@ export default function mount(host, atf) {
     if (sel && !sel.isCollapsed && main.contains(sel.anchorNode)) return void readLater.add(path);
     readLater.delete(path);
     const now = await readFile(path).catch(() => null);
-    if (!now || S.tab !== path) return;
+    if (!now || !shownPaths().has(path)) return;
     // an image: its time (the picture is loaded again, by its new time); else its text
     if (IMAGE.test(path) ? now.mtime === f.mtime : typeof now.text !== 'string' || now.text === f.text) return;
     S.files.set(path, now);
     drawMain();
-  }, 2000);
+  }
 
   /**
    * An image file, as a picture: fitted to the view, a click shows it at its own size and back. Its time in the address, so a changed file is loaded again. The header says its pixels.
@@ -1298,8 +1368,8 @@ export default function mount(host, atf) {
     S.diff.set(path, dv);
     drawMain();
     atf.diff(m.key, m.task, path).then(
-      (t) => ((dv.text = t), S.diff.get(path) === dv && S.tab === path && drawMain()),
-      (e) => ((dv.error = e.message), (dv.text = ''), S.diff.get(path) === dv && S.tab === path && drawMain()),
+      (t) => ((dv.text = t), S.diff.get(path) === dv && shownPaths().has(path) && drawMain()),
+      (e) => ((dv.error = e.message), (dv.text = ''), S.diff.get(path) === dv && shownPaths().has(path) && drawMain()),
     );
   }
 
@@ -1403,17 +1473,85 @@ export default function mount(host, atf) {
   const flushMain = () => mainPending && !mainBusy() && ((mainPending = false), drawMain());
   document.addEventListener('selectionchange', () => setTimeout(flushMain, 0));
   main.addEventListener('focusout', () => setTimeout(flushMain, 0));
+  /** Every pane, in its place (the panes' tree), each drawn; the borders between them dragged. */
   function drawMain() {
     if (mainBusy()) return void (mainPending = true);
     mainPending = false;
+    const ids = Px.paneIds(S.L.root);
+    for (const [id, b] of paneEls) if (!ids.includes(id)) b.remove(), paneEls.delete(id);
+    for (const id of ids) {
+      if (paneEls.has(id)) continue;
+      const b = el('section', { class: 'fx-pane', 'data-pane': id });
+      // a click or the keyboard in a pane: it has the focus (a file from the tree opens there)
+      b.addEventListener('pointerdown', () => focusPane(id), true);
+      b.addEventListener('focusin', () => focusPane(id));
+      paneEls.set(id, b);
+      main.append(b);
+    }
+    for (const id of ids) drawPane(paneEls.get(id), id);
+    placePanes();
+  }
+  /** The panes' places and the borders between them (a zoomed pane: the whole area). */
+  function placePanes() {
+    const ids = Px.paneIds(S.L.root);
+    const many = ids.length > 1;
+    const zoom = many && ids.includes(S.L.zoom) ? S.L.zoom : null;
+    const R = Px.rects(S.L.root);
+    const pct = (v) => `${(v * 100).toFixed(3)}%`;
+    for (const id of ids) {
+      const b = paneEls.get(id);
+      const r = zoom ? (zoom === id ? { x: 0, y: 0, w: 1, h: 1 } : null) : R.panes.get(id);
+      b.hidden = !r;
+      if (r) Object.assign(b.style, { left: pct(r.x), top: pct(r.y), width: pct(r.w), height: pct(r.h) });
+      b.classList.toggle('on', many && id === S.L.focus);
+      b.classList.toggle('edge-l', r ? r.x > 0 : false);
+      b.classList.toggle('edge-t', r ? r.y > 0 : false);
+    }
+    for (const x of main.querySelectorAll('.fx-split')) x.remove();
+    if (zoom) return;
+    for (const bd of R.borders) {
+      const g = el('div', { class: `fx-split ${bd.dir}`, title: 'drag: resize · double click: even' });
+      Object.assign(g.style, bd.dir === 'row' ? { left: pct(bd.x), top: pct(bd.y), height: pct(bd.h) } : { left: pct(bd.x), top: pct(bd.y), width: pct(bd.w) });
+      g.addEventListener('dblclick', () => Px.setRatio(S.L, bd.id, 0.5) && (keep(), placePanes()));
+      g.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        g.setPointerCapture(e.pointerId);
+        const m = main.getBoundingClientRect();
+        const move = (ev) => {
+          const r = bd.dir === 'row' ? ((ev.clientX - m.left) / m.width - bd.box.x) / bd.box.w : ((ev.clientY - m.top) / m.height - bd.box.y) / bd.box.h;
+          if (Px.setRatio(S.L, bd.id, r)) placePanes();
+        };
+        const up = () => (g.removeEventListener('pointermove', move), keep());
+        g.addEventListener('pointermove', move);
+        g.addEventListener('pointerup', up, { once: true });
+        g.addEventListener('pointercancel', up, { once: true });
+      });
+      main.append(g);
+    }
+  }
+  const pfx = 'prefix'; // (the frame's prefix key: ctrl+b unless changed, Settings › The web UI)
+  /** One pane: its tabs (and the pane's buttons), the file it shows. (`main`: the pane's element, below as it was the view's.) */
+  function drawPane(main, id) {
+    const pn = S.L.panes[id];
+    const many = Px.paneIds(S.L.root).length > 1;
+    const pbtn = (label, title, run) => el('button', { class: 'icon', title, onclick: (ev) => (ev.stopPropagation(), run()) }, label);
     const tabs = el(
       'div',
       { class: 'fx-tabs' },
-      S.tabs.map((t) => el('span', { class: `fx-tab${t.path === S.tab ? ' on' : ''}`, title: t.path, onclick: () => ((S.tab = t.path), keep(), draw()) }, t.path.split('/').pop(), el('button', { class: 'x', title: 'close', onclick: (ev) => (ev.stopPropagation(), closeTab(t.path)) }, '×'))),
+      pn.tabs.map((t) => el('span', { class: `fx-tab${t === pn.tab ? ' on' : ''}`, title: t, onclick: () => ((pn.tab = t), focusPane(id), keep(), loadFile(t)) }, t.split('/').pop(), el('button', { class: 'x', title: 'close', onclick: (ev) => (ev.stopPropagation(), closeTab(t, id)) }, '×'))),
+      el('span', { class: 'grow' }),
+      el(
+        'span',
+        { class: 'fx-pbtns' },
+        pbtn('◫', `split: a new pane right (${pfx} v)`, () => splitPane('right', id)),
+        pbtn('⬓', `split: a new pane below (${pfx} -)`, () => splitPane('down', id)),
+        many ? pbtn(S.L.zoom === id ? '⤡' : '⤢', S.L.zoom === id ? `back (${pfx} z)` : `zoom: this pane only (${pfx} z)`, () => zoomPane(id)) : '',
+        many ? pbtn('×', `close the pane and its tabs (${pfx} x)`, () => closePaneAt(id)) : '',
+      ),
     );
-    if (!S.tab) return main.replaceChildren(tabs, el('div', { class: 'fx-empty' }, S.root ? 'Pick a file on the left.' : ''));
-    const f = S.files.get(S.tab);
-    const path = S.tab;
+    if (!pn.tab) return void (main.replaceChildren(tabs, el('div', { class: 'fx-empty' }, S.root ? (many ? 'Pick a file on the left: it opens in the pane you clicked last.' : 'Pick a file on the left.') : '')), delete main.dataset.shown);
+    const f = S.files.get(pn.tab);
+    const path = pn.tab;
     const marks = S.marks.get(path) || [];
     const md = /\.(md|markdown)$/i.test(path);
     const head = el(
@@ -1512,7 +1650,7 @@ export default function mount(host, atf) {
   const setSide = (on) => {
     fx.classList.toggle('noside', !on);
     localStorage.setItem(LAYOUT('side'), on ? '' : 'hidden');
-    if (!on && side.contains(document.activeElement)) main.querySelector('.fx-body')?.focus();
+    if (!on && side.contains(document.activeElement)) box().querySelector('.fx-body')?.focus();
   };
   setSide(layoutGet('side') !== 'hidden');
   atf.panel({
@@ -1524,14 +1662,48 @@ export default function mount(host, atf) {
   });
   // the plan of the file shown (a plan's document, else the plan whose task changed it): g goes to its coordinator
   atf.context(() => {
-    const p = S.tab && ((S.docs.get(S.tab) || [])[0] || (S.marks.get(S.tab) || [])[0]);
+    const t = curTab();
+    const p = t && ((S.docs.get(t) || [])[0] || (S.marks.get(t) || [])[0]);
     return p ? { plan: p.key } : {};
   });
   // keys anywhere in this workspace: / find a file, e the explorer (at the selected row)
   const showSide = () => fx.classList.contains('noside') && setSide(true);
   atf.key('/', 'Files: find a file by name', () => (showSide(), filterEl.focus(), filterEl.select()));
+  // the panes: the frame's prefix (as in Shells), then a key
+  if (atf.prefixKey) {
+    atf.prefixKey('v', 'Files: split, a new pane right', () => splitPane('right'));
+    atf.prefixKey('-', 'Files: split, a new pane below', () => splitPane('down'));
+    atf.prefixKey('x', 'Files: close the pane (and its tabs)', () => closePaneAt());
+    atf.prefixKey('z', 'Files: zoom the pane (again: back)', () => zoomPane());
+    for (const [k, d] of [['h', 'left'], ['j', 'down'], ['k', 'up'], ['l', 'right'], ['ArrowLeft', 'left'], ['ArrowDown', 'down'], ['ArrowUp', 'up'], ['ArrowRight', 'right']])
+      atf.prefixKey(k, `Files: the pane ${{ left: 'left', down: 'below', up: 'above', right: 'right' }[d]}`, () => movePane(d));
+  }
+  // ctrl+h j k l: the pane beside, as in Neovim; the tree is left of the panes (ctrl+h from the
+  // leftmost pane, ctrl+l back). Taken only where there is somewhere to go, so ctrl+k stays the
+  // search elsewhere (on Linux and Windows its key). Not in fields, terminals, dialogs.
+  document.addEventListener(
+    'keydown',
+    (e) => {
+      if (!host.offsetParent || !e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+      const dir = { KeyH: 'left', KeyJ: 'down', KeyK: 'up', KeyL: 'right' }[e.code] ?? { h: 'left', j: 'down', k: 'up', l: 'right' }[e.key];
+      const t = e.target;
+      if (!dir || t.closest?.('.xterm, dialog, #palette') || /^(TEXTAREA|INPUT|SELECT)$/.test(t.tagName)) return;
+      let go = null;
+      if (side.contains(t)) {
+        if (dir === 'right') go = () => focusPane(S.L.focus, { focusView: true });
+      } else if (main.contains(t) || t === document.body) {
+        if (Px.neighbour(S.L, S.L.focus, dir)) go = () => movePane(dir);
+        else if (dir === 'left' && !fx.classList.contains('noside')) go = () => (tree.focus(), S.sel ? select(S.sel) : select(firstRow()?.path));
+      }
+      if (!go) return;
+      e.preventDefault();
+      e.stopPropagation();
+      go();
+    },
+    true,
+  );
   atf.key('e', 'Files: the explorer (the file tree)', () => (showSide(), tree.focus(), S.sel ? select(S.sel) : select(firstRow()?.path)));
-  atf.command({ label: 'Files: copy the full path of the file shown', words: 'copy path file absolute', run: () => S.tab && copyPath(S.tab) });
+  atf.command({ label: 'Files: copy the full path of the file shown', words: 'copy path file absolute', run: () => curTab() && copyPath(curTab()) });
   atf.command({ label: 'Files: copy the full path of the row selected in the tree', words: 'copy path folder directory file absolute', run: () => S.sel && copyPath(S.sel) });
   atf.command({ label: 'Files: copy the full path of the folder the tree shows', words: 'copy path project root folder directory absolute', run: () => S.root && copyPath('') });
   instance = { openAt };

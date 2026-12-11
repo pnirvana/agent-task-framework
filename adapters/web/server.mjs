@@ -1575,7 +1575,11 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       if (rel === 'index.html') {
         const t = pageTheme();
         data = data.toString().replace('href="themes/macchiato.css" id="theme"', `href="themes/${t}.css" id="theme" data-default="${t}"`);
-        if (readScope('user').data?.web?.vi_mode === true) data = data.replace('<body>', '<body data-vi="on">');
+        // vi keys, the prefix key ([web] prefix; before it, Shells' own setting)
+        const web = readScope('user').data?.web ?? {};
+        const pre = [web.prefix, web.workspaces?.shells?.prefix].find((x) => typeof x === 'string' && /^[\w+\-=;,./`'\[\]]{1,40}$/.test(x));
+        const attrs = `${web.vi_mode === true ? ' data-vi="on"' : ''}${pre ? ` data-prefix="${pre}"` : ''}`;
+        if (attrs) data = data.replace('<body>', `<body${attrs}>`);
       }
       res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
       res.end(data);

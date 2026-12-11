@@ -167,6 +167,7 @@ vi keys: with `[web] vi_mode` on, your textareas and text inputs get vi keys too
 |---|---|
 | `atf.context(() => ({plan: key}))` | which plan your view shows now (a selected item, an open file). The frame's `g`, `atf.askCoordinator` and `atf.currentPlan` then use that plan. Return `{}` when none |
 | `atf.key(key, label, run)` | a key, while your workspace is shown and no field or terminal has the keyboard. One character; not one of the frame's (below). Listed in the search's Keys mode (`?`) |
+| `atf.prefixKey(key, label, run)` | a key after the frame's prefix (`ctrl+b` unless changed: `[web] prefix`, one for the page; `atf.prefix()` says which), on your workspace's page outside fields: a character or a key's name (`ArrowLeft`). Files splits its panes with it (`v`, `-`, `x`, `z`, `h j k l`). Yours win over the frame's on your page (its `z`, the terminal panel taller, still works in the panel). Listed in the key help and the search |
 | `atf.command({label, run, key?, words?})` | a command in the search (`>`); `key` is shown beside it, `words` help finding it |
 | `atf.panel({id, label, icon or svg, shown, toggle})` | a panel of yours on the rail. `shown()` says whether it is shown, `toggle()` shows or hides it (your code does the hiding). `alt+shift+1…4` toggle the first four. `icon`: a character; `svg`: the inside of a 20×20 `<svg>`, drawn with strokes |
 | `atf.badge(n)` | a number on your tab (0: none) |
