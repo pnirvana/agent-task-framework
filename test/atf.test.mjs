@@ -5776,7 +5776,7 @@ test('Shells (adapters/web/workspaces/shells): the layout of spaces, tabs and pa
   const small = Lx.autoTiles(many, { cap: { cols: 2, rows: 2 }, first: ['x8'] });
   assert.deepEqual([small.tiles.map((t) => t.id), small.overflow], [['x8', 'x0', 'x1', 'x2'], ['x3', 'x4', 'x5', 'x6', 'x7']], 'one swapped in comes first');
   // the prefix key
-  const { parseKey, keyMatches } = await import('../adapters/web/workspaces/shells/client.mjs');
+  const { parseKey, keyMatches } = await import('../adapters/web/public/keys.js');
   const k = parseKey('ctrl+b');
   assert.deepEqual(k, { ctrl: true, alt: false, shift: false, meta: false, key: 'b' });
   assert.equal(parseKey('b'), null, 'a plain key would be typed');
