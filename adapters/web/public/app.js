@@ -962,7 +962,7 @@ function actionsFor({ p, task, tab }) {
     }
     if (agent) out.push({ key: 'g', label: 'Coordinator terminal', run: () => showTerminal(agent.handle, true) });
     if (paused(p)) out.unshift({ label: 'Resume plan', primary: true, run: () => act('resume-plan', p), tip: 'back in the lists; its coordinator is woken to go on' });
-    else out.push({ label: 'Pause plan', run: c('pause-plan', `Pause "${planTitle(p)}": why? (optional, shown with it)`, { button: 'Pause plan' }), tip: 'set it aside: off Needs you and the lists, no notifications, its coordinator stops until you resume it' });
+    else if (!p.st.shared) out.push({ label: 'Pause plan', run: c('pause-plan', `Pause "${planTitle(p)}": why? (optional, shown with it)`, { button: 'Pause plan' }), tip: 'set it aside: off Needs you and the lists, no notifications, its coordinator stops until you resume it' });
     out.push({ key: 'm', label: 'Ask the coordinator', run: c('plan-note', `Ask the coordinator about “${planTitle(p)}”`, ASK) });
     const finished = allFinished(p.st);
     out.push({ key: 'c', label: 'Close plan', primary: finished, danger: !finished, run: c('close-plan', `Close "${planTitle(p)}": a closing note (optional)`, { button: 'Close plan' }) });

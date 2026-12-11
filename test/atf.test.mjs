@@ -5030,6 +5030,14 @@ test('atf plan share / join: the log is the shared plan\'s beginning; listed doc
   assert.ok(st.documents.some((d) => d.endsWith(path.join('docs', 'design.md'))));
   assert.equal(JSON.parse(fs.readFileSync(evf, 'utf8').split('\n')[0]).actor.person, 'lead@example.test', 'the old event got its person');
   assert.equal(a.runFail(['plan', 'share', '--to', `dir:${remoteDir}`]).ok, false, 'shared already');
+  // a shared plan is not paused (it would be for everyone): neither from the command line nor from atf-web
+  const n0 = fs.readFileSync(evf, 'utf8').trim().split('\n').length;
+  assert.match(a.runFail(['plan', 'status', 'paused']).error, /is shared: it is not paused/);
+  const { humanAction } = await import('../src/actions.mjs');
+  const paused = humanAction(rootA, plan, 'pause-plan');
+  assert.equal(paused.ok, false);
+  assert.match(paused.message, /hide it in atf-web/);
+  assert.equal(fs.readFileSync(evf, 'utf8').trim().split('\n').length, n0, 'nothing written');
   // Greg joins, in a folder of his choice
   const greg = path.join(b.dir, 'work', 'fees');
   const j = JSON.parse(execFileSync('node', [ATF, 'plan', 'join', plan, '--from', `dir:${remoteDir}`, '--dir', greg, '--json'], { cwd: b.dir, env: b.env }).toString());

@@ -26,6 +26,9 @@ export function saveCoordinatorHarness(root, planId, { kind, model, thinking }, 
   });
 }
 
+/** Why a shared plan is not paused (atf-web, the board, atf plan status). */
+export const SHARED_NO_PAUSE = (title) => `"${title}" is shared: it is not paused (that would be for everyone). Out of your way: hide it in atf-web (yours only); on hold for the team: say so in a note`;
+
 export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'plan-seen', 'finish', 'close-plan', 'reopen-plan', 'pause-plan', 'resume-plan', 'allow', 'deny', 'answer-question', 'question-for', 'drop-question', 'task-for', 'hold', 'taken-seen', 'resolve-conflict', 'share-anyway'];
 
 /**
@@ -38,7 +41,7 @@ export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'plan-seen', 
  *   plan-seen  {}                the coordinator's reply is read: off "needs you" (wakes nobody)
  *   finish     {task, message?}  a task of the human's own: done (what waited on it can start)
  *   close-plan {message?, status?}  completed (default), failed or cancelled
- *   pause-plan {message?}        set aside: off "needs you", its coordinator stops (resume-plan: back)
+ *   pause-plan {message?}        set aside: off "needs you", its coordinator stops (resume-plan: back); not a shared plan
  *   reopen-plan {message?}       a closed plan (completed, failed, cancelled): active again
  *   allow      {id, session?}    an agent's permission request (src/permissions.mjs): it may run it
  *                                 (session: what the request names, for the rest of its session)
@@ -180,6 +183,8 @@ export function humanAction(root, planId, action, opts = {}, actor = humanActor(
     }
     case 'pause-plan':
       if (st.status !== 'active') return { ok: false, message: `${st.title} is ${st.status}, not active` };
+      // a shared plan lives until it is closed: paused, it would be for everyone (docs/team-plans.md)
+      if (st.shared) return { ok: false, message: SHARED_NO_PAUSE(st.title) };
       return write([{ type: 'plan.status', data: { status: 'paused', message: text || 'paused by the human' } }], `paused "${st.title}": set aside until you resume it`);
     case 'resume-plan':
       if (st.status !== 'paused') return { ok: false, message: `${st.title} is not paused (${st.status})` };

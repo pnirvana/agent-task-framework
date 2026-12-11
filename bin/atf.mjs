@@ -80,7 +80,7 @@ import { sharePlan, joinPlan, remoteFromArg } from '../src/share.mjs';
 import { teamEnabled, TEAM_OFF, teamSettings } from '../src/team.mjs';
 import { syncShared, recordedBlob, heldOf, shareAnyway } from '../src/docsync.mjs';
 import { heldSaid, scanMode, gitleaksVersion, scanPatterns } from '../src/secrets.mjs';
-import { humanAction } from '../src/actions.mjs';
+import { humanAction, SHARED_NO_PAUSE } from '../src/actions.mjs';
 
 /**
  * The help with team mode off (src/team.mjs): without what only a team uses (sharing,
@@ -1574,6 +1574,7 @@ const commands = {
       // closing a plan is the human's decision: an agent (the coordinator) records theirs
       const relay = relayed(actor);
       const closing = !['active', 'paused'].includes(pos[0]);
+      if (pos[0] === 'paused' && loadPlan(root, planId).shared) die(SHARED_NO_PAUSE(loadPlan(root, planId).title));
       if (closing && !relay && actor.id !== HUMAN && actor.role !== 'human' && !FLAGS.force)
         die(`closing the plan is the human's decision: ask them (in your chat) whether to set it ${pos[0]}; when they agree, record it: atf plan status ${pos[0]} --relay "<their words>" -m "<summary>". They can also close it themselves (the board: c).`);
       transact(root, planId, actor, () => [{ type: 'plan.status', data: { status: pos[0], ...(FLAGS.message || relay ? { message: FLAGS.message || relay.quote } : {}), ...(relay ? { relayed: relay } : {}) } }]);
