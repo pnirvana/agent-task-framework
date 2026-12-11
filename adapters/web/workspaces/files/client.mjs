@@ -796,12 +796,76 @@ export default function mount(host, atf) {
    * Dragged out of the page onto the desktop or a folder (Chrome, Edge): DownloadURL makes the
    * browser download it there, under its name (the sign-in goes along). One file a drag.
    */
-  function dragOut(e, path) {
+  function dragOut(e, path, from = null) {
     const name = path.split('/').pop();
     const url = `${location.origin}/api/ws/files/download?${placeQ(S.root)}&path=${enc(path)}`;
     e.dataTransfer.setData('DownloadURL', `application/octet-stream:${name}:${url}`);
     e.dataTransfer.setData('text/plain', path); // elsewhere (a text field): its path
-    e.dataTransfer.effectAllowed = 'copy';
+    // onto a pane: opened there (from a tab: moved there)
+    e.dataTransfer.setData(FILE_T, path);
+    e.dataTransfer.effectAllowed = from ? 'copyMove' : 'copy';
+    dragging = { path, from };
+    main.classList.add('dragging');
+  }
+  // ---- a file dragged onto a pane (a tab: moved; a row of the tree, the file's name: opened
+  // there): onto its tabs (before the one under it), its middle (at the end of its tabs), an
+  // edge (a new pane on that side, the file in it), as in Shells
+  const FILE_T = 'text/x-atf-file';
+  let dragging = null; // {path, from: the pane of the tab dragged | null}
+  function endDrag() {
+    dragging = null;
+    main.classList.remove('dragging');
+    for (const d of main.querySelectorAll('.fx-drop')) d.remove();
+    for (const t of main.querySelectorAll('.fx-tab.drop')) t.classList.remove('drop');
+  }
+  addEventListener('dragend', endDrag, true);
+  addEventListener('drop', () => setTimeout(endDrag), false);
+  /** Where over pane `b` the pointer is: an edge (a quarter of it) or the middle. */
+  function zoneOf(b, e) {
+    const r = b.getBoundingClientRect();
+    const x = (e.clientX - r.left) / r.width;
+    const y = (e.clientY - r.top) / r.height;
+    const [side, near] = Object.entries({ left: x, right: 1 - x, up: y, down: 1 - y }).sort((a, c) => a[1] - c[1])[0];
+    return near < 0.25 ? side : 'middle';
+  }
+  function dropTarget(b, id) {
+    const clear = () => {
+      b.querySelector(':scope > .fx-drop')?.remove();
+      for (const t of b.querySelectorAll('.fx-tab.drop')) t.classList.remove('drop');
+    };
+    const where = (e) => {
+      if (e.target.closest?.('.fx-tabs')) {
+        const t = e.target.closest('.fx-tab');
+        return { where: 'tabs', before: t?.dataset.path ?? null, tabEl: t };
+      }
+      const z = zoneOf(b, e);
+      return { where: z === 'middle' ? 'tabs' : z, before: null };
+    };
+    const ours = (e) => dragging && e.dataTransfer.types.includes(FILE_T);
+    b.addEventListener('dragover', (e) => {
+      if (!ours(e)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = dragging.from ? 'move' : 'copy';
+      clear();
+      const w = where(e);
+      if (w.tabEl) return w.tabEl.classList.add('drop');
+      const m = el('div', { class: 'fx-drop' });
+      m.dataset.zone = w.where === 'tabs' ? 'middle' : w.where;
+      b.append(m);
+    });
+    b.addEventListener('dragleave', (e) => !b.contains(e.relatedTarget) && clear());
+    b.addEventListener('drop', (e) => {
+      if (!ours(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const w = where(e);
+      const src = dragging;
+      endDrag();
+      const at = Px.moveTab(S.L, src.path, src.from, id, w.where, w.before);
+      if (!at) return;
+      keep();
+      loadFile(src.path).then(() => focusPane(at, { focusView: true }));
+    });
   }
   /**
    * Delete a file or a folder of the project, after asking: what it holds (a folder: how many
@@ -1485,6 +1549,7 @@ export default function mount(host, atf) {
       // a click or the keyboard in a pane: it has the focus (a file from the tree opens there)
       b.addEventListener('pointerdown', () => focusPane(id), true);
       b.addEventListener('focusin', () => focusPane(id));
+      dropTarget(b, id);
       paneEls.set(id, b);
       main.append(b);
     }
@@ -1507,27 +1572,57 @@ export default function mount(host, atf) {
       b.classList.toggle('edge-l', r ? r.x > 0 : false);
       b.classList.toggle('edge-t', r ? r.y > 0 : false);
     }
-    for (const x of main.querySelectorAll('.fx-split')) x.remove();
-    if (zoom) return;
-    for (const bd of R.borders) {
-      const g = el('div', { class: `fx-split ${bd.dir}`, title: 'drag: resize · double click: even' });
-      Object.assign(g.style, bd.dir === 'row' ? { left: pct(bd.x), top: pct(bd.y), height: pct(bd.h) } : { left: pct(bd.x), top: pct(bd.y), width: pct(bd.w) });
-      g.addEventListener('dblclick', () => Px.setRatio(S.L, bd.id, 0.5) && (keep(), placePanes()));
-      g.addEventListener('pointerdown', (e) => {
-        e.preventDefault();
-        g.setPointerCapture(e.pointerId);
-        const m = main.getBoundingClientRect();
-        const move = (ev) => {
-          const r = bd.dir === 'row' ? ((ev.clientX - m.left) / m.width - bd.box.x) / bd.box.w : ((ev.clientY - m.top) / m.height - bd.box.y) / bd.box.h;
-          if (Px.setRatio(S.L, bd.id, r)) placePanes();
-        };
-        const up = () => (g.removeEventListener('pointermove', move), keep());
-        g.addEventListener('pointermove', move);
-        g.addEventListener('pointerup', up, { once: true });
-        g.addEventListener('pointercancel', up, { once: true });
-      });
-      main.append(g);
+    // the borders: kept (by their split), moved; one being dragged must stay (its pointer capture)
+    const want = new Map(zoom ? [] : R.borders.map((bd) => [bd.id, bd]));
+    for (const [id, g] of splitEls) if (!want.has(id)) g.remove(), splitEls.delete(id);
+    for (const [id, bd] of want) {
+      let g = splitEls.get(id);
+      if (!g || g.dataset.dir !== bd.dir) {
+        g?.remove();
+        g = splitEl(id);
+        splitEls.set(id, g);
+        main.append(g);
+      }
+      g._bd = bd;
+      g.dataset.dir = bd.dir;
+      g.className = `fx-split ${bd.dir}`;
+      Object.assign(g.style, bd.dir === 'row' ? { left: pct(bd.x), top: pct(bd.y), height: pct(bd.h), width: '' } : { left: pct(bd.x), top: pct(bd.y), width: pct(bd.w), height: '' });
     }
+  }
+  const splitEls = new Map(); // split node id -> its border element
+  /** A border between panes: dragged, it moves its split (as long as the pointer is held); a double click evens it. */
+  function splitEl(id) {
+    const g = el('div', { class: 'fx-split', title: 'drag: resize · double click: even' });
+    g.addEventListener('dblclick', () => Px.setRatio(S.L, id, 0.5) && (keep(), placePanes()));
+    g.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      // followed through the window (not by pointer capture alone: where it is not given, the
+      // moves would go to the file under the pointer)
+      try {
+        g.setPointerCapture(e.pointerId);
+      } catch {}
+      g.classList.add('drag');
+      const m = main.getBoundingClientRect();
+      const move = (ev) => {
+        if (ev.pointerId !== e.pointerId) return;
+        const bd = g._bd;
+        const r = bd.dir === 'row' ? ((ev.clientX - m.left) / m.width - bd.box.x) / bd.box.w : ((ev.clientY - m.top) / m.height - bd.box.y) / bd.box.h;
+        if (Px.setRatio(S.L, id, r)) placePanes();
+      };
+      const up = (ev) => {
+        if (ev.pointerId !== e.pointerId) return;
+        removeEventListener('pointermove', move, true);
+        removeEventListener('pointerup', up, true);
+        removeEventListener('pointercancel', up, true);
+        g.classList.remove('drag');
+        keep();
+      };
+      addEventListener('pointermove', move, true);
+      addEventListener('pointerup', up, true);
+      addEventListener('pointercancel', up, true);
+    });
+    return g;
   }
   const pfx = 'prefix'; // (the frame's prefix key: ctrl+b unless changed, Settings › The web UI)
   /** One pane: its tabs (and the pane's buttons), the file it shows. (`main`: the pane's element, below as it was the view's.) */
@@ -1535,11 +1630,24 @@ export default function mount(host, atf) {
     const pn = S.L.panes[id];
     const many = Px.paneIds(S.L.root).length > 1;
     const pbtn = (label, title, run) => el('button', { class: 'icon', title, onclick: (ev) => (ev.stopPropagation(), run()) }, label);
+    // the tabs in a strip of their own (scrolled sideways: the wheel, the shown one kept in
+    // view), the pane's buttons beside it: a tab never goes under them
+    const strip = el(
+      'div',
+      { class: 'fx-tabl' },
+      pn.tabs.map((t) => el('span', { class: `fx-tab${t === pn.tab ? ' on' : ''}`, title: `${t} · drag it onto another pane (its edge: a new pane there), or onto the desktop to save it`, 'data-path': t, draggable: 'true', ondragstart: (e) => dragOut(e, t, id), onclick: () => ((pn.tab = t), focusPane(id), keep(), loadFile(t)) }, t.split('/').pop(), el('button', { class: 'x', title: 'close', onclick: (ev) => (ev.stopPropagation(), closeTab(t, id)) }, '×'))),
+    );
+    strip.addEventListener('wheel', (e) => Math.abs(e.deltaY) > Math.abs(e.deltaX) && strip.scrollWidth > strip.clientWidth && (e.preventDefault(), (strip.scrollLeft += e.deltaY)), { passive: false });
+    requestAnimationFrame(() => {
+      const t = strip.querySelector('.fx-tab.on');
+      if (!t) return;
+      if (t.offsetLeft < strip.scrollLeft) strip.scrollLeft = t.offsetLeft;
+      else if (t.offsetLeft + t.offsetWidth > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = t.offsetLeft + t.offsetWidth - strip.clientWidth;
+    });
     const tabs = el(
       'div',
       { class: 'fx-tabs' },
-      pn.tabs.map((t) => el('span', { class: `fx-tab${t === pn.tab ? ' on' : ''}`, title: t, onclick: () => ((pn.tab = t), focusPane(id), keep(), loadFile(t)) }, t.split('/').pop(), el('button', { class: 'x', title: 'close', onclick: (ev) => (ev.stopPropagation(), closeTab(t, id)) }, '×'))),
-      el('span', { class: 'grow' }),
+      strip,
       el(
         'span',
         { class: 'fx-pbtns' },

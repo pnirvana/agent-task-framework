@@ -32,21 +32,55 @@ function findNode(node, id) {
 }
 
 /**
- * Split pane `id` (right or down): the new pane beside it shows the file it shows (its own tab
- * of it), and has the focus. → the new pane's id, or null (the limit reached, no such pane).
+ * Split pane `id` (right, down, left, up: where the new pane goes): the new pane shows `tab`
+ * (by default the file pane `id` shows: its own tab of it), and has the focus. → the new
+ * pane's id, or null (the limit reached, no such pane).
  */
-export function split(L, id, where = 'right') {
+export function split(L, id, where = 'right', tab = L.panes[id]?.tab ?? null) {
   const old = findNode(L.root, id);
   if (!old || !isPane(old) || paneIds(L.root).length >= MAX_PANES) return null;
   const nid = `p${++L.seq}`;
-  const tab = L.panes[id]?.tab ?? null;
   L.panes[nid] = { tabs: tab ? [tab] : [], tab };
   // the old pane's node becomes the split (its place in the tree), the pane moves into it
+  const first = where === 'left' || where === 'up'; // the new pane before the old one
   delete old.id;
-  Object.assign(old, { id: `n${++L.seq}`, dir: where === 'down' ? 'col' : 'row', r: 0.5, a: { id }, b: { id: nid } });
+  Object.assign(old, { id: `n${++L.seq}`, dir: where === 'down' || where === 'up' ? 'col' : 'row', r: 0.5, a: first ? { id: nid } : { id }, b: first ? { id } : { id: nid } });
   L.focus = nid;
   L.zoom = null;
   return nid;
+}
+/**
+ * Move file `path` (dragged): from pane `from` (null: from the tree, nothing leaves) to pane
+ * `to`: `where` 'tabs' (among its tabs, before `before`, else at the end) or an edge (left,
+ * right, up, down: a new pane there, the file in it). The source pane loses its tab, and goes
+ * if that was its last (not the last pane). The file is shown where it went, that pane has
+ * the focus. → the pane it is in, or null (nothing done).
+ */
+export function moveTab(L, path, from, to, where = 'tabs', before = null) {
+  if (!path || !L.panes[to] || (from != null && !L.panes[from]?.tabs.includes(path))) return null;
+  let at = to;
+  if (where === 'tabs') {
+    const p = L.panes[to];
+    const tabs = p.tabs.filter((t) => t !== path);
+    const i = before && before !== path ? tabs.indexOf(before) : -1;
+    tabs.splice(i < 0 ? tabs.length : i, 0, path);
+    p.tabs = tabs;
+    p.tab = path;
+  } else {
+    // (its own pane's edge, the file its only one: nothing changes)
+    if (from === to && L.panes[from].tabs.length === 1) return to;
+    at = split(L, to, where, path);
+    if (!at) return null;
+  }
+  if (from != null && from !== at && !(from === to && where === 'tabs')) {
+    const p = L.panes[from];
+    p.tabs = p.tabs.filter((t) => t !== path);
+    if (p.tab === path) p.tab = p.tabs.at(-1) ?? null;
+    if (!p.tabs.length) closePane(L, from);
+  }
+  L.focus = at;
+  L.zoom = null;
+  return at;
 }
 /** Close pane `id` (its sibling takes the split's place, the focus goes there). The last pane stays: false. */
 export function closePane(L, id) {
