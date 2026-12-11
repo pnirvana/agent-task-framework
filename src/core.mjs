@@ -19,6 +19,16 @@ export const isPersonId = (x) => x === HUMAN || (typeof x === 'string' && x.incl
  */
 const relayOf = (d) => (d?.relayed?.from ? { relayed: { from: d.relayed.from, quote: d.relayed.quote ?? '', via: d.relayed.via ?? 'chat' } } : {});
 /** The person an event was written for (docs/team-plans.md: the trace), on folded entries. */
+/** A repository URL as a key (as sameRepo in src/workspace.mjs: git@host:a/b.git and https://host/a/b are one). */
+export const repoKey = (url) =>
+  String(url ?? '')
+    .trim()
+    .replace(/\.git\/?$/, '')
+    .replace(/^[a-z+]+:\/\//i, '')
+    .replace(/^[^@/]+@/, '')
+    .replace(':', '/')
+    .replace(/\/+$/, '')
+    .toLowerCase();
 const personOf = (ev) => (ev.actor?.person ? { person: ev.actor.person } : {});
 
 /**
@@ -180,6 +190,7 @@ function emptyPlan() {
     tasks: {},
     order: [],
     actors: {},
+    repos: {}, // the repositories the plan uses, by URL (plan.repo; src/repos.mjs): {key: {url, name, why, by, person, ts}}
     names: {}, // the name each person chose, the latest they wrote (actor.name; src/person.mjs)
     reviews: [], // submitted batch reviews: [{seq, ts, actor, summary, items}]
     docs: [], // the plan's documents (design.md, plan.md, …): paths relative to the project
@@ -281,6 +292,15 @@ function foldInto(plan, events) {
           if (!d.path) break;
           plan.docvers ??= {};
           (plan.docvers[d.path] ??= []).push({ seq: ev.seq, ts: ev.ts, actor: ev.actor?.id ?? null, ...personOf(ev), sha: ev.type === 'plan.doc_saved' ? d.sha : null, size: d.size ?? null, base: d.base ?? null, deleted: ev.type === 'plan.doc_deleted' });
+          break;
+        }
+        case 'plan.repo': {
+          // a repository the plan uses (read or changed), by URL: each devpod links its own
+          // checkout of it into the plan's folder (src/repos.mjs); removed: no longer
+          if (!d.url) break;
+          const key = repoKey(d.url);
+          if (d.removed) delete plan.repos[key];
+          else plan.repos[key] = { url: d.url, name: d.name ?? key.split('/').pop(), why: d.why ?? null, by: ev.actor?.id ?? null, ...personOf(ev), ts: ev.ts };
           break;
         }
         case 'plan.shared':

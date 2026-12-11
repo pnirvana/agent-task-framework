@@ -378,7 +378,7 @@ event's person is you); Needs you, your tasks and notifications show a `human` i
 to its person, and the views name them. Live output, terminals and sessions stay local. The local plan
 is the synced copy from then on; the coordinator carries on. Sharing is not undone.
 
-### Leaving, putting away, disk (designed 2026-12-11, not built)
+### Leaving, putting away, disk (designed 2026-12-11; built: no pause for a shared plan, one clone per repository)
 
 A shared plan lives in the database until it is closed. What a person needs is not to
 stop it for everyone but to have it out of their way, or off their disk, and back when
@@ -514,6 +514,17 @@ checks. Closing a plan (solo or shared) offers to remove its task directories.
 size and whether it can go (pushed, merged, or what holds it back); finished tasks whose
 branch is merged first. Removing is a button per directory and one for all that can go.
 The shared clones have a list of their own: size, which plans use them, last fetched.
+
+**Built (2026-12-11):** Pause off for shared plans; one clone per repository
+(src/repos.mjs: bare clones in `~/atf/repos` (`ATF_REPOS_DIR`, `[repos] dir`), made from a
+clone of it here when there is one (its objects hardlinked) else from the URL; reading
+checkouts locked, their own git metadata too, so a checkout or a commit there fails;
+`atf plan repo add|remove|sync|update`, the list naming clones in the plan's folder it does
+not list; joining links them; task directories are worktrees of the shared clone, a new
+branch from `--base` or `origin/HEAD`, tracking nothing; the coordinator's prompt and the
+skill say so). Not yet: handing over an older plan's clones (they keep working: task
+directories still use one that has the task's branch), taking a found clone in
+automatically, the disk view, Put away / Continue, Leave, Mute.
 
 **Order:** Pause off for shared plans; one clone per repository, with reading checkouts,
 `atf plan repo add` and finding clones made behind ATF's back (the largest saving: what

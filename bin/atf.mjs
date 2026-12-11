@@ -29,6 +29,7 @@ import {
   focusesOf,
   holdWithParts,
   partsSaid,
+  repoKey,
 } from '../src/core.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -75,7 +76,8 @@ import { currentPerson, resolvePerson, personName, showPersons } from '../src/pe
 import { recordedContent } from '../src/writes.mjs';
 import { isShared, remoteConfig, openRemote, syncPlan, syncState, pendingOf } from '../src/sync.mjs';
 import { startSync, syncRunning } from '../src/syncd.mjs';
-import { makeWorkspace, repositoriesOf, taskRepositories, workspaceDir, workspaceOf, workspacesOf } from '../src/workspace.mjs';
+import { findClone, makeWorkspace, repoInfo, repositoriesOf, taskRepositories, workspaceDir, workspaceOf, workspacesOf } from '../src/workspace.mjs';
+import { foundRepos, isRepoLink, linkRepo, updateReading } from '../src/repos.mjs';
 import { sharePlan, joinPlan, remoteFromArg } from '../src/share.mjs';
 import { teamEnabled, TEAM_OFF, teamSettings } from '../src/team.mjs';
 import { syncShared, recordedBlob, heldOf, shareAnyway } from '../src/docsync.mjs';
@@ -118,12 +120,22 @@ Setup / plans
   atf plan files [<path> [--version N]]  what coordinators and agents wrote outside the code
                                         and the documents folder (recorded by their harness),
                                         or one of them in full
+  atf plan repo [add <url or clone> [--name N] [--why "…"] | remove <name> | sync | update [<name>]]
+                                        the repositories the plan uses: one clone each on this
+                                        devpod (~/atf/repos, ATF_REPOS_DIR), its checkout to read
+                                        (read-only) linked into the plan's folder, recorded by URL
+                                        for everyone. No subcommand: them, and clones in the
+                                        plan's folder it does not list (made behind ATF's back).
+                                        sync: clone and link the missing ones (another devpod);
+                                        update: their checkouts to the default branch's latest
   atf workspace [<task> [--repo <repository>]… [--branch B] [--base REF] [--path]]
                                         a task's directory: a worktree of each repository on one
                                         branch (atf/<plan>/<task>), in the project folder; its
-                                        agents start there. Without --repo: rebuilds a recorded
-                                        one here (another devpod's task) from your clones and the
-                                        pushed branch. No task: the plan's task directories
+                                        agents start there. Worktrees of the shared clone; a new
+                                        branch from --base (a branch here or on the remote), else
+                                        the default branch, tracking nothing. Without --repo:
+                                        rebuilds a recorded one here (another devpod's task) from
+                                        the pushed branch. No task: the plan's task directories
   atf plan share [--to postgres|dir:<path>]  share this plan with your team ([team] in your
                                         config): its log is the shared plan's beginning
   atf plan join <id> [--dir <folder>] [--from postgres|dir:<path>]
@@ -838,7 +850,7 @@ function renderQuestion(q, state) {
 function renderRepos(repos, { tasksToo = true } = {}) {
   return repos.map((r) => {
     const tasks = r.tasks.map((x) => `${x.task}${x.how === 'changed' ? '' : ' (directory)'}${x.person && VIEW && showPersons(VIEW, meHere()) ? ` ${shown(x.person)}` : ''}${x.branch ? dim(` ⎇ ${x.branch}`) : ''}`).join(', ');
-    return `  ${bold(r.name)}${r.url ? dim(` ${r.url}`) : ''}${tasksToo ? ` · ${tasks}` : ''}${r.here === false ? yellow(' · not on this devpod') : ''}`;
+    return `  ${bold(r.name)}${r.url ? dim(` ${r.url}`) : ''}${tasksToo ? ` · ${tasks || dim('read')}` : ''}${r.why ? dim(` · ${r.why}`) : ''}${r.here === false ? yellow(' · not on this devpod (atf plan repo sync)') : ''}`;
   });
 }
 
@@ -873,7 +885,7 @@ function renderPlan(state) {
   if (state.task_dirs || dirs) L.push('', bold('task directories:') + dim(state.task_dirs ? ' (a task you implement gets one: atf workspace <task> --repo …; its agents start there)' : ' (atf plan update --task-dirs on: for every task implemented)'), dirs || dim('  none yet'));
   // where its tasks worked (docs/team-plans.md, Repositories), here or not
   const repos = repositoriesOf(state, ROOT);
-  if (repos.length) L.push('', bold('repositories:') + dim(' (where its tasks worked: changed, or a task directory with it)'), ...renderRepos(repos));
+  if (repos.length) L.push('', bold('repositories:') + dim(' (the plan\'s: atf plan repo; where its tasks worked: changed, or a task directory with it)'), ...renderRepos(repos));
   const openConflicts = Object.values(state.conflicts ?? {}).filter((c) => c.status === 'open');
   if (openConflicts.length) L.push(yellow(`conflicts: ${openConflicts.map((c) => `${c.id} ${c.item}`).join(', ')}`) + dim(' (changed by two people at once: atf conflict show <C>)'));
   if (state.status_message) L.push('', bold('status: ') + state.status_message);
@@ -1308,6 +1320,92 @@ const commands = {
         );
       })();
     }
+    if (sub === 'repo' || sub === 'repos') {
+      // the repositories the plan uses (docs/team-plans.md, Leaving, putting away, disk): one
+      // clone per repository on this devpod (src/repos.mjs), its checkout to read linked into
+      // the plan's folder; recorded by URL, so everyone (and another devpod) gets them
+      const what = pos.shift() || 'list';
+      const { root, planId, actor } = ctx();
+      const st = loadPlan(root, planId);
+      view(st);
+      const projDir = path.dirname(root);
+      const entries = Object.values(st.repos ?? {});
+      const say = (l) => `  ${l.how === 'linked' || l.how === 'there' ? green('✓') : yellow('!')} ${l.name} ${dim(
+        { linked: `linked: ${l.read}`, there: l.read, clone: 'a clone of yours is here under that name: it stays (task directories use the shared clone)', taken: `the name is taken in ${projDir}: read it in ${l.read}` }[l.how],
+      )}`;
+      if (what === 'add') {
+        const arg = pos[0] ?? die('atf plan repo add <url or a clone of it> [--name <folder>] [--why "…"]');
+        let url = arg;
+        let from = null;
+        // a clone here (a folder with a work tree): its origin; anything else is the URL (a bare repository's path too)
+        const info = fs.existsSync(arg) && !fs.existsSync(path.join(arg, 'HEAD')) ? repoInfo(path.resolve(arg)) ?? die(`not a git repository: ${arg}`) : null;
+        if (info) {
+          if (!info.url) die(`${info.top} has no remote "origin": a plan's repositories are recorded by their URL (git remote add origin …)`);
+          url = info.url;
+          from = info.top;
+        } else from = findClone(projDir, url)[0] ?? null;
+        const key = repoKey(url);
+        const entry = { url, name: FLAGS.name || st.repos?.[key]?.name || path.basename(key) };
+        let l;
+        try {
+          l = linkRepo(projDir, entry, { from });
+        } catch (e) {
+          die(e.message);
+        }
+        if (!st.repos?.[key]) transact(root, planId, actor, () => [{ type: 'plan.repo', data: { url, name: entry.name, ...(FLAGS.why ? { why: String(FLAGS.why) } : {}) } }]);
+        return out({ ok: true, repo: { ...entry, key }, link: l, registered: !st.repos?.[key] }, `${st.repos?.[key] ? 'already the plan’s' : 'the plan’s now'}: ${bold(entry.name)} ${dim(url)}\n${say(l)}`);
+      }
+      if (what === 'remove' || what === 'rm') {
+        const arg = pos[0] ?? die('atf plan repo remove <name or url>');
+        const e = entries.find((x) => x.name === arg || repoKey(x.url) === repoKey(arg)) ?? die(`not one of the plan's repositories: ${arg} (atf plan repo)`);
+        const key = repoKey(e.url);
+        const using = st.order.filter((id) => !['done', 'cancelled', 'failed'].includes(st.tasks[id].status) && (st.tasks[id].workspace?.repos ?? []).some((r) => repoKey(r.url) === key));
+        if (using.length) die(`${e.name} is changed by ${using.join(', ')} (a worktree in their directories): not removed while they are open`);
+        const at = path.join(projDir, e.name);
+        if (isRepoLink(at)) fs.unlinkSync(at);
+        transact(root, planId, actor, () => [{ type: 'plan.repo', data: { url: e.url, name: e.name, removed: true } }]);
+        return out({ ok: true, removed: e }, `${e.name}: no longer the plan’s ${dim('(its shared clone stays on this devpod)')}`);
+      }
+      if (what === 'sync') {
+        // each of the plan's repositories cloned (if missing) and linked here: after joining, on another devpod
+        const links = [];
+        const failed = [];
+        for (const e of entries) {
+          try {
+            links.push(linkRepo(projDir, e, { from: findClone(projDir, e.url)[0] ?? null }));
+          } catch (err) {
+            failed.push({ name: e.name, url: e.url, error: err.message });
+          }
+        }
+        return out({ ok: !failed.length, links, failed }, [...links.map(say), ...failed.map((f) => `  ${red('✗')} ${f.name} ${dim(f.error)}`)].join('\n') || dim('the plan lists no repositories (atf plan repo add <url>)'));
+      }
+      if (what === 'update') {
+        const list = pos[0] ? [entries.find((x) => x.name === pos[0] || repoKey(x.url) === repoKey(pos[0])) ?? die(`not one of the plan's repositories: ${pos[0]}`)] : entries;
+        const done = [];
+        for (const e of list) {
+          try {
+            done.push({ name: e.name, ...updateReading(e.url) });
+          } catch (err) {
+            done.push({ name: e.name, error: err.message });
+          }
+        }
+        return out({ ok: done.every((d) => !d.error), updated: done }, done.map((d) => (d.error ? `  ${red('✗')} ${d.name} ${dim(d.error)}` : `  ${green('✓')} ${d.name} ${dim(d.from === d.to ? `at ${d.to}, the latest` : `${d.from} → ${d.to}`)}`)).join('\n') || dim('no repositories'));
+      }
+      if (what !== 'list') die(`atf plan repo [list|add|remove|sync|update]: not ${what}`);
+      const found = foundRepos(projDir, st);
+      const rows = entries.map((e) => {
+        const at = path.join(projDir, e.name);
+        const here = isRepoLink(at) ? 'linked' : fs.existsSync(path.join(at, '.git')) ? 'clone' : 'missing';
+        return { ...e, key: repoKey(e.url), here };
+      });
+      return out(
+        { repos: rows, found },
+        [
+          ...rows.map((r) => `  ${r.here === 'missing' ? yellow('○') : green('●')} ${bold(r.name)} ${dim(r.url)}${r.why ? dim(` · ${r.why}`) : ''}${r.here === 'missing' ? yellow(' not here: atf plan repo sync') : ''}`),
+          ...found.map((f) => `  ${yellow('?')} ${f.name} ${dim(`${f.at}: cloned here, not the plan's (atf plan repo add ${path.relative(process.cwd(), f.at) || '.'})`)}`),
+        ].join('\n') || dim('the plan lists no repositories (atf plan repo add <url or a clone>)'),
+      );
+    }
     if (sub === 'join') {
       // a shared plan, here: in --dir (a project), else a new project in your projects folder
       const id = pos[0] ?? die('atf plan join <plan id> [--dir <folder>] [--from dir:<path>]');
@@ -1318,6 +1416,18 @@ const commands = {
         } catch (e) {
           die(e.message);
         }
+        // its repositories: cloned here if missing, their checkouts to read linked into its folder
+        const repos = [];
+        try {
+          for (const e of Object.values(loadPlan(path.join(r.dir, '.atf'), id).repos ?? {}))
+            try {
+              repos.push(linkRepo(r.dir, e));
+            } catch (err) {
+              repos.push({ name: e.name, how: 'failed', error: err.message });
+            }
+        } catch {}
+        r.repos = repos;
+        if (repos.some((x) => x.how === 'failed')) r.note = `some of its repositories could not be cloned: ${repos.filter((x) => x.how === 'failed').map((x) => `${x.name} (${x.error})`).join('; ')}; atf plan repo sync tries again`;
         return out({ ok: true, plan: id, ...r }, `joined ${bold(r.title)} (${id}): ${r.events} events, in ${r.dir}\n${dim(`cd ${r.dir}; the sync process keeps it current (atf sync, or atf-web / atf-sessions start)`)}`);
       })();
     }
@@ -1615,7 +1725,7 @@ const commands = {
       [
         `${bold(id)} ${r.dir} ${dim(`branch ${r.record.branch}`)}`,
         ...r.made.map((m) => `  ${green('✓')} ${m.name} ${dim(m.how)}`),
-        ...r.missing.map((m) => `  ${yellow('✗')} ${m.name} ${dim(`no clone of ${m.url} in ${path.dirname(root)}: clone it there, or atf workspace ${id} --repo <your clone>`)}`),
+        ...r.missing.map((m) => `  ${yellow('✗')} ${m.name} ${dim(`${m.url} could not be cloned (${m.error ?? "no access"}): check you can reach it, or atf workspace ${id} --repo <a clone of it>`)}`),
         dim(`agents for ${id} and its subtasks start here`),
       ].join('\n'),
     );
