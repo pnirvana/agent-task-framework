@@ -26,16 +26,18 @@
 .fx-pane.edge-t { border-top: 1px solid var(--line); }
 .fx-pane.on > .fx-tabs { box-shadow: inset 0 2px 0 var(--accent); }
 .fx-pane:not(.on) .fx-tab.on { box-shadow: inset 0 -2px 0 var(--surface2); }
-.fx-tabs .grow { flex: 1; }
-.fx-pbtns { display: flex; align-items: center; gap: 2px; padding: 0 6px; flex: none; position: sticky; right: 0; background: var(--mantle); }
+.fx-pbtns { display: flex; align-items: center; gap: 2px; padding: 0 6px; flex: none; border-left: 1px solid var(--line); }
 .fx-pbtns .icon { background: none; border: 0; color: var(--overlay1); padding: 2px 5px; cursor: pointer; font-size: 13px; }
 .fx-pbtns .icon:hover { color: var(--fg); }
 .fx-split { position: absolute; z-index: 2; }
 .fx-split.row { width: 7px; margin-left: -3px; cursor: col-resize; }
 .fx-split.col { height: 7px; margin-top: -3px; cursor: row-resize; }
-.fx-split:hover { background: color-mix(in srgb, var(--accent) 40%, transparent); }
-.fx-tabs { display: flex; gap: 1px; flex: none; overflow-x: auto; background: var(--mantle); border-bottom: 1px solid var(--line); min-height: 30px; }
-.fx-tab { display: inline-flex; align-items: center; gap: 6px; padding: 5px 6px 5px 12px; font-size: 12.5px; color: var(--subtext0); cursor: pointer; white-space: nowrap; }
+.fx-split:hover, .fx-split.drag { background: color-mix(in srgb, var(--accent) 40%, transparent); }
+.fx-main:has(.fx-split.drag) { user-select: none; }
+.fx-tabs { display: flex; flex: none; overflow: hidden; background: var(--mantle); border-bottom: 1px solid var(--line); min-height: 30px; }
+.fx-tabl { position: relative; display: flex; gap: 1px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.fx-tabl::-webkit-scrollbar { display: none; }
+.fx-tab { display: inline-flex; flex: none; align-items: center; gap: 6px; padding: 5px 6px 5px 12px; font-size: 12.5px; color: var(--subtext0); cursor: pointer; white-space: nowrap; }
 .fx-tab.on { background: var(--base); color: var(--fg); box-shadow: inset 0 -2px 0 var(--accent); }
 .fx-tab .x { background: none; border: 0; color: var(--overlay1); padding: 0 4px; }
 .fx-tab .x:hover { color: var(--fg); }
@@ -153,3 +155,11 @@ body.fx-resizing, body.fx-resizing * { cursor: col-resize !important; user-selec
 .fx-image img { max-width: 100%; max-height: calc(100vh - 260px); object-fit: contain; image-rendering: auto; background: repeating-conic-gradient(#d9d9d9 0 25%, #f4f4f4 0 50%) 0 0 / 16px 16px; /* a light checkerboard, as image viewers have: most images are made for a light page */ box-shadow: 0 0 0 1px var(--line); }
 .fx-image.actual { justify-content: flex-start; cursor: zoom-out; }
 .fx-image.actual img { max-width: none; max-height: none; }
+/* a file dragged onto a pane: where it goes (its tabs: before the tab marked; an edge: a new pane there) */
+.fx-drop { position: absolute; z-index: 4; pointer-events: none; background: color-mix(in srgb, var(--accent) 22%, transparent); border: 2px solid var(--accent); border-radius: 3px; }
+.fx-drop[data-zone="middle"] { inset: 0; }
+.fx-drop[data-zone="left"] { left: 0; top: 0; bottom: 0; width: 50%; }
+.fx-drop[data-zone="right"] { right: 0; top: 0; bottom: 0; width: 50%; }
+.fx-drop[data-zone="up"] { left: 0; right: 0; top: 0; height: 50%; }
+.fx-drop[data-zone="down"] { left: 0; right: 0; bottom: 0; height: 50%; }
+.fx-tab.drop { box-shadow: inset 2px 0 0 var(--yellow); }

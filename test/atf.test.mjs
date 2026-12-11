@@ -5829,6 +5829,28 @@ test('Files (adapters/web/workspaces/files): panes, each with its tabs; split, c
   // a new id never repeats a kept one
   const again = Px.split(back, back.focus, 'right');
   assert.ok(!Px.paneIds(K.root).includes(again));
+  // dragging a file: into another pane's tabs (before one), out of its own (its last: the pane goes)
+  const M = Px.freshLayout(['a', 'b']);
+  const q2 = Px.split(M, 'p1', 'right', 'c');
+  assert.deepEqual(M.panes[q2], { tabs: ['c'], tab: 'c' });
+  assert.equal(Px.moveTab(M, 'a', 'p1', q2, 'tabs', 'c'), q2);
+  assert.deepEqual([M.panes.p1, M.panes[q2], M.focus], [{ tabs: ['b'], tab: 'b' }, { tabs: ['a', 'c'], tab: 'a' }, q2]);
+  // among its own tabs: reordered
+  assert.equal(Px.moveTab(M, 'c', q2, q2, 'tabs', 'a'), q2);
+  assert.deepEqual(M.panes[q2].tabs, ['c', 'a']);
+  // onto an edge: a new pane on that side (left: before it), the file in it
+  const q3 = Px.moveTab(M, 'b', 'p1', q2, 'left');
+  assert.deepEqual([Px.paneIds(M.root), M.panes[q3]], [[q3, q2], { tabs: ['b'], tab: 'b' }], 'p1 lost its last tab: gone');
+  // up: above
+  const q4 = Px.moveTab(M, 'a', q2, q2, 'up');
+  assert.deepEqual([Px.paneIds(M.root), M.panes[q2].tabs, M.panes[q4].tabs], [[q3, q4, q2], ['c'], ['a']]);
+  // its own pane's edge with its only file: nothing changes
+  assert.equal(Px.moveTab(M, 'c', q2, q2, 'right'), q2);
+  assert.deepEqual(Px.paneIds(M.root), [q3, q4, q2]);
+  // from the tree (no pane): opened there, nothing leaves
+  assert.equal(Px.moveTab(M, 'd', null, q3, 'tabs'), q3);
+  assert.deepEqual(M.panes[q3].tabs, ['b', 'd']);
+  assert.equal(Px.moveTab(M, 'zz', q2, q3, 'tabs'), null, 'a file not in the pane it comes from');
 });
 
 test('Shells (adapters/web/workspaces/shells): the layout of spaces, tabs and panes; the prefix key', async () => {

@@ -221,7 +221,9 @@ leave it in each.
   its own tabs; a file from the tree opens in the pane you were in last. `ctrl+b h j k l`
   (or arrows) goes to the pane beside, `ctrl+b z` zooms one (again: back), `ctrl+b x` closes
   it (its last tab closed closes it too); drag a border to resize it, a double click evens
-  it. Kept per project or folder, in this browser.
+  it. A file's tab dragged onto another pane moves it there: onto its tabs (before the one
+  marked) or its middle, or near an edge for a new pane on that side (a pane left without
+  tabs closes); a file dragged from the tree opens where it is dropped. Kept per project or folder, in this browser.
 - **Shells:** terminals arranged as in herdr ([docs/shells-design.md](../../docs/shells-design.md)):
   spaces on the left, tabs along the top, panes in a tab, a terminal in each. The **Agents**
   space comes first and stays: the cockpit's terminals laid out for you, a tab per plan (its
