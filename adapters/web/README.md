@@ -218,9 +218,8 @@ leave it in each.
   Workspace: Files): the same tree, viewer, download, upload, delete, editor and shells,
   without the plans' marks and the coordinator. **Panes:** the view splits right or down
   (◫ ⬓ on a pane's tabs, or the prefix as in Shells: `ctrl+b v`, `ctrl+b -`), each pane with
-  its own tabs; a file from the tree opens in the pane you were in last. `ctrl+h j k l` (as
-  in Neovim; the tree is left of the panes) or `ctrl+b h j k l` (or arrows) goes to the pane
-  beside, `ctrl+b z` zooms one (again: back), `ctrl+b x` closes
+  its own tabs; a file from the tree opens in the pane you were in last. `ctrl+b h j k l`
+  (or arrows) goes to the pane beside, `ctrl+b z` zooms one (again: back), `ctrl+b x` closes
   it (its last tab closed closes it too); drag a border to resize it, a double click evens
   it. Kept per project or folder, in this browser.
 - **Shells:** terminals arranged as in herdr ([docs/shells-design.md](../../docs/shells-design.md)):

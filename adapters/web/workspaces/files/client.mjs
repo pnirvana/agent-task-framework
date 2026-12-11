@@ -1678,30 +1678,6 @@ export default function mount(host, atf) {
     for (const [k, d] of [['h', 'left'], ['j', 'down'], ['k', 'up'], ['l', 'right'], ['ArrowLeft', 'left'], ['ArrowDown', 'down'], ['ArrowUp', 'up'], ['ArrowRight', 'right']])
       atf.prefixKey(k, `Files: the pane ${{ left: 'left', down: 'below', up: 'above', right: 'right' }[d]}`, () => movePane(d));
   }
-  // ctrl+h j k l: the pane beside, as in Neovim; the tree is left of the panes (ctrl+h from the
-  // leftmost pane, ctrl+l back). Taken only where there is somewhere to go, so ctrl+k stays the
-  // search elsewhere (on Linux and Windows its key). Not in fields, terminals, dialogs.
-  document.addEventListener(
-    'keydown',
-    (e) => {
-      if (!host.offsetParent || !e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
-      const dir = { KeyH: 'left', KeyJ: 'down', KeyK: 'up', KeyL: 'right' }[e.code] ?? { h: 'left', j: 'down', k: 'up', l: 'right' }[e.key];
-      const t = e.target;
-      if (!dir || t.closest?.('.xterm, dialog, #palette') || /^(TEXTAREA|INPUT|SELECT)$/.test(t.tagName)) return;
-      let go = null;
-      if (side.contains(t)) {
-        if (dir === 'right') go = () => focusPane(S.L.focus, { focusView: true });
-      } else if (main.contains(t) || t === document.body) {
-        if (Px.neighbour(S.L, S.L.focus, dir)) go = () => movePane(dir);
-        else if (dir === 'left' && !fx.classList.contains('noside')) go = () => (tree.focus(), S.sel ? select(S.sel) : select(firstRow()?.path));
-      }
-      if (!go) return;
-      e.preventDefault();
-      e.stopPropagation();
-      go();
-    },
-    true,
-  );
   atf.key('e', 'Files: the explorer (the file tree)', () => (showSide(), tree.focus(), S.sel ? select(S.sel) : select(firstRow()?.path)));
   atf.command({ label: 'Files: copy the full path of the file shown', words: 'copy path file absolute', run: () => curTab() && copyPath(curTab()) });
   atf.command({ label: 'Files: copy the full path of the row selected in the tree', words: 'copy path folder directory file absolute', run: () => S.sel && copyPath(S.sel) });
