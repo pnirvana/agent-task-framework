@@ -656,6 +656,7 @@ const refreshTab = (v) => (drawer.refresh((x) => x.key === v.key), peek.refresh(
 // (docs/workspaces-design.md) the cockpit is the first; a workspace plugin gets `atf`:
 const wsCommands = []; // search commands workspaces added: {ws, label, run, key?, words?}
 const wsKeys = []; // keys workspaces bound: {ws, key, label, run} (in that workspace only)
+const wsPrefixKeys = []; // keys after the prefix workspaces bound: {ws, key, label, run} (on its page)
 const wsContext = new Map(); // workspace -> fn() -> {plan?: key}: what it shows (g, the coordinator of that plan)
 const editedFrom = new Map(); // an editor's session -> the session shown before it opened
 const wsPanels = [];
@@ -670,7 +671,7 @@ const ws = createWorkspaces({
   onNeeds: () => (ws.needsOpen() || peek.close(), $('#needs-peek').classList.remove('alone'), store.set('needsOpen', ws.needsOpen()), renderRail()),
   // a workspace switched off: its keys, commands, panels and context go
   forget: (n) => {
-    for (const arr of [wsKeys, wsCommands, wsPanels, wsSettingsFns]) for (let i = arr.length - 1; i >= 0; i--) if (arr[i].ws === n) arr.splice(i, 1);
+    for (const arr of [wsKeys, wsPrefixKeys, wsCommands, wsPanels, wsSettingsFns]) for (let i = arr.length - 1; i >= 0; i--) if (arr[i].ws === n) arr.splice(i, 1);
     wsContext.delete(n);
     wsKeyHooks.delete(n);
     renderRail();
@@ -781,6 +782,14 @@ const ws = createWorkspaces({
     key: (key, label, run) => {
       if (typeof key !== 'string' || key.length !== 1 || FRAME_KEYS.has(key) || typeof run !== 'function') return console.warn(`atf: workspace ${name}: the key ${JSON.stringify(key)} is not one it can take`);
       wsKeys.push({ ws: name, key, label: String(label || key), run });
+    },
+    // a key after the frame's prefix (ctrl+b unless changed), on its page (a field or a
+    // terminal of the panel do not count): a character or a key's name (ArrowLeft)
+    // the prefix key's text (ctrl+b unless changed: [web] prefix); a change: the 'settings' event
+    prefix: () => prefix.text,
+    prefixKey: (key, label, run) => {
+      if (typeof key !== 'string' || !key || typeof run !== 'function') return console.warn(`atf: workspace ${name}: the prefix key ${JSON.stringify(key)} is not one it can take`);
+      wsPrefixKeys.push({ ws: name, key, label: String(label || key), run });
     },
     // ---- terminals in the workspace's own area (docs/shells-design.md §5)
     // the terminals the panel lists, grouped as it groups them
@@ -1002,7 +1011,7 @@ const terms = createTerms({
     const w = terms.hostOf(id)?.closest?.('#ws-host > .ws')?.dataset.ws;
     const fn = w && wsKeyHooks.get(w);
     if (fn) return fn(e, id) === true;
-    return !w && framePrefix(e); // the terminal panel: the prefix (prefix z)
+    return !w && framePrefix(e, true); // the terminal panel: the prefix (prefix z)
   },
   onFocus: (id) => {
     if (!id) return;
@@ -2835,6 +2844,11 @@ function paletteItems(wide = false) {
     const at = k.ws === ws.current();
     out.push({ kind: 'key', ws: k.ws, rank: at ? 0 : 2, icon: '⌨', label: k.label, detail: at ? `${w?.title ?? k.ws} (here)` : `${w?.title ?? k.ws} (that workspace)`, key: k.key, run: () => (ws.current() !== k.ws ? ws.switchTo(k.ws).then(k.run) : k.run()) });
   }
+  for (const k of wsPrefixKeys) {
+    const w = ws.list().find((x) => x.name === k.ws);
+    const at = k.ws === ws.current();
+    out.push({ kind: 'key', ws: k.ws, rank: at ? 0 : 2, icon: '⌨', label: k.label, detail: at ? `${w?.title ?? k.ws} (here)` : `${w?.title ?? k.ws} (that workspace)`, key: `${prefix.text} ${k.key}`, run: () => (ws.current() !== k.ws ? ws.switchTo(k.ws).then(k.run) : k.run()) });
+  }
   for (const [section, rows] of HELP) {
     if (section === 'Mouse') continue;
     for (const [k, what, words] of rows) {
@@ -3194,15 +3208,16 @@ function toggleTermsMax() {
 }
 $('#term-max').onclick = () => toggleTermsMax();
 
-// The prefix (Shells' setting, one for the page: ctrl+b unless changed), then a key, in the
-// terminal panel and on the page: z the terminal taller / back. Twice: the terminal gets it.
+// The prefix ([web] prefix, one for the page: ctrl+b unless changed), then a key, in the
+// terminal panel and on the page: z the terminal taller / back, a workspace's (atf.prefixKey;
+// Shells takes it itself, atf.prefix). Twice: the terminal gets it.
 const PREFIX0 = 'ctrl+b';
 let prefix = { text: PREFIX0, key: parseKey(PREFIX0) };
 let prefixWaits = false;
-async function readPrefix() {
-  const s = await api(`ws-settings?${q({ name: 'shells' })}`).then((r) => r.settings, () => null);
-  const k = parseKey(s?.prefix);
-  prefix = k ? { text: s.prefix, key: k } : { text: PREFIX0, key: parseKey(PREFIX0) };
+function readPrefix(text = document.body.dataset.prefix) {
+  const k = parseKey(text);
+  if (text && !k) toast(`the prefix “${text}” is not a key with ctrl, alt or cmd: ctrl+b instead`, true);
+  prefix = k ? { text: String(text).trim().toLowerCase(), key: k } : { text: PREFIX0, key: parseKey(PREFIX0) };
   $('#term-max').title = `terminal taller / back (${prefix.text} z)`;
 }
 function prefixWaiting(on) {
@@ -3210,15 +3225,26 @@ function prefixWaiting(on) {
   $('#term-prefix').textContent = on ? `${prefix.text} …` : '';
   $('#term-prefix').classList.toggle('on', on);
 }
-/** A key for the frame's prefix: true if it took it. */
-function framePrefix(e) {
+/**
+ * A key for the frame's prefix: true if it took it. On the page, the workspace's prefix keys
+ * (atf.prefixKey) come first; in the terminal panel, the frame's (z).
+ */
+function framePrefix(e, inTerminal = false) {
   if (e.type !== 'keydown') return false;
   if (['Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'CapsLock'].includes(e.key)) return prefixWaits;
   if (prefixWaits) {
     prefixWaiting(false);
     if (keyMatches(e, prefix.key)) return false; // twice: the terminal gets it
-    if (e.key === 'z') toggleTermsMax();
-    else if (e.key !== 'Escape') toast(`${prefix.text} ${e.key}: not a key here (${prefix.text} z: the terminal taller; the rest are Shells')`, true);
+    const k = e.shiftKey && /^[a-z]$/.test(e.key) ? e.key.toUpperCase() : e.key;
+    const wk = !inTerminal && wsPrefixKeys.find((x) => x.ws === ws.current() && x.key === k);
+    if (wk) {
+      try {
+        wk.run();
+      } catch (err) {
+        console.warn(`atf: workspace ${wk.ws} failed on ${prefix.text} ${k}`, err);
+      }
+    } else if (k === 'z') toggleTermsMax();
+    else if (k !== 'Escape') toast(`${prefix.text} ${k}: not a key here (${prefix.text} z: the terminal taller${wsPrefixKeys.some((x) => x.ws === ws.current()) ? '; this workspace’s: ? lists them' : ''})`, true);
     return true;
   }
   if (!keyMatches(e, prefix.key)) return false;
@@ -3226,6 +3252,18 @@ function framePrefix(e) {
   return true;
 }
 readPrefix();
+// on the page, where the workspace takes no keys itself (atf.onKey: Shells'): before anything
+// else (a workspace's view with j k of its own would take the key after the prefix); in a
+// terminal: terms' onKey
+document.addEventListener(
+  'keydown',
+  (e) => {
+    if (wsKeyHooks.get(ws.current()) && ws.current() !== 'cockpit') return;
+    if (e.target.closest?.('.xterm, dialog, #palette') || ['TEXTAREA', 'INPUT', 'SELECT'].includes(e.target.tagName) || !$('#palette').hidden) return;
+    if (framePrefix(e)) e.preventDefault(), e.stopPropagation();
+  },
+  true,
+);
 addEventListener('resize', () => terms.refit());
 
 // ---------------------------------------------------------------- keys
@@ -3241,7 +3279,7 @@ const HELP = [
     ['alt+1 … 9', 'Open a coordinator’s terminal, in the order of the plans', 'go to jump switch show coordinator chat talk'],
     ['C', 'Open the coordinator of the plan you are at (the details’, else the one in focus, else the terminal’s); g too when no details are open', 'go to jump switch show coordinator terminal chat talk'],
     ['ctrl+`', 'Hide / show the terminal', 'toggle open close terminal panel console'],
-    ['prefix z', 'Make the terminal taller (over the panels above it), or back (⤢ in its header; shows a hidden one). The prefix is Shells’ (ctrl+b unless changed); twice: the terminal gets it', 'expand maximize enlarge bigger taller full zoom terminal panel console more room ctrl+b'],
+    ['prefix z', 'Make the terminal taller (over the panels above it), or back (⤢ in its header; shows a hidden one). The prefix: ctrl+b unless changed (Settings › The web UI); twice: the terminal gets it', 'expand maximize enlarge bigger taller full zoom terminal panel console more room ctrl+b'],
     ['ctrl+shift+`', 'Open a new shell (in the shown plan’s project, else your home folder)', 'new create start terminal console shell bash zsh'],
     ['alt+shift+1 … 4', 'Hide / show Plans, Needs you, Your tasks, the terminal (or the rail on the left)', 'toggle open close panel sidebar'],
     ['ctrl+]', 'Leave a terminal (the page has the keys again)', 'exit unfocus escape back detach'],
@@ -3285,7 +3323,10 @@ function help() {
   d.replaceChildren(...[
     h('h2', { style: 'margin:0 0 6px;font-size:16px' }, 'Agent Task Framework'),
     h('p', { class: 'dim', style: 'margin:0' }, 'Agents keep running when you close this page.'),
-    wsKeys.some((k) => k.ws === ws.current()) && [h('h3', {}, `${ws.list().find((w) => w.name === ws.current())?.title ?? ws.current()} (this workspace)`), h('table', {}, wsKeys.filter((k) => k.ws === ws.current()).map((k) => h('tr', {}, h('td', {}, h('kbd', {}, k.key)), h('td', {}, k.label))))],
+    [...wsKeys, ...wsPrefixKeys].some((k) => k.ws === ws.current()) && [
+      h('h3', {}, `${ws.list().find((w) => w.name === ws.current())?.title ?? ws.current()} (this workspace)`),
+      h('table', {}, [...wsKeys.filter((k) => k.ws === ws.current()).map((k) => [k.key, k.label]), ...wsPrefixKeys.filter((k) => k.ws === ws.current()).map((k) => [`${prefix.text} ${k.key}`, k.label])].map(([k, v]) => h('tr', {}, h('td', {}, h('kbd', {}, k)), h('td', {}, v)))),
+    ],
     HELP.flatMap(([title, rows]) => [h('h3', {}, title), h('table', {}, rows.map(([k, v]) => h('tr', {}, h('td', {}, h('kbd', {}, k)), h('td', {}, v))))]),
     h('form', { method: 'dialog', style: 'margin-top:14px' }, h('button', { class: 'btn' }, 'Close')),
   ].flat(Infinity).filter(Boolean));
@@ -3321,8 +3362,6 @@ document.addEventListener('keydown', (e) => {
       console.warn('atf: a workspace key hook failed', err);
     }
   }
-  // the frame's prefix (prefix z) where the workspace takes no keys; in a terminal: terms' onKey
-  if (!(hook && ws.current() !== 'cockpit') && !e.target.closest?.('.xterm, dialog, #palette') && !['TEXTAREA', 'INPUT', 'SELECT'].includes(e.target.tagName) && $('#palette').hidden && framePrefix(e)) return e.preventDefault(), e.stopPropagation();
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') return e.preventDefault(), palette();
   if (e.ctrlKey && e.shiftKey && e.code === 'Backquote') return e.preventDefault(), newShell(drawer.current() ? planByKey(drawer.current().pk) : null);
   if (e.ctrlKey && (e.key === '`' || e.code === 'Backquote')) return e.preventDefault(), ws.solo() || toggleTerminals();
@@ -3429,8 +3468,17 @@ initSettings({
   setLook,
   openScope: (scope, root) => openSettings(scope, root),
   workspacesChanged: () => ws.load(),
+  // the prefix changed: the frame's, and the workspaces' (their settings event: Shells reads it again)
+  prefixChanged: (v) => {
+    readPrefix(v || PREFIX0);
+    for (const x of wsSettingsFns)
+      try {
+        x.fn();
+      } catch (e) {
+        console.warn(`atf: workspace ${x.ws} failed on the prefix`, e);
+      }
+  },
   workspaceSettingsChanged: (n) => {
-    if (n === 'shells') readPrefix();
     for (const x of wsSettingsFns.filter((x) => x.ws === n))
       try {
         x.fn();

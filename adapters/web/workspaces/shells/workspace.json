@@ -6,13 +6,6 @@
   "terminals": true,
   "settings": [
     {
-      "key": "prefix",
-      "type": "text",
-      "default": "ctrl+b",
-      "label": "Prefix key",
-      "help": "Pressed before a key of Shells (ctrl+b v splits a pane), as in herdr: ctrl, alt, shift or cmd with a key, e.g. ctrl+b, ctrl+s, alt+a. Pressed twice, the terminal gets it. The cockpit's terminal panel takes it too (prefix z: the terminal taller)."
-    },
-    {
       "key": "new_pane_folder",
       "type": "choice",
       "choices": ["follow", "home"],
