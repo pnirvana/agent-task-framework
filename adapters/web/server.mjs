@@ -81,7 +81,7 @@ import { startStats } from './stats.mjs';
 import { recordedContent } from '../../src/writes.mjs';
 import { isShared, openRemote, pendingOf, remoteConfig, syncState } from '../../src/sync.mjs';
 import { recordedBlob } from '../../src/docsync.mjs';
-import { currentPerson, personName, showPersons } from '../../src/person.mjs';
+import { currentPerson, forgetPerson, personName, personNames, showPersons } from '../../src/person.mjs';
 import { remoteFromArg } from '../../src/share.mjs';
 import { syncRunning } from '../../src/syncd.mjs';
 import { repositoriesOf, workspacesOf } from '../../src/workspace.mjs';
@@ -280,13 +280,13 @@ export function sharedSummary(events) {
   return {
     goal: st.goal || null,
     status: st.status ?? null,
-    people: [...people].map((e) => ({ email: e, name: personName(e) })),
-    tasks: top.map((t) => ({ id: t.id, title: t.title, status: statusOf(t), holder: t.holder ? personName(t.holder) : null })),
+    people: [...people].map((e) => ({ email: e, name: personName(e, null, undefined, st.names ?? {}) })),
+    tasks: top.map((t) => ({ id: t.id, title: t.title, status: statusOf(t), holder: t.holder ? personName(t.holder, null, undefined, st.names ?? {}) : null })),
     done: leaves.filter((t) => t.status === 'done').length,
     total: leaves.filter((t) => t.status !== 'cancelled').length,
     questions: Object.values(st.fquestions ?? {})
       .filter((q) => q.status === 'open')
-      .map((q) => ({ id: q.id, message: q.message, for: q.for ? personName(q.for) : null })),
+      .map((q) => ({ id: q.id, message: q.message, for: q.for ? personName(q.for, null, undefined, st.names ?? {}) : null })),
     docs: [...docs.keys()].sort(),
   };
 }
@@ -535,7 +535,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     for (const t of Object.values(st.tasks ?? {})) for (const k of ['owner_person', 'reviewer_person', 'blocked_person', 'holder']) if (t[k]) emails.add(t[k]);
     for (const c of Object.values(st.conflicts ?? {})) for (const p of c.persons ?? []) emails.add(p);
     if (me?.email) emails.add(me.email);
-    const names = Object.fromEntries([...emails].map((e) => [e, personName(e, me)]));
+    const names = personNames(emails, me, st.names ?? {});
     const cfg = isShared(root, id) ? remoteConfig(root, id) : null;
     let shared = null;
     if (cfg) {
@@ -1227,6 +1227,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
           const changes = b.changes.map((c) => ({ path: c.path, value: checkChange(b.scope, c, { themes: themeIds(), extra: wsDecls(b.scope) }) }));
           writeConfigFile(cur.dir, applyChanges(cur.data, changes), 'config', cur.exists ? '' : `# ${SCOPES[b.scope].label}: written by the cockpit's settings (atf config shows the files in use)\n\n`);
         }
+        forgetPerson(); // your name, your email: from now on
         log(`settings: ${b.scope}${root ? ` (${path.dirname(root)})` : ''} changed`);
         return json(res, 200, settingsView(b.scope, root));
       }
@@ -1283,7 +1284,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
               try {
                 summary = sharedSummary(await remote.pull(p.plan, 0));
               } catch {}
-              return { ...p, by: p.by ? personName(p.by) : null, here: here.get(p.plan)?.dir ?? null, hereRoot: here.get(p.plan)?.root ?? null, summary };
+              return { ...p, by: p.by ? (summary?.people.find((x) => x.email === String(p.by).toLowerCase())?.name ?? personName(p.by)) : null, here: here.get(p.plan)?.dir ?? null, hereRoot: here.get(p.plan)?.root ?? null, summary };
             }),
           );
           return json(res, 200, { ok: true, source: remoteLabel(remote), plans });

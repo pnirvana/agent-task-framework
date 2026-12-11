@@ -6,8 +6,12 @@
 // else [person] in your ATF config (~/.config/atf/config.toml). Neither: ATF does not
 // write, and says how to set it.
 //
-// Short names for other people (`--for greg`): [people] in your config, greg = "greg@…",
-// until a shared store holds the team's.
+// Your name, as others see it: [person] name in your config (Settings › You › Your name),
+// else the first word of git's user.name. It goes with your events (actor.name), so everyone
+// sees it; the plan keeps the latest each person wrote (plan.names).
+//
+// Short names for other people (`--for greg`): [people] in your config, greg = "greg@…": on
+// your screen they win over the name a person chose.
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { readConfigFile } from './toml.mjs';
@@ -38,18 +42,32 @@ export function currentPerson(root = process.cwd()) {
   const dir = path.basename(root) === '.atf' ? path.dirname(root) : root;
   if (cache.has(dir)) return cache.get(dir);
   let p = null;
+  const c = userConfig().person ?? {};
   const email = git(dir, 'user.email');
   if (email) p = { email: email.toLowerCase(), name: git(dir, 'user.name') ?? null, source: 'git' };
-  else {
-    const c = userConfig().person ?? {};
-    if (typeof c.email === 'string' && c.email.includes('@')) p = { email: c.email.trim().toLowerCase(), name: typeof c.name === 'string' ? c.name : null, source: 'config' };
-  }
+  else if (typeof c.email === 'string' && c.email.includes('@')) p = { email: c.email.trim().toLowerCase(), name: null, source: 'config' };
+  // the name you chose is yours: when [person] names no email, or yours
+  const mine = typeof c.email !== 'string' || !c.email.trim() || c.email.trim().toLowerCase() === p?.email;
+  if (p) p.shown = shownName(mine ? c.name : null, p.name);
   cache.set(dir, p);
   return p;
 }
 
+/**
+ * The name others see for you: the one you chose (Settings › You › Your name), as written, else
+ * the first word of your full name (git's user.name), lowercase like an email's (tom/w1). Short
+ * (32), one line; null: none (your email's part before the @ is shown).
+ */
+export function shownName(chosen, full = null) {
+  const clean = (s) => (typeof s === 'string' ? s.replace(/\s+/g, ' ').trim().slice(0, 32) : '');
+  return clean(chosen) || clean(full).split(' ')[0].toLowerCase() || null;
+}
+
+/** Your settings changed (atf-web's Settings): who you are, read again. */
+export const forgetPerson = () => cache.clear();
+
 export const NO_PERSON =
-  'ATF records who did what, and does not know who you are: set your email for git (git config --global user.email "you@…"; user.name too), or in ~/.config/atf/config.toml:\n  [person]\n  email = "you@…"\n  name = "Your Name"';
+  'ATF records who did what, and does not know who you are: set your email for git (git config --global user.email "you@…"; user.name too), or in ~/.config/atf/config.toml:\n  [person]\n  email = "you@…"\n  name = "Tom"  # the name others see';
 
 /** Short names you gave others: {greg: 'greg@…'} ([people] in your config). */
 export function knownPeople() {
@@ -84,12 +102,29 @@ export const itemForMe = (it, me) => forMe(it.for, me) && !(it.for === HUMAN && 
  * How to show a person: the short name you gave them, else (you) your git name's first
  * word, else the email's local part. Lowercase, as agent names are.
  */
-export function personName(email, me = null, people = knownPeople()) {
+export function personName(email, me = null, people = knownPeople(), chosen = {}) {
   if (!email) return null;
+  // your short name for them ([people]), the name they chose (the plan's), yours, the email
   const short = Object.entries(people).find(([, v]) => v === email)?.[0];
   if (short) return short;
-  if (me?.email === email && me.name) return me.name.split(/\s+/)[0].toLowerCase();
+  if (me?.email === email && me.shown) return me.shown;
+  if (chosen[email]) return chosen[email];
   return String(email).split('@')[0].toLowerCase();
+}
+
+/**
+ * Names for a plan's people ({email: name}, personName): two the same (two Toms) both get
+ * their email's part before the @ (tom (tom.b)).
+ */
+export function personNames(emails, me = null, chosen = {}, people = knownPeople()) {
+  const out = Object.fromEntries([...emails].map((e) => [e, personName(e, me, people, chosen)]));
+  const count = {};
+  for (const n of Object.values(out)) count[n.toLowerCase()] = (count[n.toLowerCase()] ?? 0) + 1;
+  for (const [e, n] of Object.entries(out)) {
+    const local = String(e).split('@')[0].toLowerCase();
+    if (count[n.toLowerCase()] > 1 && n.toLowerCase() !== local) out[e] = `${n} (${local})`;
+  }
+  return out;
 }
 
 /**

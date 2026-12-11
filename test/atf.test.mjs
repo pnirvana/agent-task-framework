@@ -4467,6 +4467,13 @@ test('fold: plan questions, links both ways, a question nobody asked', () => {
   assert.equal(s.tasks.T1.team, true);
 });
 
+test('people: two with the same name are told apart; a short name you gave wins', async () => {
+  const { personNames } = await import('../src/person.mjs');
+  const names = personNames(['tom@a.test', 'tom.b@a.test', 'lea@a.test'], null, { 'tom@a.test': 'Tom', 'tom.b@a.test': 'Tom', 'lea@a.test': 'Lea' }, {});
+  assert.deepEqual(names, { 'tom@a.test': 'Tom', 'tom.b@a.test': 'Tom (tom.b)', 'lea@a.test': 'Lea' });
+  assert.equal(personNames(['lea@a.test'], null, { 'lea@a.test': 'Lea' }, { boss: 'lea@a.test' })['lea@a.test'], 'boss');
+});
+
 test('people (docs/team-plans.md): every event carries its person; git first, else [person]; short names; agents shown with their person once a second one is in', () => {
   const { dir, env, run, runFail } = sandbox();
   const planId = fs.readFileSync(path.join(dir, '.atf', 'current'), 'utf8').trim();
@@ -4479,9 +4486,11 @@ test('people (docs/team-plans.md): every event carries its person; git first, el
   assert.match(runFail(['add', 'x'], { GIT_CONFIG_GLOBAL: noGit }).error, /does not know who you are/);
   // [person] in your config, when git has none; [people]: short names
   fs.mkdirSync(path.join(dir, 'xdg-config', 'atf'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'xdg-config', 'atf', 'config.toml'), '[person]\nemail = "Tom@Example.test"\nname = "Tom Tester"\n\n[people]\ngreg = "greg@example.test"\n');
+  fs.writeFileSync(path.join(dir, 'xdg-config', 'atf', 'config.toml'), '[person]\nemail = "Tom@Example.test"\nname = "Tommy"\n\n[people]\ngreg = "greg@example.test"\n');
   run(['note', 'T1', 'from tom'], { GIT_CONFIG_GLOBAL: noGit, ATF_ACTOR: 'w1', ATF_ROLE: 'subagent' });
   assert.equal(events().at(-1).actor.person, 'tom@example.test');
+  assert.equal(events().at(-1).actor.name, 'Tommy', 'the name he chose goes with what he writes');
+  assert.equal(events().at(-2).actor.name, 'lea', "git's first name, when none is chosen");
   const q = run(['question', 'ask', 'Fees?', '--for', 'greg']).question;
   assert.equal(q.for, 'greg@example.test');
   assert.deepEqual(run(['inbox', '--for', 'greg']).map((i) => i.question), ['Q1']);
@@ -4498,7 +4507,7 @@ test('people (docs/team-plans.md): every event carries its person; git first, el
   assert.match(status, /@greg\b/);
   assert.match(status, /greg human/, 'a person with a task is no subagent');
   const log = text(['log']);
-  assert.match(log, /tom\/w1 task\.note/);
+  assert.match(log, /Tommy\/w1 task\.note/, 'seen by lea: the name tom chose');
   assert.match(log, /lea\/lead task\.created/);
 });
 

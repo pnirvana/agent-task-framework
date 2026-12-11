@@ -180,6 +180,7 @@ function emptyPlan() {
     tasks: {},
     order: [],
     actors: {},
+    names: {}, // the name each person chose, the latest they wrote (actor.name; src/person.mjs)
     reviews: [], // submitted batch reviews: [{seq, ts, actor, summary, items}]
     docs: [], // the plan's documents (design.md, plan.md, …): paths relative to the project
     notes: [], // plan-level notes: [{seq, ts, actor, kind, message, for}]
@@ -207,6 +208,7 @@ function foldInto(plan, events) {
       Object.assign(a, pick(ev.actor, ['role', 'harness', 'ctx', 'person', 'focus']), { last_seen: ev.ts });
       if (ev.actor.role !== undefined) delete a.role_inferred; // its own now, not derive()'s
     }
+    if (ev.actor?.person && typeof ev.actor.name === 'string' && ev.actor.name.trim()) plan.names[String(ev.actor.person).toLowerCase()] = ev.actor.name.trim().slice(0, 32);
     const d = ev.data || {};
 
     // an agent's harness asks whether it may run something (a command, a write): for the human

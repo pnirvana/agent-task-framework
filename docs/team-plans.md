@@ -101,8 +101,11 @@ team plan with one person.
 ### People: trace, not ownership
 
 - **A person is their email**, set once (as for git; possibly taken from the git config).
-  The email is what the plan records; the name or nickname is resolved from it when the
-  plan is shown.
+  The email is what identifies them. **Their name is their own choice:** Settings › You ›
+  Your name (else the first word of git's `user.name`) goes with what they write, and the
+  plan shows the latest each person wrote, to everyone. A short name you gave someone
+  (`[people]` in your config, also for `--for greg`) wins on your screen; two people with
+  the same name get their email's part before the @ added (Tom, Tom (tom.b)).
 - **Trace:** every agent carries its person (shown as `tom/earn`), and so does every entry
   in the plan's log: who asked, who answered, who noted, whose agent ran what. A trace says who
   did something, not who owns it. A task Lea continues after Tom shows both: what

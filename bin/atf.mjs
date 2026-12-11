@@ -466,10 +466,10 @@ const view = (state) => (state && (VIEW = state), state);
  */
 function shown(id, person = null) {
   if (!id) return id ?? '?';
-  if (String(id).includes('@')) return personName(id, meHere());
+  if (String(id).includes('@')) return personName(id, meHere(), undefined, VIEW?.names ?? {});
   person ??= VIEW?.actors?.[id]?.person ?? null;
   if (!person || !VIEW || !showPersons(VIEW, meHere())) return id;
-  const n = personName(person, meHere());
+  const n = personName(person, meHere(), undefined, VIEW?.names ?? {});
   return id === HUMAN ? n : `${n}/${id}`;
 }
 

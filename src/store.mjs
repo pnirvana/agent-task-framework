@@ -249,6 +249,11 @@ function transactLocal(root, planId, actor, fn) {
     if (!me) throw new Error(NO_PERSON);
     actor = { ...actor, person: me.email };
   }
+  // and the name they chose (src/person.mjs): everyone sees it, the latest wins
+  if (!actor.name) {
+    const me = currentPerson(root);
+    if (me?.shown && me.email === actor.person) actor = { ...actor, name: me.shown };
+  }
   const res = withLock(root, planId, () => {
     const events = readEvents(root, planId);
     const state = fold(events);
