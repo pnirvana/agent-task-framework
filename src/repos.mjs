@@ -204,6 +204,7 @@ export function linkRepo(projDir, entry, { from = null } = {}) {
   const at = path.join(projDir, entry.name);
   const st = fs.lstatSync(at, { throwIfNoEntry: false });
   if (!st) {
+    fs.mkdirSync(path.dirname(at), { recursive: true });
     fs.symlinkSync(read, at);
     return { name: entry.name, at, read, how: 'linked' };
   }
@@ -248,4 +249,154 @@ export function foundRepos(projDir, plan) {
   };
   look(projDir, 2);
   return out;
+}
+
+/** A plan's own clones in its folder (two levels deep): registered or not, not our links, not task directories. [{at, url, name}] */
+export function ownClones(projDir, plan) {
+  const taskDirs = new Set(Object.values(plan.tasks ?? {}).map((t) => t.workspace?.name).filter(Boolean));
+  const out = [];
+  const look = (dir, depth) => {
+    let list = [];
+    try {
+      list = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of list) {
+      if (!e.isDirectory() || e.name.startsWith('.') || e.name === 'node_modules') continue;
+      if (dir === projDir && taskDirs.has(e.name)) continue;
+      const d = path.join(dir, e.name);
+      if (fs.statSync(path.join(d, '.git'), { throwIfNoEntry: false })?.isDirectory()) {
+        const url = originOf(d);
+        out.push({ at: d, url, name: path.basename(sameRepo(url) || d) });
+      } else if (!isRepo(d) && depth > 1) look(d, depth - 1);
+    }
+  };
+  look(projDir, 2);
+  return out;
+}
+
+// ---- handing a plan's own clone over to the shared one (docs/team-plans.md: what fills a
+// devpod is clones): what it holds copied into the shared clone, then it goes and its path
+// becomes a link to the checkout to read. Only what can be rebuilt is removed.
+
+/** Folders of build output and dependencies: rebuilt, not lost. */
+const BUILT = new Set(['node_modules', 'target', 'dist', 'build', 'out', '.next', '.nuxt', '.gradle', '.venv', 'venv', '__pycache__', '.pytest_cache', '.tox', 'coverage', '.cache', '.turbo', '.parcel-cache', 'bin', 'obj', '.terraform', 'vendor']);
+/** Bytes on disk of paths together (what they share by hardlinks counted once). */
+const sizeOf = (p) => {
+  try {
+    const lines = execFileSync('du', ['-skc', ...[p].flat()], { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim().split('\n');
+    return Number(lines.at(-1).split(/\s/)[0]) * 1024;
+  } catch {
+    return 0;
+  }
+};
+
+/**
+ * What handing `clone` over would do, and what stands in its way: {at, url, name, size,
+ * branches: [{name, sha, how: new|same|ahead|behind|diverged}], stashes, tags, current,
+ * worktrees: [paths], dirty: [lines], ignored: [{path, size, built}], blockers: [text]}.
+ * `projDir`: the plan's folder (a plan living inside the clone is refused).
+ */
+export function handOverReport(clone, { projDir = null } = {}) {
+  const at = path.resolve(clone);
+  const url = originOf(at);
+  const r = { at, url, name: path.basename(at), size: sizeOf(at), branches: [], stashes: 0, tags: 0, current: null, worktrees: [], dirty: [], ignored: [], blockers: [] };
+  if (!fs.statSync(path.join(at, '.git'), { throwIfNoEntry: false })?.isDirectory()) {
+    r.blockers.push('not a clone of its own (a worktree, or not a repository)');
+    return r;
+  }
+  if (!url) r.blockers.push('it has no remote "origin": a shared clone is by its URL');
+  if (projDir && (path.resolve(projDir) === at || path.resolve(projDir).startsWith(at + path.sep))) r.blockers.push('the plan lives in this clone');
+  r.current = tryGit(at, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+  r.dirty = (tryGit(at, ['status', '--porcelain']) ?? '').split('\n').filter(Boolean);
+  if (r.dirty.length) r.blockers.push(`changes not committed (${r.dirty.length}: ${r.dirty.slice(0, 3).map((l) => l.slice(3)).join(', ')}${r.dirty.length > 3 ? ', …' : ''}): commit or stash them first`);
+  r.worktrees = (tryGit(at, ['worktree', 'list', '--porcelain']) ?? '')
+    .split('\n')
+    .filter((l) => l.startsWith('worktree '))
+    .map((l) => l.slice(9))
+    .filter((w) => path.resolve(w) !== at && fs.existsSync(w));
+  if (r.worktrees.length) r.blockers.push(`other worktrees use it (${r.worktrees.join(', ')}): finish or remove them first`);
+  r.stashes = (tryGit(at, ['stash', 'list', '--format=%H']) ?? '').split('\n').filter(Boolean).length;
+  r.tags = (tryGit(at, ['tag', '--list']) ?? '').split('\n').filter(Boolean).length;
+  // its branches against the shared clone's (if there is one)
+  const bare = url ? sharedClone(url) : null;
+  for (const line of (tryGit(at, ['for-each-ref', '--format=%(refname:short) %(objectname)', 'refs/heads']) ?? '').split('\n').filter(Boolean)) {
+    const [name, sha] = line.split(' ');
+    let how = 'new';
+    const theirs = bare ? tryGit(bare, ['rev-parse', '--verify', '--quiet', `refs/heads/${name}`]) : null;
+    if (theirs === sha) how = 'same';
+    else if (theirs) {
+      // its objects in the shared clone first, to compare
+      tryGit(bare, ['fetch', '--quiet', '--no-write-fetch-head', at, `+refs/heads/${name}:refs/atf/incoming/${name}`]);
+      const isAnc = (a, b) => tryGit(bare, ['merge-base', '--is-ancestor', a, b]) !== null;
+      how = isAnc(theirs, sha) ? 'ahead' : isAnc(sha, theirs) ? 'behind' : 'diverged';
+      tryGit(bare, ['update-ref', '-d', `refs/atf/incoming/${name}`]);
+    }
+    r.branches.push({ name, sha, how, pushed: !!tryGit(at, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${name}`]) && tryGit(at, ['rev-parse', `refs/remotes/origin/${name}`]) === sha });
+  }
+  const div = r.branches.filter((b) => b.how === 'diverged');
+  if (div.length) r.blockers.push(`branches that differ from the shared clone's of the same name (${div.map((b) => b.name).join(', ')}): push or rename them first`);
+  // ignored files: build output is rebuilt, the rest (.env, an IDE's settings) is not
+  for (const p of (tryGit(at, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory']) ?? '').split('\n').filter(Boolean)) {
+    const top = p.replace(/\/$/, '');
+    r.ignored.push({ path: top, size: sizeOf(path.join(at, top)), built: top.split('/').some((s) => BUILT.has(s)) });
+  }
+  r.ignored.sort((a, b) => a.built - b.built || b.size - a.size);
+  return r;
+}
+
+/**
+ * Hand `clone` over (handOverReport first; refused while it has blockers): its branches (the
+ * unpushed too), stashes (as refs/atf/stash/<name>/<n>) and tags copied into the shared clone
+ * (made from it if missing: objects hardlinked), checked there, then the clone removed and its
+ * path made a link to the checkout to read. Returns the report with {done: true, freed}.
+ */
+export function handOver(clone, { projDir = null } = {}) {
+  const r = handOverReport(clone, { projDir });
+  if (r.blockers.length) throw new Error(`${r.name} not handed over: ${r.blockers.join('; ')}`);
+  const at = r.at;
+  const { read, bare } = ensureReading(r.url, { from: at });
+  // its branches: new ones copied, ahead ones brought forward (not one checked out in a task directory)
+  tryGit(bare, ['fetch', '--quiet', '--no-write-fetch-head', at, '+refs/heads/*:refs/atf/incoming/*']);
+  const busy = new Set(
+    (tryGit(bare, ['worktree', 'list', '--porcelain']) ?? '')
+      .split('\n')
+      .filter((l) => l.startsWith('branch '))
+      .map((l) => l.slice(7).replace(/^refs\/heads\//, '')),
+  );
+  for (const b of r.branches) {
+    if (b.how === 'new') git(bare, ['update-ref', `refs/heads/${b.name}`, b.sha]);
+    else if (b.how === 'ahead') {
+      if (busy.has(b.name)) throw new Error(`${r.name} not handed over: its ${b.name} is ahead of the shared clone's, which a task directory has checked out: bring that one forward first`);
+      git(bare, ['update-ref', `refs/heads/${b.name}`, b.sha]);
+    }
+    // behind, same: the shared clone has it
+  }
+  // stashes: kept as refs, findable later (git stash apply <ref>)
+  const stashes = (tryGit(at, ['stash', 'list', '--format=%H']) ?? '').split('\n').filter(Boolean);
+  stashes.forEach((sha, i) => git(at, ['update-ref', `refs/atf-stash/${i}`, sha]));
+  if (stashes.length) git(bare, ['fetch', '--quiet', '--no-write-fetch-head', at, `+refs/atf-stash/*:refs/atf/stash/${r.name}/*`]);
+  tryGit(bare, ['fetch', '--quiet', '--no-write-fetch-head', at, 'refs/tags/*:refs/tags/*']);
+  // everything there before anything goes
+  for (const b of r.branches)
+    if (tryGit(bare, ['merge-base', '--is-ancestor', b.sha, `refs/heads/${b.name}`]) === null) throw new Error(`${r.name} not handed over: ${b.name} (${b.sha.slice(0, 8)}) is not in the shared clone`);
+  stashes.forEach((sha, i) => {
+    if (tryGit(bare, ['rev-parse', `refs/atf/stash/${r.name}/${i}`]) !== sha) throw new Error(`${r.name} not handed over: its stash ${i} is not in the shared clone`);
+  });
+  for (const ref of (tryGit(bare, ['for-each-ref', '--format=%(refname)', 'refs/atf/incoming']) ?? '').split('\n').filter(Boolean)) tryGit(bare, ['update-ref', '-d', ref]);
+  // what goes: the clone and the shared clone together (du counts what they share, hardlinked, once), less the shared clone after
+  // ignored files that are not build output (.env, an IDE's settings): moved aside, not lost
+  const keep = r.ignored.filter((i) => !i.built);
+  const kept = keep.length ? path.join(projDir ? path.join(projDir, '.atf', 'kept') : path.dirname(at), projDir ? path.relative(projDir, at) : `${path.basename(at)}.kept`) : null;
+  for (const i of keep) {
+    const to = path.join(kept, i.path);
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    fs.renameSync(path.join(at, i.path), to);
+  }
+  r.kept = kept;
+  const both = sizeOf([at, bare]);
+  fs.rmSync(at, { recursive: true, force: true });
+  fs.symlinkSync(read, at);
+  return { ...r, done: true, read, freed: Math.max(0, both - sizeOf([bare])) };
 }

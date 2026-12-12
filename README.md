@@ -163,7 +163,9 @@ atf workspace T3 --repo payment-service --base origin/release-2   # T3's directo
 A plan's repositories are cloned once per devpod (`~/atf/repos`, `[repos] dir` in your
 config): a plan's folder links a read-only checkout of each (to read and search), and a
 task's directory has worktrees of the shared clone for what it changes, so a repository
-used in five plans is on disk once.
+used in five plans is on disk once. A plan's older clones are given over with
+`atf plan repo hand-over --all` (first what it would do; `--yes` to do it): their branches,
+unpushed ones too, stashes and tags go into the shared clone, and the disk is freed.
 
 Reviewing a task in `review`:
 

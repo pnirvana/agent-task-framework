@@ -378,7 +378,7 @@ event's person is you); Needs you, your tasks and notifications show a `human` i
 to its person, and the views name them. Live output, terminals and sessions stay local. The local plan
 is the synced copy from then on; the coordinator carries on. Sharing is not undone.
 
-### Leaving, putting away, disk (designed 2026-12-11; built: no pause for a shared plan, one clone per repository)
+### Leaving, putting away, disk (designed 2026-12-11; built: no pause for a shared plan, one clone per repository, handing clones over)
 
 A shared plan lives in the database until it is closed. What a person needs is not to
 stop it for everyone but to have it out of their way, or off their disk, and back when
@@ -522,9 +522,14 @@ checkouts locked, their own git metadata too, so a checkout or a commit there fa
 `atf plan repo add|remove|sync|update`, the list naming clones in the plan's folder it does
 not list; joining links them; task directories are worktrees of the shared clone, a new
 branch from `--base` or `origin/HEAD`, tracking nothing; the coordinator's prompt and the
-skill say so). Not yet: handing over an older plan's clones (they keep working: task
-directories still use one that has the task's branch), taking a found clone in
-automatically, the disk view, Put away / Continue, Leave, Mute.
+skill say so). Handing an older plan's clones over: `atf plan repo hand-over <clone> | --all`
+(src/repos.mjs handOver): first what it would do (branches, stashes, tags, ignored files
+with sizes, the disk freed); with `--yes` its branches (unpushed too), stashes (as
+`refs/atf/stash/<name>/<n>`) and tags copied into the shared clone and checked there,
+ignored files that are not build output moved to `.atf/kept/<clone>`, then the clone
+removed and its path a link to the checkout. Refused with changes not committed, other
+worktrees of it, or a branch differing from the shared clone's of the same name. Not
+yet: taking a found clone in automatically, the disk view, Put away / Continue, Leave, Mute.
 
 **Order:** Pause off for shared plans; one clone per repository, with reading checkouts,
 `atf plan repo add` and finding clones made behind ATF's back (the largest saving: what

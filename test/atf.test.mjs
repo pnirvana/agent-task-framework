@@ -4998,6 +4998,82 @@ test('a plan\'s repositories: one clone per devpod, its checkout to read linked 
   fs.rmSync(remotes, { recursive: true, force: true });
 });
 
+test('handing a plan\'s own clone over: its branches, stashes, tags kept in the shared clone, then it goes and its path links the checkout; refused while something would be lost', () => {
+  const g = (cwd, ...args) => execFileSync('git', ['-c', 'user.email=l@x', '-c', 'user.name=l', ...args], { cwd, stdio: 'pipe' }).toString().trim();
+  const remotes = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-origins-'));
+  const shop = path.join(remotes, 'shop.git');
+  g(remotes, 'init', '-q', '--bare', '-b', 'main', shop);
+  const seed = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-seed-'));
+  g(seed, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(seed, 'README'), 'shop');
+  fs.writeFileSync(path.join(seed, '.gitignore'), 'node_modules/\n.env\n');
+  g(seed, 'add', '.');
+  g(seed, 'commit', '-qm', 'seed');
+  g(seed, 'push', '-q', shop, 'main');
+  const repos = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-repos-'));
+  // Lea's plan: her own clone, working on a branch not pushed, a stash, a tag, build output and a .env
+  const a = sandbox();
+  a.env.ATF_REPOS_DIR = repos;
+  g(a.dir, 'clone', '-q', shop, 'shop');
+  const mine = path.join(a.dir, 'shop');
+  g(mine, 'checkout', '-qb', 'feature/fees');
+  fs.writeFileSync(path.join(mine, 'fees.txt'), 'fees');
+  g(mine, 'add', '.');
+  g(mine, 'commit', '-qm', 'fees');
+  const fees = g(mine, 'rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(mine, 'README'), 'half done');
+  g(mine, 'stash', '-q');
+  g(mine, 'tag', 'v1');
+  fs.mkdirSync(path.join(mine, 'node_modules', 'x'), { recursive: true });
+  fs.writeFileSync(path.join(mine, 'node_modules', 'x', 'i.js'), 'x'.repeat(5000));
+  fs.writeFileSync(path.join(mine, '.env'), 'SECRET=1');
+  // what it would do: nothing done
+  const dry = a.run(['plan', 'repo', 'hand-over', 'shop']);
+  assert.equal(dry.dry, true);
+  const rep = dry.clones[0];
+  assert.deepEqual(rep.blockers, []);
+  assert.deepEqual(rep.branches.map((b) => [b.name, b.how, b.pushed]).sort(), [['feature/fees', 'new', false], ['main', 'new', true]]);
+  assert.equal(rep.stashes, 1);
+  assert.deepEqual(rep.ignored.map((i) => [i.path, i.built]), [['.env', false], ['node_modules', true]], 'build output rebuilt, .env kept aside: said first');
+  assert.ok(fs.statSync(mine).isDirectory() && !fs.lstatSync(mine).isSymbolicLink(), 'nothing done without --yes');
+  // not while something would be lost
+  fs.writeFileSync(path.join(mine, 'new.txt'), 'x');
+  assert.match(a.runFail(['plan', 'repo', 'hand-over', 'shop', '--yes']).clones[0].blockers[0], /changes not committed/);
+  fs.rmSync(path.join(mine, 'new.txt'));
+  // handed over
+  const done = a.run(['plan', 'repo', 'hand-over', 'shop', '--yes']).clones[0];
+  assert.equal(done.done, true);
+  assert.ok(fs.lstatSync(mine).isSymbolicLink(), 'its path links the checkout to read');
+  assert.equal(fs.readFileSync(path.join(mine, 'README'), 'utf8'), 'shop');
+  const bare = fs.readdirSync(repos, { recursive: true }).map((f) => path.join(repos, f)).find((f) => f.endsWith('shop.git') && fs.existsSync(path.join(f, 'HEAD')));
+  assert.equal(g(bare, 'rev-parse', 'refs/heads/feature/fees'), fees, 'the branch not pushed: kept');
+  assert.equal(fs.readFileSync(path.join(a.dir, '.atf', 'kept', 'shop', '.env'), 'utf8'), 'SECRET=1', 'its .env moved aside, not lost');
+  assert.ok(g(bare, 'rev-parse', 'refs/atf/stash/shop/0'), 'the stash: kept as a ref');
+  assert.ok(g(bare, 'rev-parse', 'refs/tags/v1'), 'the tag');
+  assert.deepEqual(a.run(['plan', 'repo']).repos.map((r) => [r.name, r.here]), [['shop', 'linked']], 'the plan\'s now');
+  assert.deepEqual(a.run(['plan', 'repo', 'hand-over', '--all']).clones, [], 'nothing left to hand over');
+  // a task directory from it carries on the branch
+  a.run(['add', 'Fees']);
+  const ws = a.run(['workspace', 'T1', '--repo', mine, '--branch', 'feature/fees']);
+  assert.equal(fs.readFileSync(path.join(ws.dir, 'shop', 'fees.txt'), 'utf8'), 'fees');
+  // Greg's plan on the same devpod (another folder): his clone, a branch of the same name that differs
+  const b = sandbox();
+  b.env.ATF_REPOS_DIR = repos;
+  g(b.dir, 'clone', '-q', shop, 'shop');
+  const his = path.join(b.dir, 'shop');
+  g(his, 'checkout', '-qb', 'feature/fees');
+  fs.writeFileSync(path.join(his, 'other.txt'), 'other');
+  g(his, 'add', '.');
+  g(his, 'commit', '-qm', 'other');
+  assert.match(b.run(['plan', 'repo', 'hand-over', '--all']).clones[0].blockers.join(), /differ from the shared clone's of the same name \(feature\/fees\)/);
+  g(his, 'branch', '-qm', 'feature/fees', 'feature/other-fees');
+  const hd = b.run(['plan', 'repo', 'hand-over', '--all', '--yes']).clones[0];
+  assert.equal(hd.done, true);
+  assert.ok(hd.freed > 0, 'its disk freed');
+  assert.ok(g(bare, 'rev-parse', 'refs/heads/feature/other-fees'), 'his branch with Lea\'s in the one clone');
+  fs.rmSync(remotes, { recursive: true, force: true });
+});
+
 test('atf spawn: an agent starts in its task\'s directory (its parent\'s for a subtask), else the project folder', async () => {
   const { dir, run } = sandbox();
   const root = path.join(dir, '.atf');

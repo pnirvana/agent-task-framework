@@ -77,7 +77,7 @@ import { recordedContent } from '../src/writes.mjs';
 import { isShared, remoteConfig, openRemote, syncPlan, syncState, pendingOf } from '../src/sync.mjs';
 import { startSync, syncRunning } from '../src/syncd.mjs';
 import { findClone, makeWorkspace, repoInfo, repositoriesOf, taskRepositories, workspaceDir, workspaceOf, workspacesOf } from '../src/workspace.mjs';
-import { foundRepos, isRepoLink, linkRepo, updateReading } from '../src/repos.mjs';
+import { foundRepos, handOver, handOverReport, isRepoLink, linkRepo, ownClones, updateReading } from '../src/repos.mjs';
 import { sharePlan, joinPlan, remoteFromArg } from '../src/share.mjs';
 import { teamEnabled, TEAM_OFF, teamSettings } from '../src/team.mjs';
 import { syncShared, recordedBlob, heldOf, shareAnyway } from '../src/docsync.mjs';
@@ -120,14 +120,21 @@ Setup / plans
   atf plan files [<path> [--version N]]  what coordinators and agents wrote outside the code
                                         and the documents folder (recorded by their harness),
                                         or one of them in full
-  atf plan repo [add <url or clone> [--name N] [--why "…"] | remove <name> | sync | update [<name>]]
+  atf plan repo [add <url or clone> [--name N] [--why "…"] | remove <name> | sync | update [<name>]
+                | hand-over <clone> | --all [--yes]]
                                         the repositories the plan uses: one clone each on this
                                         devpod (~/atf/repos, ATF_REPOS_DIR), its checkout to read
                                         (read-only) linked into the plan's folder, recorded by URL
                                         for everyone. No subcommand: them, and clones in the
                                         plan's folder it does not list (made behind ATF's back).
                                         sync: clone and link the missing ones (another devpod);
-                                        update: their checkouts to the default branch's latest
+                                        update: their checkouts to the default branch's latest;
+                                        hand-over: a plan's own clone given to the shared one (its
+                                        branches, unpushed too, stashes, tags kept there; ignored
+                                        files not build output moved to .atf/kept), then its path
+                                        links the checkout: disk freed. Without --yes: what it
+                                        would do. Refused with changes not committed, worktrees
+                                        of it, or a branch that differs from the shared one's
   atf workspace [<task> [--repo <repository>]… [--branch B] [--base REF] [--path]]
                                         a task's directory: a worktree of each repository on one
                                         branch (atf/<plan>/<task>), in the project folder; its
@@ -371,7 +378,7 @@ Global flags
 `;
 
 // ---------- args ----------
-const BOOL = new Set(['add', 'json', 'force', 'follow', 'ready', 'mine', 'help', 'all', 'watch', 'package', 'closed', 'fresh', 'early', 'review', 'new', 'live', 'active', 'no-refresh', 'open', 'patch', 'session', 'team', 'path', 'clear', 'allow-secret']);
+const BOOL = new Set(['add', 'json', 'yes', 'force', 'follow', 'ready', 'mine', 'help', 'all', 'watch', 'package', 'closed', 'fresh', 'early', 'review', 'new', 'live', 'active', 'no-refresh', 'open', 'patch', 'session', 'team', 'path', 'clear', 'allow-secret']);
 const MULTI = new Set(['accept', 'dep', 'label', 'doc', 'link', 'repo']);
 const SHORT = { m: 'message', n: 'limit', h: 'help', j: 'json' };
 
@@ -1391,7 +1398,56 @@ const commands = {
         }
         return out({ ok: done.every((d) => !d.error), updated: done }, done.map((d) => (d.error ? `  ${red('✗')} ${d.name} ${dim(d.error)}` : `  ${green('✓')} ${d.name} ${dim(d.from === d.to ? `at ${d.to}, the latest` : `${d.from} → ${d.to}`)}`)).join('\n') || dim('no repositories'));
       }
-      if (what !== 'list') die(`atf plan repo [list|add|remove|sync|update]: not ${what}`);
+      if (what === 'hand-over' || what === 'handover') {
+        // a plan's own clones handed over to the shared one: what they hold kept there, then
+        // they go and their paths link the checkout to read. Without --yes: what it would do.
+        const mine = ownClones(projDir, st);
+        let targets;
+        if (FLAGS.all) targets = mine;
+        else {
+          const arg = pos[0] ?? die('atf plan repo hand-over <clone> | --all [--yes]  (without --yes: what it would do)');
+          const p = [path.resolve(arg), path.resolve(projDir, arg)].find((x) => fs.existsSync(x));
+          const hit = mine.find((c) => c.at === p || c.name === arg || path.relative(projDir, c.at) === arg);
+          targets = [hit ?? (p ? { at: p } : die(`no clone of the plan's here: ${arg} (atf plan repo lists them)`))];
+        }
+        if (!targets.length) return out({ ok: true, clones: [] }, dim(`no clones of its own in ${projDir}`));
+        const human = (n) => (n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(1)} GB` : n >= 1 << 20 ? `${Math.round(n / (1 << 20))} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+        const results = [];
+        const lines = [];
+        for (const c of targets) {
+          let r;
+          try {
+            r = FLAGS.yes ? handOver(c.at, { projDir }) : handOverReport(c.at, { projDir });
+          } catch (e) {
+            r = { ...handOverReport(c.at, { projDir }), error: e.message };
+          }
+          const rel = path.relative(projDir, r.at) || r.name;
+          if (r.done) {
+            const key = repoKey(r.url);
+            if (!(st.repos ?? {})[key]) transact(root, planId, actor, () => [{ type: 'plan.repo', data: { url: r.url, name: rel } }]);
+            st.repos = { ...(st.repos ?? {}), [key]: { url: r.url, name: rel } };
+          }
+          results.push(r);
+          const br = r.branches.map((b) => `${b.name}${b.how === 'same' || b.how === 'behind' ? '' : b.how === 'new' ? ` (${b.pushed ? 'copied' : 'not pushed: kept in the shared clone'})` : ` (${b.how})`}`);
+          const lost = r.ignored.filter((i) => !i.built);
+          lines.push(
+            `${r.done ? green('✓') : r.blockers.length || r.error ? red('✗') : yellow('·')} ${bold(rel)} ${dim(`${r.url ?? 'no origin'} · ${human(r.size)}`)}`,
+            `    branches: ${br.join(', ') || 'none'}${r.stashes ? ` · ${r.stashes} stash${r.stashes > 1 ? 'es' : ''} (kept as refs/atf/stash/${r.name}/…)` : ''}${r.tags ? ` · ${r.tags} tags` : ''}${r.current ? dim(` · checked out: ${r.current}`) : ''}`,
+            ...(r.ignored.length ? [`    ignored: ${r.ignored.map((i) => `${i.path} ${human(i.size)}${i.built ? dim(' (rebuilt)') : yellow(' (kept aside)')}`).join(', ')}`] : []),
+            ...r.blockers.map((b) => red(`    ${b}`)),
+            ...(r.error && !r.blockers.length ? [red(`    ${r.error}`)] : []),
+            r.done
+              ? green(`    handed over: ${human(r.freed)} freed; ${rel} links the checkout to read now${r.kept ? `; ${lost.map((i) => i.path).join(', ')} in ${path.relative(projDir, r.kept)}` : ''}`) + (r.current && r.branches.find((b) => b.name === r.current && b.how === 'new') ? dim(` (your ${r.current} is in the shared clone: continue it in a task directory, atf workspace <task> --repo ${rel} --branch ${r.current})`) : '')
+              : !r.blockers.length && !r.error
+                ? dim(`    with --yes: copied into the shared clone, then removed${lost.length ? ` (${lost.map((i) => i.path).join(', ')} moved to .atf/kept/${rel} first)` : ''}; up to ${human(r.size)} freed`)
+                : '',
+          );
+        }
+        const ok = results.every((r) => !r.blockers.length && !r.error);
+        if (FLAGS.yes && !ok) process.exitCode = 1; // asked to, and one was not handed over
+        return out({ ok, dry: !FLAGS.yes, clones: results }, lines.filter(Boolean).join('\n'));
+      }
+      if (what !== 'list') die(`atf plan repo [list|add|remove|sync|update|hand-over]: not ${what}`);
       const found = foundRepos(projDir, st);
       const rows = entries.map((e) => {
         const at = path.join(projDir, e.name);
