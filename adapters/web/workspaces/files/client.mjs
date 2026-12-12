@@ -138,6 +138,8 @@ async function openIn(atf, root, file, opts = null) {
   await atf.switchTo('files');
   if (instance && pending) instance.openAt(root, file, opts), (pending = null);
 }
+/** A folder of a project shown in the tree, unfolded and selected ("opens": ["folder"]: a task's directory). */
+export const openFolder = (atf, root, dir) => openIn(atf, root, dir, { folder: true });
 
 // the layout (the explorer's width, shown or hidden): atf.layout.files.*, what "Reset the
 // layout" resets (the keys before it: atf.files.width / .side, taken over once)
@@ -266,6 +268,18 @@ export default function mount(host, atf) {
   /** A file from elsewhere (the search): its project, its folders opened, the file shown. */
   function openAt(root, path, opts = null) {
     if (root !== S.root) setRoot(root, true);
+    if (opts?.folder) {
+      // a folder: it and the ones above it unfolded, it selected and in view
+      const parts = path.split('/');
+      for (let i = 1; i <= parts.length; i++) {
+        const d = parts.slice(0, i).join('/');
+        if (!S.open.has(d)) (S.open.add(d), S.dirs.has(d) || loadDir(d));
+      }
+      S.sel = path;
+      S.reveal = true;
+      showSide();
+      return drawTree();
+    }
     const parts = path.split('/');
     for (let i = 1; i < parts.length; i++) {
       const d = parts.slice(0, i).join('/');
@@ -1635,7 +1649,7 @@ export default function mount(host, atf) {
     const strip = el(
       'div',
       { class: 'fx-tabl' },
-      pn.tabs.map((t) => el('span', { class: `fx-tab${t === pn.tab ? ' on' : ''}`, title: `${t} · drag it onto another pane (its edge: a new pane there), or onto the desktop to save it`, 'data-path': t, draggable: 'true', ondragstart: (e) => dragOut(e, t, id), onclick: () => ((pn.tab = t), focusPane(id), keep(), loadFile(t)) }, t.split('/').pop(), el('button', { class: 'x', title: 'close', onclick: (ev) => (ev.stopPropagation(), closeTab(t, id)) }, '×'))),
+      pn.tabs.map((t) => el('span', { class: `fx-tab${t === pn.tab ? ' on' : ''}`, title: `${t} · middle click closes it · drag it onto another pane (its edge: a new pane there), or onto the desktop to save it`, 'data-path': t, draggable: 'true', ondragstart: (e) => dragOut(e, t, id), onclick: () => ((pn.tab = t), focusPane(id), keep(), loadFile(t)), onmousedown: (e) => e.button === 1 && e.preventDefault(), onauxclick: (e) => e.button === 1 && (e.preventDefault(), closeTab(t, id)) }, t.split('/').pop(), el('button', { class: 'x', title: 'close', onclick: (ev) => (ev.stopPropagation(), closeTab(t, id)) }, '×'))),
     );
     strip.addEventListener('wheel', (e) => Math.abs(e.deltaY) > Math.abs(e.deltaX) && strip.scrollWidth > strip.clientWidth && (e.preventDefault(), (strip.scrollLeft += e.deltaY)), { passive: false });
     requestAnimationFrame(() => {

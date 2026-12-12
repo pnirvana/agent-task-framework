@@ -32,6 +32,8 @@
 //                           text | title, goal, docs, kind, model, thinking, start}: the folder
 //                           made an ATF project if it is none, then a new-plan coordinator to
 //                           talk it through, or the plan created (and its coordinator started)
+//   GET  /api/disk          a plan's task directories here: size, whether each can go (src/disk.mjs)
+//   POST /api/disk/remove   {root, plan, tasks | canGo}: removed, only what can be rebuilt
 //   GET  /api/workspaces    the workspaces (docs/workspaces-design.md) besides the cockpit: built
 //                           in (./workspaces/<name>) and yours (~/.config/atf/workspaces/<name>);
 //                           their files are served at /ws/<name>/<file>
@@ -85,6 +87,7 @@ import { currentPerson, forgetPerson, personName, personNames, showPersons } fro
 import { remoteFromArg } from '../../src/share.mjs';
 import { syncRunning } from '../../src/syncd.mjs';
 import { repositoriesOf, workspacesOf } from '../../src/workspace.mjs';
+import { planDisk, processCwds, removeTaskDir } from '../../src/disk.mjs';
 import { codeSig } from '../../src/sessiond.mjs';
 import { teamEnabled } from '../../src/team.mjs';
 
@@ -852,7 +855,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
           const settings = workspaceSettings(name, String(m.title || name).slice(0, 40), m.settings);
           decls.set(name, settings);
           if (!all && off.includes(name)) continue;
-          out.set(name, { name, dir, off: off.includes(name), search: !!m.search, terminals: !!m.terminals, opens: Array.isArray(m.opens) ? m.opens.filter((k) => k === 'file') : [], settings: settings.map(({ ws, group, path: _p, ...d }) => ({ key: _p[3], ...d })), server: fs.existsSync(path.join(dir, 'server.mjs')) ? path.join(dir, 'server.mjs') : null, title: String(m.title || name).slice(0, 40), icon: String(m.icon || '▣').slice(0, 4), version: String(m.version || ''), source: place.source, client: `/ws/${name}/client.mjs` });
+          out.set(name, { name, dir, off: off.includes(name), search: !!m.search, terminals: !!m.terminals, opens: Array.isArray(m.opens) ? m.opens.filter((k) => k === 'file' || k === 'folder') : [], settings: settings.map(({ ws, group, path: _p, ...d }) => ({ key: _p[3], ...d })), server: fs.existsSync(path.join(dir, 'server.mjs')) ? path.join(dir, 'server.mjs') : null, title: String(m.title || name).slice(0, 40), icon: String(m.icon || '▣').slice(0, 4), version: String(m.version || ''), source: place.source, client: `/ws/${name}/client.mjs` });
         } catch (e) {
           errors.push({ name, error: e.message });
         }
@@ -1419,6 +1422,30 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         let sets = levelSets(c, q.task || null);
         if (q.file) sets = onlyFile(sets, path.dirname(root), q.file);
         return json(res, 200, { text: sets.length ? await patchText(sets) : '' });
+      }
+      case 'GET /api/disk': {
+        // the plan's task directories on this devpod: size, whether each can go (src/disk.mjs)
+        const root = known(q.root, q.plan);
+        return json(res, 200, { dirs: planDisk(root, plan(root, q.plan)).map(({ dir, ...x }) => x) });
+      }
+      case 'POST /api/disk/remove': {
+        // finished tasks' directories removed, only what can be rebuilt; {tasks: [...]} or {canGo: true}
+        const b = await readBody(req);
+        const root = known(b.root, b.plan);
+        const cwds = processCwds();
+        const all = planDisk(root, plan(root, b.plan), { cwds }).filter((x) => x.here);
+        const targets = all.filter((x) => (b.canGo ? x.canGo : (b.tasks ?? []).includes(x.task)));
+        const done = targets.map((x) => {
+          if (!x.canGo && !x.holds.length) return { task: x.task, removed: false, error: `${x.task} is open (${x.status}): its directory goes when it is finished, or with the plan put away` };
+          try {
+            const r = removeTaskDir(x.dir, { projDir: path.dirname(root), cwds });
+            return { task: x.task, removed: true, freed: r.freed, keptAt: r.keptAt };
+          } catch (e) {
+            return { task: x.task, removed: false, error: e.message };
+          }
+        });
+        poll().catch(() => {});
+        return json(res, done.every((x) => x.removed) ? 200 : 409, { dirs: done, freed: done.reduce((n, x) => n + (x.freed ?? 0), 0) });
       }
       case 'GET /api/file': {
         const root = known(q.root);

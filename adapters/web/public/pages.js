@@ -362,7 +362,7 @@ function planPage(tab, p) {
         })),
       ),
     );
-  out.push(...teamSections(p));
+  out.push(...teamSections(p, tab));
   out.push(
     sec(
       'Tasks',
@@ -381,7 +381,7 @@ function planPage(tab, p) {
 }
 
 /** A plan's people side: shared or private (Share), its task directories. */
-function teamSections(p) {
+function teamSections(p, tab = null) {
   const tm = p.team;
   if (!tm) return [];
   const out = [];
@@ -410,25 +410,90 @@ function teamSections(p) {
         h('div', { class: 'toolbar' }, btn({ label: 'Share it', primary: true, run: () => ctx.sharePlan(p) }), btn({ label: 'Not now', run: () => ctx.shareNot(p) }))),
     );
   else if (p.open) out.push(sec('Private', h('p', { class: 'meta' }, 'Only on this devpod. Share it, and your team can join it and work on it with you (its log and documents go to the team’s server).'), h('div', { class: 'toolbar' }, btn({ label: 'Share with your team…', run: () => ctx.askShare(p) }))));
-  // where its tasks worked, whether each is on this devpod (docs/team-plans.md, Repositories)
-  if (tm.repositories?.length) out.push(sec('Repositories', reposRows(p, tm.repositories), tm.repositories.some((r) => r.here === false) ? h('p', { class: 'meta' }, 'Not on this devpod: you have not cloned it here. An agent of yours that needs it gets it with its task directory.') : ''));
+  // the plan's (atf plan repo add) and where its tasks worked, whether each is on this devpod (docs/team-plans.md, Repositories)
+  if (tm.repositories?.length) out.push(sec('Repositories', reposRows(p, tm.repositories), tm.repositories.some((r) => r.here === false) ? h('p', { class: 'meta' }, 'Not on this devpod yet: atf plan repo sync clones and links the plan’s repositories; an agent of yours that needs one gets it with its task directory.') : ''));
   const ws = tm.workspaces ?? [];
+  // their disk (src/disk.mjs, /api/disk): measured after the page draws (a second or so), again
+  // after a minute or a removal; a directory goes only when nothing would be lost
+  const disk = tab?.rt ? diskOf(tab, p, ws) : null;
+  const dk = (task) => disk?.dirs?.find((x) => x.task === task);
+  const goes = (disk?.dirs ?? []).filter((x) => x.here && x.canGo);
+  const remove = (body, what) =>
+    api('disk/remove', { root: p.root, plan: p.id, ...body })
+      .then((r) => toast(`${what} removed, ${size(r.freed)} freed: back when someone starts on its task`))
+      .catch((e) => toast(e.message))
+      .finally(() => ((tab.rt.disk = null), ctx.refreshTab(tab)));
   if (ws.length)
     out.push(
       sec(
         'Task directories',
-        h('div', { class: 'rows' }, ws.map((w) =>
-          h('div', { class: 'r click', onclick: () => ctx.openTask(p, w.task) },
+        h('div', { class: 'rows' }, ws.map((w) => {
+          const d = dk(w.task);
+          return h('div', { class: 'r click wsdir', onclick: () => ctx.openTask(p, w.task) },
             h('span', { class: `s-${w.status}` }, STATUS_ICON[w.status] ?? ''),
-            h('span', { class: 'm' }, h('b', {}, w.task), ' ', h('span', { class: 'mono' }, w.name), h('span', { class: 'dim' }, `  ⎇ ${w.branch} · ${w.repos.map((r) => r.name).join(', ') || 'no repositories'}`)),
-            h('span', { class: w.here === false ? 'c-yellow' : 'dim' }, `${w.person ? ctx.whoOf(p, w.person) : ''}${w.here === false ? ' · not on this devpod' : ''}`),
-          ),
-        )),
+            h('span', { class: 'm' },
+              h('b', {}, w.task), ' ', dirLink(p, w), h('span', { class: 'dim mono' }, `  ⎇ ${w.branch}`),
+              // its checkouts, one per repository it changes (worktrees on its branch), each on a line
+              h('span', { class: 'wsrepos' }, ...(w.repos.length
+                ? w.repos.map((r) => h('span', { class: 'wsrepo', title: `${w.task}'s checkout of ${r.name} (${r.url ?? ''}) on ${w.branch}` }, w.here === false ? r.name : folderLink(p, `${w.name}/${r.name}`, r.name, `${w.task}'s checkout of ${r.name}`)))
+                : [h('span', { class: 'wsrepo dim' }, 'no repositories')]))),
+            h('span', { class: 'diskcell' },
+              h('span', { class: w.here === false ? 'c-yellow' : 'dim' }, `${w.person ? ctx.whoOf(p, w.person) : ''}${w.here === false ? ' · not on this devpod' : ''}`),
+              h('span', { class: 'dsize' }, d?.here ? h('span', { class: !d.finished || d.canGo ? 'dim' : 'c-yellow', title: d.canGo ? `can go: ${diskWhy(d)}${d.kept.length ? ` · kept aside in .atf/kept: ${d.kept.map((k) => k.path).join(', ')}` : ''}` : d.finished ? `finished, but it stays: ${d.holds.join('; ')}` : `open (${w.status}): its agent works here; it can go when the task is finished (or the plan is put away)${d.holds.length ? ` · now: ${d.holds.join('; ')}` : ''}` }, `${size(d.size)}${d.finished && !d.canGo ? ' · stays' : ''}`) : ''),
+              // the button's place kept when there is none: the sizes stay in one column
+              h('span', { class: 'dbtn', onclick: (e) => e.stopPropagation() }, d?.here && d.canGo ? btn({ label: 'Remove', tip: `remove ${w.name} (${size(d.size)}): ${diskWhy(d)}; back with atf workspace ${w.task}`, run: () => remove({ tasks: [w.task] }, w.name) }) : ''),
+            ),
+          );
+        })),
+        goes.length > 1 ? h('p', {}, btn({ label: `Remove all that can go (${goes.length}, ${size(goes.reduce((n, x) => n + x.size, 0))})`, run: () => remove({ canGo: true }, `${goes.length} task directories`) })) : '',
         ...(tm.sameRepo ?? []).map((x) => h('p', { class: 'c-yellow' }, `${x.repo}: changed by ${x.tasks.map((t) => `${t.task}${t.person ? ` (${ctx.whoOf(p, t.person)})` : ''}`).join(' and ')} at the same time`)),
         ws.some((w) => w.here === false) ? h('p', { class: 'meta' }, 'Not on this devpod: `atf workspace <task>` makes it here from the pushed branch.') : '',
       ),
     );
   return out;
+}
+/** A task directory's name: a click shows it in Files (a workspace that opens folders), when it is on this devpod. */
+function dirLink(p, w) {
+  return folderLink(p, w.here !== false ? w.name : null, h('span', { class: 'mono' }, w.name), w.name);
+}
+/**
+ * A name, and after it the icon of the workspace that opens folders (Files): a click shows
+ * `dir` (relative to the project folder) there. The name alone when it is not here (dir null)
+ * or nothing opens folders.
+ */
+function folderLink(p, dir, label, what = dir) {
+  const o = dir ? ctx.folderOpeners?.()[0] : null;
+  const name = typeof label === 'string' ? h('span', {}, label) : label;
+  if (!o) return name;
+  return h('span', { class: 'withdir' }, name,
+    h('button', { class: 'diropen', title: `show ${what ? `${what} ` : ''}in ${o.title} (${dir})`, 'aria-label': `show ${dir} in ${o.title}`, onclick: (e) => (e.stopPropagation(), o.run(p.root, dir)) }, folderIcon()));
+}
+/** A small folder (an outline, the text's colour). */
+function folderIcon() {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  for (const [k, v] of Object.entries({ viewBox: '0 0 16 16', width: '13', height: '13', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.4', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) svg.setAttribute(k, v);
+  const path = document.createElementNS(NS, 'path');
+  path.setAttribute('d', 'M1.75 4.25v8a1 1 0 0 0 1 1h10.5a1 1 0 0 0 1-1v-6.5a1 1 0 0 0-1-1H8L6.5 3.25H2.75a1 1 0 0 0-1 1z');
+  svg.append(path);
+  return svg;
+}
+/** Bytes as people say them. */
+const size = (n) => (n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(1)} GB` : n >= 1 << 20 ? `${Math.round(n / (1 << 20))} MB` : `${Math.max(n ? 1 : 0, Math.round(n / 1024))} KB`);
+/** Why a task directory can go: its repositories' work merged, pushed, or committed (kept on its branch). */
+const diskWhy = (d) => [...new Set(d.repos.map((r) => ({ merged: 'merged', pushed: 'pushed', local: 'committed, not pushed: kept on its branch' })[r.state]))].join(', ') || 'no repositories';
+/** The plan's task directories' disk, loaded into the tab (again after a minute); null until it comes. */
+function diskOf(tab, p, ws) {
+  const rt = tab.rt;
+  const fresh = rt.disk && rt.diskFor === p.id && Date.now() - rt.diskAt < 60_000;
+  if (!fresh && !rt.diskLoading && ws.some((w) => w.here)) {
+    rt.diskLoading = true;
+    api(`disk?${q({ root: p.root, plan: p.id })}`)
+      .then((r) => Object.assign(rt, { disk: r, diskFor: p.id, diskAt: Date.now() }))
+      .catch(() => Object.assign(rt, { disk: { dirs: [] }, diskFor: p.id, diskAt: Date.now() }))
+      .finally(() => ((rt.diskLoading = false), ctx.refreshTab(tab)));
+  }
+  return rt.diskFor === p.id ? rt.disk : null;
 }
 /** Repositories (src/workspace.mjs, repositoriesOf) as rows: name, where it is, its tasks (each opens), here or not. */
 function reposRows(p, repos, { tasks = true } = {}) {
@@ -437,8 +502,12 @@ function reposRows(p, repos, { tasks = true } = {}) {
     return h('div', { class: 'r repo' },
       h('span', { class: 'dim' }, '⎇'),
       h('span', { class: 'm' },
-        h('b', { title: r.url ?? r.path ?? '' }, r.name),
-        tasks ? h('span', { class: 'rtasks' }, ...r.tasks.map((x) => h('a', { class: 'rtask', title: `${x.title}${x.how === 'changed' ? '' : ' · its task directory has it, no changes ended there yet'}`, onclick: (e) => (e.stopPropagation(), ctx.openTask(p, x.task)) }, x.task, x.how === 'changed' ? '' : h('span', { class: 'dim' }, ' (directory)'), x.person && p.st.shared ? h('span', { class: 'dim' }, ` ${ctx.whoOf(p, x.person)}`) : '', x.branch ? h('span', { class: 'dim mono' }, ` ⎇ ${x.branch}`) : ''))) : '',
+        folderLink(p, r.at, h('b', {}, r.name), `${r.url ?? r.path ?? ''}`),
+        // one the plan lists that no task changes: read (atf plan repo add); why it was added
+        tasks && !r.tasks.length ? h('span', { class: 'dim' }, '  read') : '',
+        r.why ? h('span', { class: 'dim' }, ` · ${r.why}`) : '',
+        // its tasks, one per line under its name
+        tasks ? h('span', { class: 'rtasks' }, ...r.tasks.map((x) => h('a', { class: 'rtask', title: `${x.title}${x.how === 'changed' ? '' : ' · its checkout of it, in its task directory; no changes ended there yet'}`, onclick: (e) => (e.stopPropagation(), ctx.openTask(p, x.task)) }, x.task, x.how === 'changed' ? '' : h('span', { class: 'dim' }, ' (checkout)'), x.person && p.st.shared ? h('span', { class: 'dim' }, ` ${ctx.whoOf(p, x.person)}`) : '', x.branch ? h('span', { class: 'dim mono' }, ' ', folderLink(p, x.dir, `⎇ ${x.branch}`, `${x.task}'s worktree of ${r.name}`)) : ''))) : '',
         !tasks && branches.length ? h('span', { class: 'dim mono' }, `  ⎇ ${branches.join(', ')}`) : ''),
       h('span', { class: r.here === false ? 'c-yellow' : 'dim' }, r.here === false ? 'not on this devpod' : r.here ? 'here' : ''),
     );

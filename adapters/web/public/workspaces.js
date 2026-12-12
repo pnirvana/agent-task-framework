@@ -53,6 +53,7 @@ export function createWorkspaces(ctx) {
         const mod = await import(w.client);
         if (w.search && typeof mod.search === 'function') searchers.push({ name: w.name, title: w.title, fn: (q) => mod.search(ctx.api(w.name), q) });
         if (w.terminals && typeof mod.showTerminal === 'function') showers.set(w.name, (id) => mod.showTerminal(ctx.api(w.name), id));
+        if (w.opens?.includes('folder') && typeof mod.openFolder === 'function') openers.push({ name: w.name, title: w.title, icon: w.icon, kind: 'folder', fn: (root, dir) => mod.openFolder(ctx.api(w.name), root, dir) });
         if (w.opens?.includes('file') && typeof mod.openFile === 'function') openers.push({ name: w.name, title: w.title, icon: w.icon, kind: 'file', fn: (root, path, opts) => mod.openFile(ctx.api(w.name), root, path, opts) });
       } catch (e) {
         toast(`workspace ${w.name}: its search did not load (${e.message})`, true);

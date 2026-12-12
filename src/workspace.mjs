@@ -7,6 +7,8 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { defaultRef, ensureClone, fetchClone, sharedClone } from './repos.mjs';
+// (repos.mjs imports sameRepo from here: only called, never used while loading)
 
 const git = (cwd, args, opts = {}) => execFileSync('git', ['-C', cwd, ...args], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, ...opts }).toString().trim();
 const tryGit = (cwd, args) => {
@@ -120,11 +122,28 @@ export function makeWorkspace({ root, planId, task, recorded = null, repos = [],
       made.push({ name: r.name, at, how: 'there' });
       continue;
     }
-    const source = r.source ?? findClone(projDir, r.url)[0];
-    if (!source) {
-      missing.push({ name: r.name, url: r.url });
-      continue;
+    // the clone it is made from: the shared one (src/repos.mjs: one per repository on this
+    // devpod, made from a clone of it here when there is one, else from its URL); a clone in
+    // the project folder only when it has the task's branch and the shared one not (work of
+    // an older plan, not pushed)
+    const own = r.source ?? findClone(projDir, r.url)[0] ?? null;
+    let source = sharedClone(r.url);
+    const hasBranch = (c) => !!tryGit(c, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]);
+    if (own && hasBranch(own) && !(source && hasBranch(source))) source = own;
+    else if (!source) {
+      try {
+        source = ensureClone(r.url, { from: own }).bare;
+      } catch (e) {
+        if (!own) {
+          missing.push({ name: r.name, url: r.url, error: e.message });
+          continue;
+        }
+        source = own; // the remote out of reach: the clone here, as before
+      }
     }
+    const shared = source !== own;
+    if (shared) fetchClone(source);
+    tryGit(source, ['worktree', 'prune']); // a task directory removed by hand: its branch free again
     fs.mkdirSync(dir, { recursive: true });
     const local = tryGit(source, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]);
     if (local) {
@@ -139,8 +158,14 @@ export function makeWorkspace({ root, planId, task, recorded = null, repos = [],
       made.push({ name: r.name, at, how: 'the pushed branch' });
       continue;
     }
-    git(source, ['worktree', 'add', '-b', branch, at, ...(base ? [base] : [])]);
-    made.push({ name: r.name, at, how: `a new branch from ${base ?? tryGit(source, ['rev-parse', '--abbrev-ref', 'HEAD']) ?? 'HEAD'}` });
+    // a new branch from the base the coordinator gave (a branch here or on the remote), else
+    // the repository's default branch (origin/HEAD): never what a clone happens to have checked
+    // out (a shared clone's is nobody's); not tracking it, so a plain push never lands on main
+    let from = base;
+    if (from && !tryGit(source, ['rev-parse', '--verify', '--quiet', `${from}^{commit}`]) && tryGit(source, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${from}`])) from = `origin/${from}`;
+    if (!from && shared) from = defaultRef(source);
+    git(source, ['worktree', 'add', '--no-track', '-b', branch, at, ...(from ? [from] : [])]);
+    made.push({ name: r.name, at, how: `a new branch from ${from ?? tryGit(source, ['rev-parse', '--abbrev-ref', 'HEAD']) ?? 'HEAD'}` });
   }
   const record = { name, branch, repos: [...want.values()].map(({ name: n, url }) => ({ name: n, url })) };
   return { dir, made, missing, record };
@@ -161,7 +186,7 @@ export function ensureWorkspace(root, planId, plan, taskId) {
   const r = makeWorkspace({ root, planId, task: plan.tasks[ws.task], recorded: ws });
   if (r.missing.length) {
     const names = r.missing.map((m) => `${m.name} (${m.url})`).join(', ');
-    throw new Error(`${ws.task}'s directory cannot be made on this devpod: no clone of ${names} in ${path.dirname(root)}. Clone it there, then start again (atf workspace ${ws.task} makes the directory)`);
+    throw new Error(`${ws.task}'s directory cannot be made on this devpod: ${names} could not be cloned (${r.missing[0].error ?? 'no access'}). Check you can reach it (or clone it into ${path.dirname(root)}), then start again (atf workspace ${ws.task} makes the directory)`);
   }
   return { task: ws.task, dir, made: r.made.filter((m) => m.how !== 'there') };
 }
@@ -245,7 +270,11 @@ export function repositoriesOf(plan, root = null) {
     if (had) {
       if (how === 'changed') had.how = 'changed';
       had.branch ??= branch;
-    } else e.tasks.push({ task: t.id, title: t.title, status: t.status, person: t.holder ?? t.workspace?.person ?? t.owner_person ?? null, branch, how });
+    } else e.tasks.push({ task: t.id, title: t.title, status: t.status, person: t.holder ?? t.workspace?.person ?? t.owner_person ?? null, branch, how, dir: null });
+    // its worktree of it, in its task directory (relative to the project folder)
+    const wr = t.workspace?.repos?.find((r) => keyOf(r) === e.key);
+    const it = e.tasks.find((x) => x.task === t.id);
+    if (wr && !it.dir) it.dir = `${t.workspace.name}/${wr.name}`;
     if (how === 'changed') e.changed = true;
   };
   for (const id of plan.order) {
@@ -262,10 +291,26 @@ export function repositoriesOf(plan, root = null) {
       note(entry(r), t, 'changed', workspaceOf(plan, id)?.branch ?? null);
     }
   }
+  // the ones the plan lists (atf plan repo add): read, or changed by its tasks
+  for (const r of Object.values(plan.repos ?? {})) {
+    const e = entry({ url: r.url });
+    e.registered = true;
+    e.why = r.why ?? null;
+    e.link = r.name ?? null;
+  }
   const projDir = root ? path.dirname(root) : null;
   const here = projDir ? localRepos(projDir) : null;
+  const taskDirs = new Set(Object.values(plan.tasks).map((t) => t.workspace?.name).filter(Boolean));
+  /** Where a repository is in the project folder (relative): its link (atf plan repo), a clone of its own, its path. */
+  const atOf = (e) => {
+    if (!projDir) return null;
+    if (e.link && fs.existsSync(path.join(projDir, e.link))) return e.link;
+    if (!e.url) return e.path && fs.existsSync(path.resolve(projDir, e.path)) ? e.path : null;
+    const own = findClone(projDir, e.url).find((d) => fs.statSync(path.join(d, '.git')).isDirectory() && !taskDirs.has(path.relative(projDir, d).split(path.sep)[0]));
+    return own ? path.relative(projDir, own) : null;
+  };
   return [...repos.values()]
-    .map((e) => ({ ...e, here: !here ? null : e.url ? here.has(e.key) : fs.existsSync(path.resolve(projDir, e.path ?? '.')) }))
+    .map((e) => ({ ...e, at: atOf(e), tasks: e.tasks.map((x) => ({ ...x, dir: x.dir && projDir && fs.existsSync(path.join(projDir, x.dir)) ? x.dir : null })), here: !here ? null : e.url ? here.has(e.key) || !!sharedClone(e.url) : fs.existsSync(path.resolve(projDir, e.path ?? '.')) }))
     .sort((a, b) => b.changed - a.changed || b.tasks.length - a.tasks.length || a.name.localeCompare(b.name));
 }
 

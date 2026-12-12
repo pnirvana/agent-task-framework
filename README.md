@@ -156,7 +156,20 @@ atf plan ask "Ship behind a feature flag?"          # a question about the whole
 atf plan reply "Done: the export runs nightly now"    # an answer for the human: under "needs you" until read
 atf plan status paused -m "waits for the vendor"     # set aside: off "needs you", no notifications (active: resume); not a shared plan
 atf plan checkpoint "T1 done, T2 waits for the human; next: the login button"
+atf plan repo add git@gitlab.example:shop/payment-service.git --why "the fee rules"   # cloned once, linked, recorded
+atf workspace T3 --repo payment-service --base origin/release-2   # T3's directory: a worktree of it on atf/<plan>/T3
 ```
+
+A plan's repositories are cloned once per devpod (`~/atf/repos`, `[repos] dir` in your
+config): a plan's folder links a read-only checkout of each (to read and search), and a
+task's directory has worktrees of the shared clone for what it changes, so a repository
+used in five plans is on disk once. A plan's older clones are given over with
+`atf plan repo hand-over --all` (first what it would do; `--yes` to do it): their branches,
+unpushed ones too, stashes and tags go into the shared clone, and the disk is freed.
+`atf disk` shows what a plan takes (`--all`: every plan and the shared clones) and
+`atf disk remove --can-go` removes finished tasks' directories whose work is committed
+(their branches stay; one comes back with `atf workspace <task>`); atf-web has a Remove
+button for each.
 
 Reviewing a task in `review`:
 

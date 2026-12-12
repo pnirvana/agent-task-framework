@@ -5,7 +5,8 @@
   "api": 1,
   "search": true,
   "opens": [
-    "file"
+    "file",
+    "folder"
   ],
   "settings": [
     {

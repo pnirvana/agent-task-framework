@@ -378,7 +378,7 @@ event's person is you); Needs you, your tasks and notifications show a `human` i
 to its person, and the views name them. Live output, terminals and sessions stay local. The local plan
 is the synced copy from then on; the coordinator carries on. Sharing is not undone.
 
-### Leaving, putting away, disk (designed 2026-12-11, not built)
+### Leaving, putting away, disk (designed 2026-12-11; built: no pause for a shared plan, one clone per repository, handing clones over, the disk view)
 
 A shared plan lives in the database until it is closed. What a person needs is not to
 stop it for everyone but to have it out of their way, or off their disk, and back when
@@ -514,6 +514,34 @@ checks. Closing a plan (solo or shared) offers to remove its task directories.
 size and whether it can go (pushed, merged, or what holds it back); finished tasks whose
 branch is merged first. Removing is a button per directory and one for all that can go.
 The shared clones have a list of their own: size, which plans use them, last fetched.
+
+**Built (2026-12-11):** Pause off for shared plans; one clone per repository
+(src/repos.mjs: bare clones in `~/atf/repos` (`ATF_REPOS_DIR`, `[repos] dir`), made from a
+clone of it here when there is one (its objects hardlinked) else from the URL; reading
+checkouts locked, their own git metadata too, so a checkout or a commit there fails;
+`atf plan repo add|remove|sync|update`, the list naming clones in the plan's folder it does
+not list; joining links them; task directories are worktrees of the shared clone, a new
+branch from `--base` or `origin/HEAD`, tracking nothing; the coordinator's prompt and the
+skill say so). Handing an older plan's clones over: `atf plan repo hand-over <clone> | --all`
+(src/repos.mjs handOver): first what it would do (branches, stashes, tags, ignored files
+with sizes, the disk freed); with `--yes` its branches (unpushed too), stashes (as
+`refs/atf/stash/<name>/<n>`) and tags copied into the shared clone and checked there,
+ignored files that are not build output moved to `.atf/kept/<clone>`, then the clone
+removed and its path a link to the checkout. Refused with changes not committed, other
+worktrees of it, or a branch differing from the shared clone's of the same name. The disk
+view (2026-12-12, src/disk.mjs): `atf disk` (the plan's task directories, each with its size
+and whether it can go: merged, pushed, or committed and kept on its branch; its own clones),
+`--all` (every plan here, the shared clones with their task directories and last fetch);
+`atf disk remove <task>… [--open] | --can-go [--yes]`; atf-web's Task directories show the
+size with a Remove button per directory and one for all that can go. Only finished tasks'
+directories (done, cancelled, failed): an open task's is where its agent works, or will (a
+process working there now is all the check would see); the CLI takes one by name with
+`--open`, and freeing a whole plan, open tasks included, is Put away. A directory stays with changes not
+committed, commits on no branch, or a process working in it (any process's working
+directory, lsof or /proc: sessions, agents in any harness, a terminal); ignored files that
+are not build output and files beside the repositories go to `.atf/kept/<directory>`.
+Not yet: closing a plan offering to remove its directories, taking a found clone in
+automatically, Put away / Continue, Leave, Mute.
 
 **Order:** Pause off for shared plans; one clone per repository, with reading checkouts,
 `atf plan repo add` and finding clones made behind ATF's back (the largest saving: what
