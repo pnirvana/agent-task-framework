@@ -4956,13 +4956,14 @@ test('a plan\'s repositories: one clone per devpod, its checkout to read linked 
   assert.throws(() => fs.writeFileSync(path.join(link, 'README'), 'x'), 'read-only: the same for every plan');
   assert.throws(() => g(link, 'checkout', '-q', '--detach', 'HEAD~0'), 'not moved by git either');
   assert.equal(a.run(['plan', 'repo', 'add', shop]).registered, false, 'once');
-  // a clone made behind ATF's back (models use git): found, then taken in from it
+  // a clone made behind ATF's back (models use git): taken in when looking (src/planrepos.mjs), marked found
   g(a.dir, 'clone', '-q', docs, 'docs-site');
   const l1 = a.run(['plan', 'repo']);
-  assert.deepEqual(l1.repos.map((x) => [x.name, x.here, x.why]), [['shop', 'linked', 'the fee rules live here']]);
-  assert.deepEqual(l1.found.map((f) => f.name), ['docs-site']);
+  assert.deepEqual(l1.taken.map((t) => [t.name, t.at]), [['docs-site', 'docs-site']]);
+  assert.deepEqual(l1.repos.map((x) => [x.name, x.here, x.why]), [['shop', 'linked', 'the fee rules live here'], ['docs-site', 'clone', 'found: cloned into docs-site/']]);
+  assert.deepEqual(l1.found, [], 'the plan\'s now');
   const r2 = a.run(['plan', 'repo', 'add', path.join(a.dir, 'docs-site')]);
-  assert.equal(r2.link.how, 'clone', 'his clone stays under its name');
+  assert.deepEqual([r2.registered, r2.link.how], [false, 'clone'], 'already the plan\'s; the clone stays under its name');
   assert.deepEqual(a.run(['plan', 'repo']).found, []);
   // a task changing shop: a worktree of the shared clone; removing shop refused while it is open
   a.run(['add', 'Fees']);
@@ -5205,6 +5206,80 @@ test('atf disk: task directories with their size and whether each can go; remove
     assert.match(re2.message, /reopened .*; task directories back: T4/);
     assert.ok(fs.existsSync(dir.T4));
     assert.match(execFileSync('node', [ATF, 'plan', 'status', 'completed'], { cwd: a.dir, env: { ...a.env, ...human } }).toString(), /2 task directories still here .*atf disk remove --can-go frees/);
+  } finally {
+    await w.close();
+    try {
+      call({ op: 'shutdown' });
+    } catch {}
+    process.env = saved;
+  }
+  fs.rmSync(remotes, { recursive: true, force: true });
+});
+
+test('a clone made behind ATF\'s back is taken in (found); atf-web lists the plan\'s own clones, hands one over, adds a repository', async () => {
+  const g = (cwd, ...args) => execFileSync('git', ['-c', 'user.email=l@x', '-c', 'user.name=l', ...args], { cwd, stdio: 'pipe' }).toString().trim();
+  const remotes = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-origins-'));
+  const origin = (name) => {
+    const bare = path.join(remotes, `${name}.git`);
+    g(remotes, 'init', '-q', '--bare', '-b', 'main', bare);
+    const seed = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-seed-'));
+    g(seed, 'init', '-q', '-b', 'main');
+    fs.writeFileSync(path.join(seed, 'README'), name);
+    g(seed, 'add', '.');
+    g(seed, 'commit', '-qm', 'seed');
+    g(seed, 'push', '-q', bare, 'main');
+    return bare;
+  };
+  const shop = origin('shop');
+  const mail = origin('mail');
+  const a = sandbox();
+  a.env.ATF_REPOS_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-repos-'));
+  const plan = fs.readFileSync(path.join(a.dir, '.atf', 'current'), 'utf8').trim();
+  // an agent clones the repository into the plan's folder itself, and works on a branch there
+  g(a.dir, 'clone', '-q', shop, 'shop-mine');
+  const mine = path.join(a.dir, 'shop-mine');
+  g(mine, 'checkout', '-qb', 'spike');
+  fs.writeFileSync(path.join(mine, 'spike.txt'), 'x');
+  g(mine, 'add', '.');
+  g(mine, 'commit', '-qm', 'spike');
+  // looking at the plan's repositories takes it in: registered by its URL, marked found
+  const l = a.run(['plan', 'repo', 'list']);
+  assert.deepEqual(l.taken.map((t) => [t.name, t.at]), [['shop', 'shop-mine']]);
+  assert.deepEqual([l.repos.length, l.found.length], [1, 0], 'the plan\'s now, not found again');
+  assert.equal(a.run(['plan', 'repo', 'list']).taken.length, 0, 'once');
+  const st = JSON.parse(fs.readFileSync(path.join(a.dir, '.atf', 'plans', plan, 'state.json'), 'utf8'));
+  assert.deepEqual(Object.values(st.repos).map((r) => [r.found, r.at]), [[true, 'shop-mine']]);
+  // atf-web
+  const sock = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'atfw-')), 'sd.sock');
+  const saved = { ...process.env };
+  Object.assign(process.env, a.env, { ATF_SESSIOND_SOCKET: sock, ATF_SESSIONS_STATE_DIR: path.join(a.dir, 'sessions-state'), ATF_ACTOR: '', ATF_ROLE: '' });
+  delete process.env.HERDR_ENV;
+  const { startWebServer } = await import('../adapters/web/server.mjs');
+  const { call } = await import('../src/sessions.mjs');
+  const w = await startWebServer({ port: 0, token: 'tok', supervise: false, pollMs: 150 });
+  const H = { cookie: 'atf_token=tok' };
+  const root = fs.realpathSync(path.join(a.dir, '.atf'));
+  const qs = (x) => new URLSearchParams({ root, plan, ...x }).toString();
+  const post = (u, b) => fetch(`http://127.0.0.1:${w.port}/api/${u}`, { method: 'POST', headers: { ...H, 'content-type': 'application/json' }, body: JSON.stringify({ root, plan, ...b }) });
+  try {
+    const d = await (await fetch(`http://127.0.0.1:${w.port}/api/disk?${qs({})}`, { headers: H })).json();
+    assert.deepEqual(d.clones.map((c) => [c.at, c.name, c.found, c.size > 0]), [['shop-mine', 'shop', true, true]]);
+    // what handing it over would do, then done: its branch in the shared clone, a link in its place
+    const rep = await (await fetch(`http://127.0.0.1:${w.port}/api/handover?${qs({ at: 'shop-mine' })}`, { headers: H })).json();
+    assert.deepEqual([rep.ok, rep.blockers, rep.branches.map((b) => b.name).sort()], [true, [], ['main', 'spike']]);
+    assert.equal((await post('handover', { at: '../elsewhere' })).status, 404, 'only the plan\'s own clones');
+    const done = await (await post('handover', { at: 'shop-mine' })).json();
+    assert.equal(done.ok, true);
+    assert.ok(fs.lstatSync(mine).isSymbolicLink(), 'a link now');
+    const { sharedClone } = await import('../src/repos.mjs');
+    assert.ok(execFileSync('git', ['branch', '--list', 'spike'], { cwd: sharedClone(shop) }).toString().includes('spike'), 'its branch kept');
+    // Add: a repository by its URL, why with it
+    const add = await (await post('repos/add', { repo: mail, why: 'the reminder emails' })).json();
+    assert.deepEqual([add.ok, add.registered, add.repo.name], [true, true, 'mail']);
+    assert.ok(fs.existsSync(path.join(a.dir, 'mail', 'README')), 'its checkout linked into the plan\'s folder');
+    assert.match((await (await post('repos/add', { repo: path.join(a.dir, 'nothing') })).json()).message, /not a git repository|could not/);
+    const tm = a.run(['plan', 'repo', 'list']).repos.map((r) => [r.name, r.why]);
+    assert.deepEqual(tm.sort(), [['mail', 'the reminder emails'], ['shop', 'found: cloned into shop-mine/']]);
   } finally {
     await w.close();
     try {

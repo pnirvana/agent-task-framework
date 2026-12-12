@@ -77,6 +77,7 @@ import { recordedContent } from '../src/writes.mjs';
 import { isShared, remoteConfig, openRemote, syncPlan, syncState, pendingOf } from '../src/sync.mjs';
 import { startSync, syncRunning } from '../src/syncd.mjs';
 import { findClone, makeWorkspace, remadeText, remakeTaskDirs, repoInfo, repositoriesOf, taskRepositories, workspaceDir, workspaceOf, workspacesOf } from '../src/workspace.mjs';
+import { addPlanRepo, takeInFoundQuietly } from '../src/planrepos.mjs';
 import { foundRepos, handOver, handOverReport, isRepoLink, linkRepo, ownClones, reposDir, sizeOf, updateReading } from '../src/repos.mjs';
 import { leftOnDisk, planDisk, processCwds, removeTaskDir, sharedDisk } from '../src/disk.mjs';
 import { awayOf, awayPlans, continuePlan, isAway, putAway, putAwayReport } from '../src/away.mjs';
@@ -1357,6 +1358,8 @@ const commands = {
       // the plan's folder; recorded by URL, so everyone (and another devpod) gets them
       const what = pos.shift() || 'list';
       const { root, planId, actor } = ctx();
+      // clones made behind ATF's back: taken in first when looking (src/planrepos.mjs)
+      const taken = ['list', 'hand-over', 'handover'].includes(what) ? takeInFoundQuietly(root, planId, actor) : [];
       const st = loadPlan(root, planId);
       view(st);
       const projDir = path.dirname(root);
@@ -1366,25 +1369,13 @@ const commands = {
       )}`;
       if (what === 'add') {
         const arg = pos[0] ?? die('atf plan repo add <url or a clone of it> [--name <folder>] [--why "…"]');
-        let url = arg;
-        let from = null;
-        // a clone here (a folder with a work tree): its origin; anything else is the URL (a bare repository's path too)
-        const info = fs.existsSync(arg) && !fs.existsSync(path.join(arg, 'HEAD')) ? repoInfo(path.resolve(arg)) ?? die(`not a git repository: ${arg}`) : null;
-        if (info) {
-          if (!info.url) die(`${info.top} has no remote "origin": a plan's repositories are recorded by their URL (git remote add origin …)`);
-          url = info.url;
-          from = info.top;
-        } else from = findClone(projDir, url)[0] ?? null;
-        const key = repoKey(url);
-        const entry = { url, name: FLAGS.name || st.repos?.[key]?.name || path.basename(key) };
-        let l;
+        let r;
         try {
-          l = linkRepo(projDir, entry, { from });
+          r = addPlanRepo(root, planId, actor, arg, { name: FLAGS.name || null, why: FLAGS.why ?? null });
         } catch (e) {
           die(e.message);
         }
-        if (!st.repos?.[key]) transact(root, planId, actor, () => [{ type: 'plan.repo', data: { url, name: entry.name, ...(FLAGS.why ? { why: String(FLAGS.why) } : {}) } }]);
-        return out({ ok: true, repo: { ...entry, key }, link: l, registered: !st.repos?.[key] }, `${st.repos?.[key] ? 'already the plan’s' : 'the plan’s now'}: ${bold(entry.name)} ${dim(url)}\n${say(l)}`);
+        return out({ ok: true, ...r }, `${r.registered ? 'the plan’s now' : 'already the plan’s'}: ${bold(r.repo.name)} ${dim(r.repo.url)}\n${say(r.link)}`);
       }
       if (what === 'remove' || what === 'rm') {
         const arg = pos[0] ?? die('atf plan repo remove <name or url>');
@@ -1479,8 +1470,9 @@ const commands = {
         return { ...e, key: repoKey(e.url), here };
       });
       return out(
-        { repos: rows, found },
+        { repos: rows, found, taken },
         [
+          ...taken.map((t) => yellow(`  taken in: ${t.name}, found cloned into ${t.at}/ (the plan's now; atf plan repo hand-over ${t.at} gives it to the shared clone)`)),
           ...rows.map((r) => `  ${r.here === 'missing' ? yellow('○') : green('●')} ${bold(r.name)} ${dim(r.url)}${r.why ? dim(` · ${r.why}`) : ''}${r.here === 'missing' ? yellow(' not here: atf plan repo sync') : ''}`),
           ...found.map((f) => `  ${yellow('?')} ${f.name} ${dim(`${f.at}: cloned here, not the plan's (atf plan repo add ${path.relative(process.cwd(), f.at) || '.'})`)}`),
         ].join('\n') || dim('the plan lists no repositories (atf plan repo add <url or a clone>)'),
@@ -1838,7 +1830,8 @@ const commands = {
     const stateOf = (x) => (!x.here ? dim('not on this devpod') : !x.finished && !x.closed && !x.canGo ? dim(`open (${x.status}): its agent works here${x.holds.length ? ` (${x.holds.join('; ')})` : `; atf disk remove ${x.task} --open, or put the plan away`}`) : x.canGo ? green(`can go${x.repos.length ? ` (${[...new Set(x.repos.map((r) => ({ merged: 'merged', pushed: 'pushed', local: 'committed, not pushed: kept on its branch' })[r.state]))].join(', ')})` : ''}`) : red(`stays: ${x.holds.join('; ')}`));
     const rowOf = (x) => `  ${bold(x.task)} ${x.name} ${dim(`· ${x.status} · ${x.here ? humanSize(x.size) : '-'}`)} · ${stateOf(x)}${x.kept.length ? dim(` · kept aside when removed: ${x.kept.map((k) => k.path).join(', ')}`) : ''}`;
     if (what === 'remove') {
-      const { root, planId } = ctx();
+      const { root, planId, actor } = ctx();
+      takeInFoundQuietly(root, planId, actor); // before any cleanup: what was cloned behind ATF's back is known
       const st = loadPlan(root, planId);
       const all = planDisk(root, st, { cwds, open: !!FLAGS.open }).filter((x) => x.here);
       const ids = rest.map((p) => canonItem(st, p) ?? die(`unknown task: ${p}`));
@@ -1878,6 +1871,7 @@ const commands = {
         return null;
       }
     })();
+    if (here?.planId) takeInFoundQuietly(here.root, here.planId, here.actor);
     if (here?.planId) plans.push({ root: here.root, id: here.planId, st: loadPlan(here.root, here.planId) });
     else
       for (const root of knownRoots())

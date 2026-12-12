@@ -378,7 +378,7 @@ event's person is you); Needs you, your tasks and notifications show a `human` i
 to its person, and the views name them. Live output, terminals and sessions stay local. The local plan
 is the synced copy from then on; the coordinator carries on. Sharing is not undone.
 
-### Leaving, putting away, disk (designed 2026-12-11; built: no pause for a shared plan, one clone per repository, handing clones over, the disk view, put away and continue, closing offers the directories)
+### Leaving, putting away, disk (designed 2026-12-11; built: no pause for a shared plan, one clone per repository, handing clones over, the disk view, put away and continue, closing offers the directories, found clones taken in)
 
 A shared plan lives in the database until it is closed. What a person needs is not to
 stop it for everyone but to have it out of their way, or off their disk, and back when
@@ -562,7 +562,16 @@ completed|failed|cancelled` and atf-web's Close say how many are still here, and
 plan's page shows only those, with Remove them (what stays says why). Reopening it (atf-web,
 `atf plan status active`) makes its open tasks' directories again, as Continue does (in a
 shared plan only the ones made by you: a teammate's belong on their devpod).
-Not yet: taking a found clone in automatically, Leave, Mute.
+Found clones taken in (2026-12-12, src/planrepos.mjs): a clone in the plan's folder it does
+not list (made behind ATF's back) is registered by its remote URL, marked found (where:
+`at`), when a coordinator starts, before any cleanup (`atf disk`, putting away) and when
+the person looks (`atf plan repo`, atf-web's plan page); never for a closed or put-away
+plan. Taking in only records: handing a clone over changes the folder, so it is offered,
+not done. atf-web's Repositories: found ones marked, the plan's own clones with their size
+and Hand over… (what it would do first: branches, stashes, tags, what is kept aside; then
+done), and Add a repository… (its URL or a clone of it, why on the next line; the same as
+`atf plan repo add`). Not taken in on sync (a scan per sync is too often for what it buys).
+Not yet: Leave, Mute.
 
 **Order:** Pause off for shared plans; one clone per repository, with reading checkouts,
 `atf plan repo add` and finding clones made behind ATF's back (the largest saving: what

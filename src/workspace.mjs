@@ -362,6 +362,7 @@ export function repositoriesOf(plan, root = null) {
     e.registered = true;
     e.why = r.why ?? null;
     e.link = r.name ?? null;
+    if (r.found) (e.found = true), (e.foundAt = r.at ?? null); // cloned behind ATF's back, taken in (src/planrepos.mjs)
   }
   const projDir = root ? path.dirname(root) : null;
   const here = projDir ? localRepos(projDir) : null;
@@ -375,7 +376,7 @@ export function repositoriesOf(plan, root = null) {
     return own ? path.relative(projDir, own) : null;
   };
   return [...repos.values()]
-    .map((e) => ({ ...e, at: atOf(e), tasks: e.tasks.map((x) => ({ ...x, dir: x.dir && projDir && fs.existsSync(path.join(projDir, x.dir)) ? x.dir : null })), here: !here ? null : e.url ? here.has(e.key) || !!sharedClone(e.url) : fs.existsSync(path.resolve(projDir, e.path ?? '.')) }))
+    .map((e) => ({ ...e, at: atOf(e), tasks: e.tasks.map((x) => ({ ...x, dir: x.dir && projDir && fs.existsSync(path.join(projDir, x.dir)) ? x.dir : null })), here: !here ? null : e.url ? here.has(e.key) || !!sharedClone(e.url) || !!(e.foundAt && fs.existsSync(path.join(projDir, e.foundAt))) : fs.existsSync(path.resolve(projDir, e.path ?? '.')) }))
     .sort((a, b) => b.changed - a.changed || b.tasks.length - a.tasks.length || a.name.localeCompare(b.name));
 }
 

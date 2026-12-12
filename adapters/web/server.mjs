@@ -34,6 +34,9 @@
 //                           talk it through, or the plan created (and its coordinator started)
 //   GET  /api/disk          a plan's task directories here: size, whether each can go (src/disk.mjs)
 //   POST /api/disk/remove   {root, plan, tasks | canGo}: removed, only what can be rebuilt
+//   POST /api/repos/add     {root, plan, repo, why?}: the plan uses it (src/planrepos.mjs)
+//   GET  /api/handover      {root, plan, at}: what handing the plan's own clone over would do
+//   POST /api/handover      {root, plan, at}: handed over to the shared clone (src/repos.mjs)
 //   GET  /api/away          what putting a plan away would do (src/away.mjs)
 //   POST /api/away          {root, plan}: put away on this devpod
 //   POST /api/continue      {root, plan}: back (a shared plan fetched again)
@@ -66,7 +69,9 @@ import { fileURLToPath } from 'node:url';
 import { knownRoots, listPlanIds, readEvents, eventsPath, readConfig, initRoot, resolveActor } from '../../src/store.mjs';
 import { brief, fold, HUMAN, isPersonId } from '../../src/core.mjs';
 import { attentionOf, liveAgent } from '../../src/attention.mjs';
-import { humanAction, ACTIONS, saveCoordinatorHarness } from '../../src/actions.mjs';
+import { humanAction, humanActor, ACTIONS, saveCoordinatorHarness } from '../../src/actions.mjs';
+import { addPlanRepo, ownClonesOf, takeInFoundQuietly } from '../../src/planrepos.mjs';
+import { handOver, handOverReport } from '../../src/repos.mjs';
 import { AGENT_KINDS, modelMenu, launcherConfig, launchNewCoordinator, coordinatorName, coordinatorFor } from '../../src/launch.mjs';
 import { shapeTask } from './starters.mjs';
 import { SETTINGS, SCOPES, harnessAt, readScope, checkChange, applyChanges, checkText, workspaceSettings, workspaceValues } from '../../src/settings.mjs';
@@ -1436,9 +1441,39 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         return json(res, 200, { text: sets.length ? await patchText(sets) : '' });
       }
       case 'GET /api/disk': {
-        // the plan's task directories on this devpod: size, whether each can go (src/disk.mjs)
+        // the plan's task directories on this devpod: size, whether each can go (src/disk.mjs);
+        // its own clones (found ones taken in first: src/planrepos.mjs), what handing over frees
         const root = known(q.root, q.plan);
-        return json(res, 200, { dirs: planDisk(root, plan(root, q.plan)).map(({ dir, ...x }) => x) });
+        takeInFoundQuietly(root, q.plan, humanActor());
+        const st = plan(root, q.plan);
+        return json(res, 200, { dirs: planDisk(root, st).map(({ dir, ...x }) => x), clones: ownClonesOf(root, st) });
+      }
+      case 'POST /api/repos/add': {
+        const b = await readBody(req);
+        const root = known(b.root, b.plan);
+        try {
+          const r = addPlanRepo(root, b.plan, humanActor(), b.repo, { why: b.why || null, name: b.name || null });
+          poll().catch(() => {});
+          return json(res, 200, { ok: true, ...r });
+        } catch (e) {
+          return json(res, 409, { ok: false, message: e.message });
+        }
+      }
+      case 'GET /api/handover':
+      case 'POST /api/handover': {
+        // one of the plan's own clones (ownClonesOf: only those) given to the shared clone
+        const b = req.method === 'POST' ? await readBody(req) : q;
+        const root = known(b.root, b.plan);
+        const projDir = path.dirname(root);
+        const c = ownClonesOf(root, plan(root, b.plan)).find((x) => x.at === b.at);
+        if (!c) return json(res, 404, { ok: false, message: `${b.at}: not a clone of the plan's own here` });
+        try {
+          const r = req.method === 'POST' ? handOver(path.join(projDir, c.at), { projDir }) : handOverReport(path.join(projDir, c.at), { projDir });
+          if (req.method === 'POST') poll().catch(() => {});
+          return json(res, 200, { ok: true, ...r, size: r.size ?? c.size });
+        } catch (e) {
+          return json(res, 409, { ok: false, message: e.message, ...(e.report ?? {}) });
+        }
       }
       case 'POST /api/disk/remove': {
         // finished tasks' directories removed, only what can be rebuilt; {tasks: [...]} or {canGo: true}

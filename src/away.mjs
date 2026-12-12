@@ -25,6 +25,7 @@ import { planDisk, processCwds, removeTaskDir, sizeOfPlanCopy } from './disk.mjs
 import { syncShared, unsyncedDocs } from './docsync.mjs';
 import { call, daemonUp } from './sessions.mjs';
 import { remakeTaskDirs } from './workspace.mjs';
+import { takeInFoundQuietly } from './planrepos.mjs';
 
 const awayFile = (root, id) => path.join(planDir(root, id), 'away.json');
 // what a shared plan's local copy loses: its documents (any size, any format); the rest
@@ -81,7 +82,8 @@ function liveSessions(root, id) {
  * running, and for a shared plan what only this devpod has (events not synced, documents
  * changed here or held). `syncFirst`: a shared plan synced before (what can go up, goes).
  */
-export async function putAwayReport(root, id, { cwds = processCwds(), syncFirst = true } = {}) {
+export async function putAwayReport(root, id, { cwds = processCwds(), syncFirst = true, actor = { id: 'human', role: 'human' } } = {}) {
+  takeInFoundQuietly(root, id, actor); // before any cleanup: what was cloned behind ATF's back is known (and synced)
   const st = loadPlan(root, id);
   const shared = isShared(root, id);
   const r = { plan: id, title: st.title ?? st.meta?.title ?? id, shared, dirs: [], copy: 0, scratch: 0, blockers: [], freed: 0, synced: null };

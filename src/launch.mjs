@@ -39,6 +39,7 @@ import { listPlanIds, loadPlan, transact, skillInstalled, resolveActor, hasLiveW
 import { resolveAgentDef, piArgsForAgent } from './agents.mjs';
 import { SKILL_DIR, buildPrompt, coordinatorPrompt } from './prompts.mjs';
 import { ensureWorkspace } from './workspace.mjs';
+import { takeInFoundQuietly } from './planrepos.mjs';
 import { readConfigFile } from './toml.mjs';
 import { userConfigDir } from './config.mjs';
 import { currentPerson } from './person.mjs';
@@ -543,6 +544,8 @@ export function launchCoordinator({ backend, root, planId, fresh = false, kind, 
     sleepMs(2000); // let it end its turn
     backend.close(running.handle);
   }
+  // clones made in the plan's folder behind ATF's back: the plan's from now (src/planrepos.mjs)
+  for (const t of takeInFoundQuietly(root, planId, { ...resolveActor(), role: 'coordinator' })) say(`taken in: ${t.name}, found cloned into ${t.at}/ (atf plan repo hand-over ${t.at} gives it to the shared clone)`);
   const env = agentEnv(backend, root, { ATF_PLAN: planId, ATF_ACTOR: name, ATF_ROLE: 'coordinator', ATF_AGENT_KIND: kind, ...(ft ? { ATF_FOCUS: ft.id } : {}), ...kindEnv(kindCfg, { model: run.model, agent }) }); // its agents: in its harness when the plan names none
   // a harness whose wake extension cannot set the agent's env (Copilot): the arm file is set here
   if (kindCfg.wakeEnv) env.ATF_WAKE = path.join(backend.stateDir(), `wake-${planId}.json`);

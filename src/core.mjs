@@ -300,7 +300,8 @@ function foldInto(plan, events) {
           if (!d.url) break;
           const key = repoKey(d.url);
           if (d.removed) delete plan.repos[key];
-          else plan.repos[key] = { url: d.url, name: d.name ?? key.split('/').pop(), why: d.why ?? null, by: ev.actor?.id ?? null, ...personOf(ev), ts: ev.ts };
+          // found: a clone made behind ATF's back, taken in (src/planrepos.mjs), at: where
+          else plan.repos[key] = { url: d.url, name: d.name ?? key.split('/').pop(), why: d.why ?? null, by: ev.actor?.id ?? null, ...personOf(ev), ts: ev.ts, ...(d.found ? { found: true, at: d.at ?? null } : {}) };
           break;
         }
         case 'plan.shared':

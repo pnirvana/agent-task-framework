@@ -414,11 +414,22 @@ function teamSections(p, tab = null) {
     );
   else if (p.open) out.push(sec('Private', h('p', { class: 'meta' }, 'Only on this devpod. Share it, and your team can join it and work on it with you (its log and documents go to the team’s server).'), h('div', { class: 'toolbar' }, btn({ label: 'Share with your team…', run: () => ctx.askShare(p) }))));
   // the plan's (atf plan repo add) and where its tasks worked, whether each is on this devpod (docs/team-plans.md, Repositories)
-  if (tm.repositories?.length) out.push(sec('Repositories', reposRows(p, tm.repositories), tm.repositories.some((r) => r.here === false) ? h('p', { class: 'meta' }, 'Not on this devpod yet: atf plan repo sync clones and links the plan’s repositories; an agent of yours that needs one gets it with its task directory.') : ''));
   const ws = tm.workspaces ?? [];
   // their disk (src/disk.mjs, /api/disk): measured after the page draws (a second or so), again
-  // after a minute or a removal; a directory goes only when nothing would be lost
+  // after a minute or a removal; a directory goes only when nothing would be lost. With it the
+  // plan's own clones (found ones taken in first: src/planrepos.mjs)
   const disk = tab?.rt ? diskOf(tab, p, ws) : null;
+  const clones = disk?.clones ?? [];
+  if (tm.repositories?.length || clones.length || (p.open && tab?.rt))
+    out.push(
+      sec(
+        'Repositories',
+        tm.repositories?.length ? reposRows(p, tm.repositories) : h('p', { class: 'meta' }, 'The plan lists no repositories yet. Add the ones its tasks change or read: each devpod links a checkout of each into the plan’s folder, and task directories are made from one shared clone.'),
+        tm.repositories?.some((r) => r.here === false) ? h('p', { class: 'meta' }, 'Not on this devpod yet: atf plan repo sync clones and links the plan’s repositories; an agent of yours that needs one gets it with its task directory.') : '',
+        clones.length ? ownClonesView(p, tab, clones) : '',
+        p.open && tab?.rt ? addRepoView(p, tab) : '',
+      ),
+    );
   const dk = (task) => disk?.dirs?.find((x) => x.task === task);
   const goes = (disk?.dirs ?? []).filter((x) => x.here && x.canGo);
   // closed (src/disk.mjs planDisk): every directory can go, open tasks' too; offered first
@@ -532,7 +543,7 @@ const diskWhy = (d) => [...new Set(d.repos.map((r) => ({ merged: 'merged', pushe
 function diskOf(tab, p, ws) {
   const rt = tab.rt;
   const fresh = rt.disk && rt.diskFor === p.id && Date.now() - rt.diskAt < 60_000;
-  if (!fresh && !rt.diskLoading && ws.some((w) => w.here)) {
+  if (!fresh && !rt.diskLoading && (ws.some((w) => w.here) || p.open)) {
     rt.diskLoading = true;
     api(`disk?${q({ root: p.root, plan: p.id })}`)
       .then((r) => Object.assign(rt, { disk: r, diskFor: p.id, diskAt: Date.now() }))
@@ -540,6 +551,111 @@ function diskOf(tab, p, ws) {
       .finally(() => ((rt.diskLoading = false), ctx.refreshTab(tab)));
   }
   return rt.diskFor === p.id ? rt.disk : null;
+}
+/**
+ * The plan's own clones in its folder (/api/disk clones): their size and Hand over… (what it
+ * would do first, then done: src/repos.mjs handOver). Task directories use the shared clone,
+ * so one of its own only takes space; handing it over leaves a link in its place.
+ */
+function ownClonesView(p, tab, clones) {
+  const one = clones.length === 1;
+  return h('div', {},
+    h('p', { class: 'meta' }, `${one ? 'A clone' : `${clones.length} clones`} of the plan’s own in its folder (${size(clones.reduce((n, c) => n + c.size, 0))}). Task directories are made from the shared clone, so ${one ? 'it only takes' : 'they only take'} space; handing one over copies its branches, stashes and tags into the shared clone and leaves a link in its place.`),
+    h('div', { class: 'rows' }, clones.map((c) =>
+      h('div', { class: 'r' },
+        h('span', { class: 'dim' }, '⎇'),
+        h('span', { class: 'm' }, folderLink(p, c.at, h('b', { class: 'mono' }, `${c.at}/`), c.url ?? c.at), c.found ? h('span', { class: 'dim' }, ' · found: cloned behind ATF’s back') : '', !c.url ? h('span', { class: 'c-yellow' }, ' · no remote "origin": it cannot be handed over') : ''),
+        h('span', { class: 'diskcell' },
+          h('span', { class: 'dsize dim' }, size(c.size)),
+          h('span', { class: 'dbtn' }, c.url ? btn({ label: 'Hand over…', tip: 'what it would do first: its branches, stashes and tags into the shared clone, a link in its place', run: () => askHandOver(p, tab, c.at) }) : ''))))),
+    handOverView(p, tab),
+  );
+}
+/** An answer of api() that says {ok: false, message} (api resolves those): thrown, as a failure. */
+const must = (r) => {
+  if (r?.ok === false) throw new Error(r.message || r.error || 'failed');
+  return r;
+};
+/** What handing the clone at `at` over would do (GET /api/handover), shown by handOverView. */
+function askHandOver(p, tab, at) {
+  const rt = tab.rt;
+  rt.ho = { at, loading: true };
+  ctx.refreshTab(tab);
+  api(`handover?${q({ root: p.root, plan: p.id, at })}`)
+    .then(must)
+    .then((r) => rt.ho?.at === at && (rt.ho = { at, report: r }))
+    .catch((e) => rt.ho?.at === at && (rt.ho = { at, error: e.message }))
+    .finally(() => ctx.refreshTab(tab));
+}
+function handOverView(p, tab) {
+  const rt = tab.rt;
+  const ho = rt.ho;
+  if (!ho) return '';
+  const cancel = btn({ label: 'Cancel', run: () => ((rt.ho = null), ctx.refreshTab(tab)) });
+  if (ho.loading) return h('div', { class: 'card' }, h('h3', {}, `Hand ${ho.at}/ over?`), h('p', { class: 'meta' }, 'looking at its branches, stashes and ignored files…'), cancel);
+  if (ho.error) return h('div', { class: 'card fail' }, h('h3', {}, `${ho.at}/ cannot be handed over`), h('p', {}, ho.error), cancel);
+  const r = ho.report;
+  const blocked = (r.blockers ?? []).length > 0;
+  const hows = {};
+  for (const b of r.branches ?? []) hows[b.how] = (hows[b.how] ?? 0) + 1;
+  const kept = (r.ignored ?? []).filter((x) => !x.built);
+  const lines = [
+    `${(r.branches ?? []).length} branch${(r.branches ?? []).length === 1 ? '' : 'es'}${Object.keys(hows).length ? ` (${Object.entries(hows).map(([k, n]) => `${n} ${{ new: 'only here', same: 'the same there', ahead: 'ahead of the shared clone', behind: 'behind it', diverged: 'diverged' }[k] ?? k}`).join(', ')})` : ''} into the shared clone`,
+    r.stashes ? `${r.stashes} stash${r.stashes > 1 ? 'es' : ''}, kept as refs (refs/atf/stash/…)` : '',
+    r.tags ? `${r.tags} tag${r.tags > 1 ? 's' : ''}` : '',
+    kept.length ? `kept aside in .atf/kept: ${kept.map((x) => x.path).join(', ')}` : '',
+    `${ho.at}/ becomes a link to the shared clone’s checkout to read`,
+  ].filter(Boolean);
+  const go = () => {
+    rt.ho = { ...ho, working: true };
+    ctx.refreshTab(tab);
+    api('handover', { root: p.root, plan: p.id, at: ho.at })
+      .then(must)
+      .then((x) => ((rt.ho = null), toast(`${ho.at}/ handed over: ${size(x.freed ?? r.size)} freed; it is a link to the shared clone now`)))
+      .catch((e) => ((rt.ho = { at: ho.at, error: e.message }), toast(e.message)))
+      .finally(() => ((rt.disk = null), ctx.refreshTab(tab)));
+  };
+  return h('div', { class: `card${blocked ? ' fail' : ''}` },
+    h('h3', {}, blocked ? `${ho.at}/ cannot be handed over yet` : `Hand ${ho.at}/ over to the shared clone?`),
+    h('ul', {}, ...lines.map((l) => h('li', {}, l))),
+    blocked ? h('p', {}, ...r.blockers.map((b) => h('span', { class: 'c-yellow' }, b, h('br')))) : '',
+    h('div', { class: 'toolbar' },
+      blocked ? btn({ label: 'Check again', run: () => askHandOver(p, tab, ho.at) }) : btn({ label: ho.working ? 'Handing over…' : `Hand over (${size(r.size)} freed)`, primary: true, run: ho.working ? () => {} : go }),
+      cancel));
+}
+/** Add a repository the plan uses (/api/repos/add, src/planrepos.mjs): its URL or a clone of it, why on the next line. */
+function addRepoView(p, tab) {
+  const rt = tab.rt;
+  if (!rt.addRepo) return h('div', { class: 'toolbar' }, btn({ label: 'Add a repository…', tip: 'one the plan’s tasks change or read: by its URL, or a clone of it here', run: () => ((rt.addRepo = { text: '' }), ctx.refreshTab(tab), setTimeout(() => document.querySelector('textarea.addrepo')?.focus(), 0)) }));
+  const send = () => {
+    if (!rt.addRepo || rt.addRepo.working) return;
+    document.activeElement?.blur?.(); // the field let go first: the page waits with redrawing while a field there is typed in
+    const [first, ...rest] = (rt.addRepo.text ?? '').split('\n');
+    if (!first.trim()) return toast('its URL, or a clone of it (a folder in the project)', true);
+    rt.addRepo.working = true;
+    ctx.refreshTab(tab);
+    api('repos/add', { root: p.root, plan: p.id, repo: first.trim(), why: rest.join(' ').trim() || null })
+      .then(must)
+      .then((r) => ((rt.addRepo = null), toast(`${r.registered ? 'the plan’s now' : 'already the plan’s'}: ${r.repo.name} (${r.link?.how === 'linked' ? 'its checkout linked into the plan’s folder' : r.link?.how === 'clone' ? 'a clone of it is there already' : r.link?.how ?? ''})`)))
+      .catch((e) => (rt.addRepo && (rt.addRepo.working = false), toast(e.message, true)))
+      .finally(() => ((rt.disk = null), ctx.refreshTab(tab)));
+  };
+  const ta = h('textarea', {
+    class: 'addrepo',
+    rows: 2,
+    placeholder: 'its URL (git@…, https://…) or a clone of it here (a folder in the project)\nwhy the plan uses it (optional)',
+    oninput: (e) => (rt.addRepo.text = e.target.value),
+    onkeydown: (e) => {
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) (e.preventDefault(), send());
+      if (e.key === 'Escape') (e.preventDefault(), e.stopPropagation(), e.target.blur(), (rt.addRepo = null), ctx.refreshTab(tab));
+    },
+  });
+  ta.value = rt.addRepo.text ?? '';
+  return h('div', { class: 'icompose' }, ta,
+    h('div', { class: 'row' },
+      h('button', { class: `btn primary${rt.addRepo.working ? ' working' : ''}`, disabled: rt.addRepo.working ? true : null, onclick: send }, rt.addRepo.working ? 'Adding…' : 'Add'),
+      h('button', { class: 'btn', onclick: () => ((rt.addRepo = null), ctx.refreshTab(tab)) }, 'Cancel'),
+      h('span', { class: 'hint' }, 'cloned here if this devpod has none · ⌘/ctrl+⏎ adds · esc cancels')));
 }
 /** Repositories (src/workspace.mjs, repositoriesOf) as rows: name, where it is, its tasks (each opens), here or not. */
 function reposRows(p, repos, { tasks = true } = {}) {
@@ -551,7 +667,8 @@ function reposRows(p, repos, { tasks = true } = {}) {
         folderLink(p, r.at, h('b', {}, r.name), `${r.url ?? r.path ?? ''}`),
         // one the plan lists that no task changes: read (atf plan repo add); why it was added
         tasks && !r.tasks.length ? h('span', { class: 'dim' }, '  read') : '',
-        r.why ? h('span', { class: 'dim' }, ` · ${r.why}`) : '',
+        r.found ? h('span', { class: 'c-yellow', title: `cloned into ${r.foundAt ?? 'the plan’s folder'}/ behind ATF’s back (a person, an agent running git clone); taken in by its remote URL` }, '  found') : '',
+        r.why && !r.found ? h('span', { class: 'dim' }, ` · ${r.why}`) : '',
         // its tasks, one per line under its name
         tasks ? h('span', { class: 'rtasks' }, ...r.tasks.map((x) => h('a', { class: 'rtask', title: `${x.title}${x.how === 'changed' ? '' : ' · its checkout of it, in its task directory; no changes ended there yet'}`, onclick: (e) => (e.stopPropagation(), ctx.openTask(p, x.task)) }, x.task, x.how === 'changed' ? '' : h('span', { class: 'dim' }, ' (checkout)'), x.person && p.st.shared ? h('span', { class: 'dim' }, ` ${ctx.whoOf(p, x.person)}`) : '', x.branch ? h('span', { class: 'dim mono' }, ' ', folderLink(p, x.dir, `⎇ ${x.branch}`, `${x.task}'s worktree of ${r.name}`)) : ''))) : '',
         !tasks && branches.length ? h('span', { class: 'dim mono' }, `  ⎇ ${branches.join(', ')}`) : ''),
