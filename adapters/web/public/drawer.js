@@ -1,5 +1,6 @@
 // The inspector: details of one thing (a task, a plan, a run, a file, a diff) in a panel
-// that slides in over In flight, with the cockpit staying where it is. One at a time; what
+// that slides in over the cockpit, with the cockpit staying where it is: beside the list it
+// was opened from (Plans, Needs you / Your tasks), else from the right over In flight. One at a time; what
 // you open from it goes on top, ‹ (or the browser's back) returns, esc closes. Its views
 // keep their state (a draft being written) while you go back and forth.
 import { h, store, pressing, afterPress } from './util.js';
@@ -8,8 +9,15 @@ import { h, store, pressing, afterPress } from './util.js';
  * `host`: the drawer element. `render(view, el)` draws a view into `el`; `head(view)` ->
  * {crumbs: [{label, run?, tip?, cls?}], colour?: the plan's, tabs: [{label, key, on}], tools: [elements], status?: element}
  * (the status: on the tabs' row, at its right); `onChange()`.
+ * `origin()`: where what is being opened was opened from ('plans', 'left', 'right'), or
+ * undefined (from inside the details, a key, the search: where the details are already);
+ * `beside(from)`: the left edge (px, in the host's parent) to open at beside that list, or
+ * null (the list hidden, no room left beside it: from the right, as from In flight).
+ * `via()`: the key of the item (a view in the stack) that what is being opened is a tab of
+ * (a Needs-you item's task, its live runs, …), or undefined. An item and its tabs are one
+ * step: switching between them is not a step back, ‹ leaves them for what was before.
  */
-export function createDrawer({ host, render, head, onChange = () => {}, storeKey = 'drawer', nav = true }) {
+export function createDrawer({ host, render, head, onChange = () => {}, storeKey = 'drawer', nav = true, origin = () => undefined, beside = () => null, via = () => undefined }) {
   // nav: false for a second panel beside another (Needs you's details outside the cockpit):
   // not in the browser's history, not remembered, no width toggle
   const views = new Map(); // key -> view {key, kind, ..., rt}; kept while in the stack
@@ -26,18 +34,39 @@ export function createDrawer({ host, render, head, onChange = () => {}, storeKey
     return rest;
   };
 
+  /** How many keys at the top of `st` the shown step takes: 2 for a tab of the item under it. */
+  const stepLen = (st = stack) => {
+    const top = views.get(st[st.length - 1]);
+    return top?.via && st.length > 1 && st[st.length - 2] === top.via ? 2 : 1;
+  };
+
   /** Show `desc` ({key, kind, ...}). `replace`: instead of the current one (its tabs). */
   function open(desc, { replace = false, push = true } = {}) {
     const old = cur();
     let v = views.get(desc.key);
     if (v) Object.assign(v, desc);
     else views.set(desc.key, (v = { ...desc, rt: {} }));
+    const from = origin();
+    v.from = from !== undefined ? from : (old?.from ?? null);
     if (old && old.key === v.key) return draw(), v;
+    // a tab of an item: named by via(), or another tab (replace: Live, Changes, by their keys
+    // too) of the same task or plan as the tab shown
+    const sameThing = replace && old?.via && desc.kind !== 'need' && v.pk === old.pk && (v.task ?? null) === (old.task ?? null);
+    const of = via() ?? (sameThing ? old.via : undefined);
+    if (of && of !== v.key && stack.includes(of)) v.via = of;
+    else delete v.via;
     if (old) old.rt.hidden?.();
-    if (replace && stack.length) stack[stack.length - 1] = v.key;
+    // within one item (it and its tabs): the item, then the tab shown, in the same step
+    const base = v.via ?? v.key;
+    const same = !!old && (old.key === base || old.via === base) && stack.includes(base);
+    if (same && v.via) {
+      const rest = stack.filter((k) => k !== v.key);
+      stack = [...rest.slice(0, rest.lastIndexOf(base) + 1), v.key];
+    } else if (same) stack = stack.slice(0, stack.lastIndexOf(base) + 1);
+    else if (replace && stack.length) stack = [...stack.slice(0, stack.length - stepLen()).filter((k) => k !== v.key), v.key];
     else stack = [...stack.filter((k) => k !== v.key), v.key];
     prune();
-    if (push && nav) (replace && old ? history.replaceState : history.pushState).call(history, { atf: stack }, '');
+    if (push && nav) ((same || replace) && old ? history.replaceState : history.pushState).call(history, { atf: stack }, '');
     host.classList.add('on');
     draw(true);
     return v;
@@ -47,7 +76,7 @@ export function createDrawer({ host, render, head, onChange = () => {}, storeKey
   }
   function back() {
     cur()?.rt.hidden?.();
-    stack = stack.slice(0, -1);
+    stack = stack.slice(0, -stepLen());
     prune();
     stack.length ? draw(true) : hide();
   }
@@ -72,19 +101,30 @@ export function createDrawer({ host, render, head, onChange = () => {}, storeKey
     if (views.has(top)) {
       cur()?.rt.hidden?.();
       stack = want.filter((k) => views.has(k));
+      prune();
       host.classList.add('on');
       draw(true);
     }
   });
 
+  /** Where the panel stands: beside the list it came from (`data-side=left`, `--d-left`), else on the right. */
+  function place() {
+    const v = cur();
+    const left = v?.from && v.from !== 'right' ? beside(v.from) : null;
+    if (left == null) return void (delete host.dataset.side, delete host.dataset.from);
+    host.dataset.side = 'left';
+    host.dataset.from = v.from;
+    host.style.setProperty('--d-left', `${left}px`);
+  }
   function draw(moved = false) {
     const v = cur();
     if (!v) return hide();
+    place();
     const hd = head(v);
     // what it belongs to: the plan's colour on the panel's edge (as on the plan's box)
     hd.colour ? host.style.setProperty('--pl', hd.colour) : host.style.removeProperty('--pl');
     bar.replaceChildren(
-      h('button', { class: 'icon', title: nav ? 'back (the browser’s back too)' : 'back', disabled: stack.length < 2 ? true : null, onclick: () => (nav ? history.back() : back()) }, '‹'),
+      h('button', { class: 'icon', title: nav ? 'back (the browser’s back too)' : 'back', disabled: stack.length - stepLen() < 1 ? true : null, onclick: () => (nav ? history.back() : back()) }, '‹'),
       h(
         'nav',
         { class: 'crumbs' },
@@ -95,7 +135,7 @@ export function createDrawer({ host, render, head, onChange = () => {}, storeKey
         ]),
       ),
       ...(hd.tools ?? []),
-      !nav ? '' : h('button', { class: 'icon', title: document.body.classList.contains('dwide') ? 'back to its width (f)' : 'over all the panels: more room to read; the terminal stays (f)', 'aria-pressed': String(document.body.classList.contains('dwide')), onclick: toggleWide }, '⤢'),
+      !nav ? '' : h('button', { class: 'icon', title: document.body.classList.contains('dwide') ? 'back to its width (f)' : host.dataset.side ? 'wider: over everything right of the list; the terminal stays (f)' : 'over all the panels: more room to read; the terminal stays (f)', 'aria-pressed': String(document.body.classList.contains('dwide')), onclick: toggleWide }, '⤢'),
       h('button', { class: 'icon', title: 'close (esc)', onclick: close }, '×'),
       hd.tabs?.length || hd.status
         ? h(
@@ -162,15 +202,16 @@ export function createDrawer({ host, render, head, onChange = () => {}, storeKey
     if (cur()) draw();
   }
 
-  // resizing: the grip on its left edge
+  // resizing: the grip on its free edge (the left one; the right one beside a list)
   const grip = host.querySelector('.dgrip');
   grip.addEventListener('pointerdown', (e) => {
     e.preventDefault();
     grip.setPointerCapture(e.pointerId);
-    const right = host.getBoundingClientRect().right;
+    const { left, right } = host.getBoundingClientRect();
     const parent = host.parentElement.getBoundingClientRect();
+    const side = host.dataset.side === 'left';
     const move = (ev) => {
-      const w = Math.round(Math.max(380, Math.min(parent.width - 40, right - ev.clientX)));
+      const w = Math.round(Math.max(380, side ? Math.min(parent.right - left, ev.clientX - left) : Math.min(parent.width - 40, right - ev.clientX)));
       document.documentElement.style.setProperty('--w-drawer', `${w}px`);
       store.set('sizes', { ...store.get('sizes', {}), 'w-drawer': `${w}px` });
     };
@@ -187,6 +228,9 @@ export function createDrawer({ host, render, head, onChange = () => {}, storeKey
     current: cur,
     isOpen: () => !!cur(),
     toggleWide,
+    /** Back to the item a tab is of (its first tab): the same step. */
+    toItem: (key) => views.has(key) && open(views.get(key)),
+    place: () => cur() && place(),
     shows: (key) => cur()?.key === key,
     get: (key) => views.get(key),
   };

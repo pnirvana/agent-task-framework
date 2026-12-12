@@ -519,7 +519,9 @@ runs: no task in progress that nobody works on.
 - **Needs you** (left, top): what needs the human now, per plan, each with its action
   at hand; answers, change requests and closing notes are written right there. An item
   opens in the details as itself (not its task): what it is in full, its context, its
-  actions, then tabs to the task, Live, Changes; once handled it stays, greyed, saying so. Besides the
+  actions, then tabs to the task, Live, Changes (an item of the plan: Plan, Log, Changes,
+  Diff), the item staying the first tab in those views (they remember it: `via`); the item
+  and its tabs are one step (switching tabs adds none, back leaves them all); once handled it stays, greyed, saying so. Besides the
   plan's attention: commands held for the human's approval (from the live glance) and
   orphaned tasks (below). **Your tasks** below it, a panel of its own: what the human
   will have to do eventually, not now.
@@ -565,7 +567,12 @@ runs: no task in progress that nobody works on.
   foreground process group (`ps -o tpgid`) is not the shell's (`working`, with the command's
   name) or is (`idle`): not its output, which typing and prompts produce too. The browser still cannot start commands over the
   WebSocket: a shell is started by the server, in a known project or home.
-- **Details** slide in over In flight (one at a time, tabs per kind, `‹` / the browser's
+- **Details** open beside the list they were opened from (a click in Plans or in the Needs
+  you / Your tasks column; ⏎ in a list is a click), close to the row, the list in sight: its
+  row marked on the edge that touches them, `j k` there show the next row's; wide (`f`),
+  everything right of the list. From In flight, a key or the search (none known: where they
+  are already) and with under 520px beside the list they slide in over In flight from the
+  right (one at a time, tabs per kind, `‹` / the browser's
   back / `esc`). A task's state sits on the tabs' row: the Plans view's dot, in words. Files and diffs open there too.
 - **Terminal** across the bottom: the one shown, titled plan › Coordinator (or plan ›
   task · agent), and the list of all terminals beside it, per plan, coordinator first.

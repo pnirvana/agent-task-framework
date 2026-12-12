@@ -123,7 +123,9 @@ Plans that need you come first, then those at work, then the quiet ones.
   and closing notes are written right there (`⌘/ctrl+⏎` sends). Clicking an item shows
   it in the details: the question, review, failure or command in full, its context (the
   task's steps, its last run, its agent; who waits on a task of yours) and its actions;
-  tabs lead on to the task, its live runs and changes. A coordinator waiting at its prompt
+  tabs lead on to the task, its live runs and changes (or the plan, its log, changes, diff),
+  the item staying the first tab while you go through them: the item and its tabs are one
+  step back (`‹`, the browser's back: to what was shown before the item). A coordinator waiting at its prompt
   opens its terminal.
 - **Permission requests**: an agent's harness (Copilot, opencode) asks whether it may run something:
   Allow, Allow for session (that command, e.g. all `npm` commands, or all file changes, not
@@ -147,7 +149,11 @@ Plans that need you come first, then those at work, then the quiet ones.
   (the kind's compact view: modules, tests, failures, a pipeline's jobs, a deployment).
   A plan where nothing is in progress is one line (its name, progress, coordinator chip; a
   click opens it): in Mine nothing of yours, in the whole plan (V) nothing of anyone's.
-- **Details** slide in over In flight (a task, a plan, a run, a file, a diff), with
+- **Details** (a task, a plan, a run, a file, a diff) open beside the list you opened them
+  from: from Needs you or Your tasks right of that column, from Plans right of Plans, the
+  list staying in sight with the row shown marked on its edge (`j k` in it shows the next
+  row's); from In flight, the search or a key on the right, over In flight. Too little room
+  beside the list (under 520px): on the right too. With
   tabs: a task's Overview, Live, Changes; a plan's Overview, Log, Changes, Diff. A task's
   state is beside its tabs: the dot of the Plans view with its status in words ("in
   progress · no agent runs it", "todo · waits on T13.1.1", "2 working · 0/2 parts done"). `esc`
@@ -190,7 +196,8 @@ shown and the terminal.
   Dracula, One Dark, Nord, Gruvbox, Solarized; Settings › Yours › Theme, or `>theme` in the search.
   An agent that asks its terminal for its colours when it starts (opencode) gets the theme's, also
   when nobody has its terminal open.
-- **The details, wider** (`f` or ⤢): over all the panels; the terminal stays.
+- **The details, wider** (`f` or ⤢): over all the panels, or beside a list over everything
+  right of it (the list stays); the terminal stays.
 
 ## Workspaces: Files, Shells, Kubernetes, and your own
 
@@ -294,7 +301,7 @@ leave it in each.
 | `alt+1` … `alt+9` | the coordinators' terminals, in the order of the plans |
 | `C` | the coordinator of the plan you are at (the details', else the one in focus, else the terminal's); `g` too with no details open |
 | `F` | the focus menu: `F` focus here / all plans again, `t` a new tab, `w` a new window |
-| `f` | the details over all the panels, or back |
+| `f` | the details over all the panels (beside a list: everything right of it), or back |
 | `,` | settings |
 | `ctrl+\`` | hide / show the terminal |
 | `ctrl+shift+\`` | a new shell (in the shown plan's project, else your home folder) |
