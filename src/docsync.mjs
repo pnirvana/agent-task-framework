@@ -87,6 +87,21 @@ function scan(dir) {
   return out;
 }
 
+/**
+ * Documents only this devpod has: changed or new here since the last sync, or held (a
+ * secret, too large, no gitleaks). [{path, why}]. Putting a plan away waits for none.
+ */
+export function unsyncedDocs(root, plan) {
+  const s = readState(root, plan);
+  const out = [];
+  for (const [rel, f] of Object.entries(scan(docsDir(root, plan)))) {
+    const had = s.files[rel];
+    if (!had || had.size !== f.size || had.mtime !== f.mtime) out.push({ path: rel, why: had ? 'changed here, not synced yet' : 'new here, not synced yet' });
+  }
+  for (const h of Object.values(s.held)) if (!out.some((o) => o.path === h.path)) out.push({ path: h.path, why: `held: ${h.reason ?? 'not shared'}` });
+  return out;
+}
+
 /** A cheap signature of the documents folder (names, sizes, times): changed when a file is. */
 export function docsSignature(root, plan) {
   const f = scan(docsDir(root, plan));

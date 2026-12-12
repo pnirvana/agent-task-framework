@@ -224,6 +224,9 @@ export function withLock(root, planId, fn, timeoutMs = 10_000) {
  * Also refreshes state.json (a convenience snapshot for frontends).
  */
 export function transact(root, planId, actor, fn) {
+  // put away on this devpod (src/away.mjs): read-only until continued (a shared plan is not
+  // synced meanwhile: a write here would wait unseen, and others' would not come)
+  if (fs.existsSync(path.join(planDir(root, planId), 'away.json'))) throw new Error(`${planId} is put away on this devpod: read-only until you continue it (atf plan continue ${planId})`);
   // always local, also for a shared plan: its sync process pushes what is written here
   // (src/syncd.mjs), so a write never waits for the network nor fails with it
   return transactLocal(root, planId, actor, fn);

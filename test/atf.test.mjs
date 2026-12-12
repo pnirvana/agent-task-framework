@@ -5188,6 +5188,88 @@ test('atf disk: task directories with their size and whether each can go; remove
   fs.rmSync(remotes, { recursive: true, force: true });
 });
 
+test('putting a plan away: its task directories go, a shared plan\'s documents too; read-only meanwhile, its log kept to look at; continue syncs it; refused while something would be lost', async () => {
+  const g = (cwd, ...args) => execFileSync('git', ['-c', 'user.email=l@x', '-c', 'user.name=l', ...args], { cwd, stdio: 'pipe' }).toString().trim();
+  const remotes = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-origins-'));
+  const shop = path.join(remotes, 'shop.git');
+  g(remotes, 'init', '-q', '--bare', '-b', 'main', shop);
+  const seed = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-seed-'));
+  g(seed, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(seed, 'README'), 'shop');
+  g(seed, 'add', '.');
+  g(seed, 'commit', '-qm', 'seed');
+  g(seed, 'push', '-q', shop, 'main');
+  const a = sandbox();
+  a.env.ATF_REPOS_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-repos-'));
+  const root = path.join(a.dir, '.atf');
+  const plan = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  const remoteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-remote-'));
+  a.run(['plan', 'share', '--to', `dir:${remoteDir}`]);
+  a.run(['plan', 'repo', 'add', shop]);
+  a.run(['add', 'Fees']);
+  a.run(['add', 'Emails']);
+  const d1 = a.run(['workspace', 'T1', '--repo', path.join(a.dir, 'shop')]).dir;
+  const d2 = a.run(['workspace', 'T2', '--repo', path.join(a.dir, 'shop')]).dir;
+  const t2 = path.join(d2, 'shop');
+  fs.writeFileSync(path.join(t2, 'emails.txt'), 'x');
+  g(t2, 'add', '.');
+  g(t2, 'commit', '-qm', 'emails'); // T2 open, its work committed
+  const pd = path.join(root, 'plans', plan);
+  fs.writeFileSync(path.join(pd, 'docs', 'notes.md'), '# notes'); // a document, synced on the way
+  fs.mkdirSync(path.join(pd, 'scratch'), { recursive: true });
+  fs.writeFileSync(path.join(pd, 'scratch', 'data.csv'), '1,2'); // only this devpod has it
+  // something that would be lost holds it: changes not committed in T1's checkout
+  fs.writeFileSync(path.join(d1, 'shop', 'README'), 'half');
+  const held = a.runFail(['plan', 'away', '--yes']);
+  assert.match(held.blockers.join(), /T1 \(T1-fees\): shop: changes not committed/);
+  assert.ok(fs.existsSync(d1) && fs.existsSync(path.join(pd, 'events.jsonl')), 'nothing done');
+  g(path.join(d1, 'shop'), 'checkout', '--', 'README');
+  // what it would do, then done
+  const dry = a.run(['plan', 'away']);
+  assert.deepEqual([dry.dry, dry.shared, dry.blockers, dry.dirs.map((x) => x.task).sort()], [true, true, [], ['T1', 'T2']]);
+  assert.ok(dry.copy > 0 && dry.scratch > 0);
+  const done = a.run(['plan', 'away', '--yes']);
+  assert.equal(done.done, true);
+  assert.ok(!fs.existsSync(d1) && !fs.existsSync(d2), 'open tasks\' directories too');
+  assert.ok(!fs.existsSync(path.join(pd, 'docs')) && fs.existsSync(path.join(pd, 'away.json')), 'its documents gone');
+  assert.equal(fs.readFileSync(path.join(pd, 'scratch', 'data.csv'), 'utf8'), '1,2', 'scratch: only this devpod has it');
+  // looked at while put away, as it was; not changed
+  assert.deepEqual(Object.keys(a.run(['plan', 'show']).tasks), ['T1', 'T2']);
+  assert.match(a.runFail(['add', 'More']).error ?? '', /put away on this devpod: read-only until you continue it/);
+  // meanwhile another devpod adds a task (pushed to the remote directly, as its sync would)
+  const { dirRemote } = await import('../src/remotes/dir.mjs');
+  const rem = dirRemote({ kind: 'dir', path: remoteDir });
+  const last = (await rem.pull(plan, 0)).at(-1);
+  await rem.push(plan, [{ seq: last.seq + 1, ts: new Date().toISOString(), type: 'task.created', task: 'T3', actor: { id: 'greg', role: 'coordinator', person: 'greg@example.test' }, data: { title: 'Reports' } }], last.seq);
+  const list = a.run(['plan', 'list']);
+  assert.equal(list.find((p) => p.id === plan).away.shared, true, 'listed as put away');
+  assert.match(execFileSync('node', [ATF, 'plan', 'list'], { cwd: a.dir, env: a.env }).toString(), /put away .* atf plan continue/);
+  // continue: synced (what others did meanwhile), the documents with it; the open tasks' directories made again
+  const c = a.run(['plan', 'continue', plan]);
+  assert.ok(c.events > 0);
+  assert.deepEqual([c.restored.map((x) => x.task).sort(), c.failed], [['T1', 'T2'], []]);
+  assert.ok(fs.existsSync(path.join(d1, 'shop', 'README')), 'T1\'s directory back');
+  assert.ok(!fs.existsSync(path.join(pd, 'away.json')));
+  assert.deepEqual(Object.keys(a.run(['plan', 'show']).tasks), ['T1', 'T2', 'T3'], 'Greg\'s task came');
+  a.run(['add', 'More']); // writable again
+  assert.equal(fs.readFileSync(path.join(pd, 'docs', 'notes.md'), 'utf8'), '# notes');
+  assert.equal(fs.readFileSync(path.join(t2, 'emails.txt'), 'utf8'), 'x', 'T2\'s directory back, its work on its branch');
+  // a solo plan: its folder stays, only its task directories go
+  a.run(['plan', 'new', 'Solo']);
+  const solo = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  a.run(['add', 'Thing']);
+  const d3 = a.run(['workspace', 'T1', '--repo', path.join(a.dir, 'shop')]).dir;
+  const s = a.run(['plan', 'away', '--yes']);
+  assert.equal(s.shared, false);
+  assert.ok(!fs.existsSync(d3));
+  assert.ok(fs.existsSync(path.join(root, 'plans', solo, 'events.jsonl')), 'the log stays');
+  assert.equal(a.run(['plan', 'list']).find((p) => p.id === solo).away.shared, false);
+  assert.deepEqual(a.run(['plan', 'continue', solo]).restored.map((x) => x.task), ['T1']);
+  assert.ok(fs.existsSync(d3), 'the solo plan\'s directory back');
+  assert.equal(a.run(['plan', 'list']).find((p) => p.id === solo).away, null);
+  fs.rmSync(remotes, { recursive: true, force: true });
+});
+
 test('atf spawn: an agent starts in its task\'s directory (its parent\'s for a subtask), else the project folder', async () => {
   const { dir, run } = sandbox();
   const root = path.join(dir, '.atf');

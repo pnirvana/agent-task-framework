@@ -74,7 +74,8 @@ export function checkTaskDir(dir, { cwds = processCwds() } = {}) {
   if (!r.here) return r;
   const rd = real(dir);
   r.busy = cwds.filter((p) => real(p.cwd) === rd || real(p.cwd).startsWith(rd + path.sep)).map(({ pid, cmd }) => ({ pid, cmd }));
-  if (r.busy.length) r.holds.push(`in use: ${r.busy.map((b) => `${b.cmd} (${b.pid})`).join(', ')}`);
+  // a shell in a terminal, an agent, an editor: its working directory is in there
+  if (r.busy.length) r.holds.push(`in use: ${r.busy.map((b) => `${b.cmd} (pid ${b.pid})`).join(', ')} ${r.busy.length > 1 ? 'are' : 'is'} working in this folder (a terminal that cd'd there: cd out of it or close it; an agent: stop it)`);
   r.size = sizeOf(dir);
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     const at = path.join(dir, e.name);
@@ -165,4 +166,16 @@ export function sharedDisk() {
     const fh = fs.statSync(path.join(s.bare, 'FETCH_HEAD'), { throwIfNoEntry: false });
     return { ...s, size: sizeOf([s.bare, s.read].filter(Boolean)), worktrees, fetched: fh ? fh.mtimeMs : null };
   });
+}
+
+/** Bytes of a folder (its entries but the ones in `skip`, by name); 0 when it is not there. */
+export function sizeOfPlanCopy(dir, skip = new Set()) {
+  let names = [];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return 0;
+  }
+  const paths = names.filter((n) => !skip.has(n)).map((n) => path.join(dir, n));
+  return paths.length ? sizeOf(paths) : 0;
 }

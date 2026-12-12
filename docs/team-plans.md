@@ -378,7 +378,7 @@ event's person is you); Needs you, your tasks and notifications show a `human` i
 to its person, and the views name them. Live output, terminals and sessions stay local. The local plan
 is the synced copy from then on; the coordinator carries on. Sharing is not undone.
 
-### Leaving, putting away, disk (designed 2026-12-11; built: no pause for a shared plan, one clone per repository, handing clones over, the disk view)
+### Leaving, putting away, disk (designed 2026-12-11; built: no pause for a shared plan, one clone per repository, handing clones over, the disk view, put away and continue)
 
 A shared plan lives in the database until it is closed. What a person needs is not to
 stop it for everyone but to have it out of their way, or off their disk, and back when
@@ -401,7 +401,8 @@ is said with a note or a question. A solo plan keeps Pause.
   name (a question `--for lea`, a review of theirs). Nothing is removed. Their own choice,
   on their devpod only (as Hide: in the browser's or the devpod's settings, not the log).
 - **Put away** frees the disk: the plan's task directories and its local folder go (the
-  log, documents and scratch are in the database). **Continue** pulls them back; task
+  log and documents are in the database; its scratch folder is never shared, so it stays in
+  the stub). **Continue** pulls them back; task
   directories come back when the person or an agent starts on a task (`atf workspace`, as
   on another devpod). They stay on the plan: questions for them still reach them, their
   tasks stay theirs, the plan is listed under Put away.
@@ -540,8 +541,22 @@ process working there now is all the check would see); the CLI takes one by name
 committed, commits on no branch, or a process working in it (any process's working
 directory, lsof or /proc: sessions, agents in any harness, a terminal); ignored files that
 are not build output and files beside the repositories go to `.atf/kept/<directory>`.
+Only finished tasks' directories go one by one (an open one by name, `--open`). Put away
+and Continue (2026-12-12, src/away.mjs): `atf plan away [--yes]` (first what it would do)
+removes all the plan's task directories, open tasks' too, under the same checks, and a
+shared plan's documents (`docs/`); its log stays (small), so a plan put away can still be
+looked at, read-only (the store refuses writes; it is not synced meanwhile), and its scratch
+folder stays (never shared); refused while a directory holds something, its coordinator or
+agents run (the session daemon's), or a shared plan has what only this devpod has (events
+not synced, documents changed here or held: it is synced first). `atf plan continue <id>`
+syncs a shared plan (what others did meanwhile, its documents) and makes the directories
+of the tasks still open again, each on its branch from the shared clone (finished meanwhile:
+not). The sync process leaves a
+plan put away alone; `atf plan list` and atf-web's Plans list them under Put away
+(Continue), off Needs you; atf-web: Put away… on a plan's page shows what it would do, then
+does it. While put away, what is addressed to the person is not seen until they continue.
 Not yet: closing a plan offering to remove its directories, taking a found clone in
-automatically, Put away / Continue, Leave, Mute.
+automatically, Leave, Mute.
 
 **Order:** Pause off for shared plans; one clone per repository, with reading checkouts,
 `atf plan repo add` and finding clones made behind ATF's back (the largest saving: what

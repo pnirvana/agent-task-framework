@@ -34,6 +34,9 @@
 //                           talk it through, or the plan created (and its coordinator started)
 //   GET  /api/disk          a plan's task directories here: size, whether each can go (src/disk.mjs)
 //   POST /api/disk/remove   {root, plan, tasks | canGo}: removed, only what can be rebuilt
+//   GET  /api/away          what putting a plan away would do (src/away.mjs)
+//   POST /api/away          {root, plan}: put away on this devpod
+//   POST /api/continue      {root, plan}: back (a shared plan fetched again)
 //   GET  /api/workspaces    the workspaces (docs/workspaces-design.md) besides the cockpit: built
 //                           in (./workspaces/<name>) and yours (~/.config/atf/workspaces/<name>);
 //                           their files are served at /ws/<name>/<file>
@@ -88,6 +91,7 @@ import { remoteFromArg } from '../../src/share.mjs';
 import { syncRunning } from '../../src/syncd.mjs';
 import { repositoriesOf, workspacesOf } from '../../src/workspace.mjs';
 import { planDisk, processCwds, removeTaskDir } from '../../src/disk.mjs';
+import { awayOf, awayPlans, continuePlan, putAway, putAwayReport } from '../../src/away.mjs';
 import { codeSig } from '../../src/sessiond.mjs';
 import { teamEnabled } from '../../src/team.mjs';
 
@@ -559,6 +563,12 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     const projects = roots().map((root) => {
       const plans = listPlanIds(root).map((id) => {
         const key = `${root}#${id}`;
+        // put away on this devpod (src/away.mjs): listed as such, off what needs you
+        const away = awayOf(root, id);
+        if (away) {
+          const st = plan(root, id);
+          return { key, root, id, open: false, away, summary: { title: st.title, status: st.status, progress: st.progress, total: st.total, updated_at: st.updated_at } };
+        }
         if (only && !only.has(key)) {
           const st = plan(root, id);
           if (['active', 'paused'].includes(st.status)) return { key, root, id, open: true, same: true };
@@ -569,6 +579,8 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         const { st } = v;
         return { key: v.key, root, id, open: false, summary: { title: st.title, status: st.status, progress: st.progress, total: st.total, updated_at: st.updated_at } };
       });
+      // shared plans put away: only their stub here (no log)
+      for (const a of awayPlans(root)) if (!plans.some((x) => x.id === a.id)) plans.push({ key: `${root}#${a.id}`, root, id: a.id, open: false, away: a, summary: { title: a.title, status: null, progress: 0, total: 0, updated_at: a.at } });
       return { root, dir: path.dirname(root), name: path.basename(path.dirname(root)), repo: repoOf(root), plans };
     });
     // coordinators started for a new plan that has not been created yet: their terminals
@@ -1446,6 +1458,30 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         });
         poll().catch(() => {});
         return json(res, done.every((x) => x.removed) ? 200 : 409, { dirs: done, freed: done.reduce((n, x) => n + (x.freed ?? 0), 0) });
+      }
+      case 'GET /api/away': {
+        // what putting the plan away would do (src/away.mjs): a shared plan synced first
+        const root = known(q.root, q.plan);
+        const r = await putAwayReport(root, q.plan);
+        return json(res, 200, { ...r, dirs: r.dirs.map(({ dir, ...x }) => x) });
+      }
+      case 'POST /api/away': {
+        const b = await readBody(req);
+        const root = known(b.root, b.plan);
+        try {
+          const r = await putAway(root, b.plan, { person: currentPerson(root)?.email ?? null });
+          poll().catch(() => {});
+          return json(res, 200, { ok: true, freed: r.freed, removed: r.removed, shared: r.shared });
+        } catch (e) {
+          return json(res, 409, { ok: false, error: e.message, blockers: e.report?.blockers ?? [e.message] });
+        }
+      }
+      case 'POST /api/continue': {
+        const b = await readBody(req);
+        const r0 = known(b.root); // the project (a shared plan put away has no log here to check by)
+        const r = await continuePlan(r0, b.plan, { person: currentPerson(r0) });
+        poll().catch(() => {});
+        return json(res, 200, { ok: true, ...r });
       }
       case 'GET /api/file': {
         const root = known(q.root);

@@ -79,6 +79,7 @@ import { startSync, syncRunning } from '../src/syncd.mjs';
 import { findClone, makeWorkspace, repoInfo, repositoriesOf, taskRepositories, workspaceDir, workspaceOf, workspacesOf } from '../src/workspace.mjs';
 import { foundRepos, handOver, handOverReport, isRepoLink, linkRepo, ownClones, reposDir, sizeOf, updateReading } from '../src/repos.mjs';
 import { planDisk, processCwds, removeTaskDir, sharedDisk } from '../src/disk.mjs';
+import { awayOf, awayPlans, continuePlan, isAway, putAway, putAwayReport } from '../src/away.mjs';
 import { sharePlan, joinPlan, remoteFromArg } from '../src/share.mjs';
 import { teamEnabled, TEAM_OFF, teamSettings } from '../src/team.mjs';
 import { syncShared, recordedBlob, heldOf, shareAnyway } from '../src/docsync.mjs';
@@ -155,6 +156,15 @@ Setup / plans
                                         process working there keep one; ignored files that are
                                         not build output go to .atf/kept. Comes back with
                                         atf workspace <task>
+  atf plan away [<plan>] [--yes]       put the plan away on this devpod (without --yes: what it
+                                        would do): its task directories go (open tasks' too, only
+                                        what can be rebuilt), a shared plan's documents too; read-
+                                        only meanwhile (its log kept to look at); refused while
+                                        something would be lost (changes not committed, not
+                                        synced) or it runs
+  atf plan continue <plan>              work on it again: a shared plan synced (what others did
+                                        meanwhile, its documents); its open tasks' directories
+                                        made again, on their branches
   atf plan share [--to postgres|dir:<path>]  share this plan with your team ([team] in your
                                         config): its log is the shared plan's beginning
   atf plan join <id> [--dir <folder>] [--from postgres|dir:<path>]
@@ -1643,15 +1653,64 @@ const commands = {
         ].join('\n'),
       );
     }
+    if (sub === 'away') {
+      // put away on this devpod (src/away.mjs): its task directories go (open tasks' too, only
+      // what can be rebuilt), a shared plan's local copy too but a stub; without --yes: what
+      // it would do
+      if (pos[0]) FLAGS.plan = pos[0];
+      const { root, planId } = ctx();
+      return (async () => {
+        const cwds = processCwds();
+        let r;
+        try {
+          r = FLAGS.yes ? await putAway(root, planId, { cwds, person: currentPerson(root)?.email ?? null }) : await putAwayReport(root, planId, { cwds });
+        } catch (e) {
+          r = e.report ?? { plan: planId, blockers: [e.message], dirs: [] };
+          process.exitCode = 1;
+        }
+        const L = [
+          `${r.done ? green('✓ put away') : r.blockers.length ? red('✗ stays') : yellow('· put away')} ${bold(planId)} ${dim(r.title ?? '')}`,
+          ...r.dirs.map((x) => `  ${bold(x.task)} ${x.name} ${dim(`· ${x.status} · ${humanSize(x.size)}${x.kept.length ? ` · kept aside: ${x.kept.map((k) => k.path).join(', ')}` : ''}`)}`),
+          ...(r.shared ? [dim(`  its documents (in the database, fetched again on continue) · ${humanSize(r.copy ?? 0)}`)] : []),
+          dim('  read-only until continued (atf plan show still works)'),
+          ...(r.scratch ? [dim(`  scratch kept (only this devpod has it) · ${humanSize(r.scratch)}`)] : []),
+          ...r.blockers.map((b) => red(`  ${b}`)),
+          r.done
+            ? green(`${humanSize(r.freed)} freed. atf plan continue ${planId} brings it back, its open tasks' directories too`)
+            : !r.blockers.length
+              ? dim(`with --yes: put away, up to ${humanSize(r.freed)} freed (atf plan continue ${planId} brings it back)`)
+              : '',
+        ];
+        return out({ ok: !r.blockers.length, dry: !FLAGS.yes, ...r, dirs: r.dirs.map(({ dir, ...x }) => x) }, L.filter(Boolean).join('\n'));
+      })();
+    }
+    if (sub === 'continue') {
+      // back from put away: a shared plan fetched again, the stub gone
+      const { root, actor } = ctx({ needPlan: false });
+      const id = pos[0] || FLAGS.plan || die('atf plan continue <plan>  (atf plan list shows those put away)');
+      if (!isAway(root, id)) die(`${id} is not put away here`);
+      return (async () => {
+        const r = await continuePlan(root, id, { actor, person: currentPerson(root) }).catch((e) => die(e.message));
+        setCurrentPlan(root, id);
+        return out({ ok: true, ...r }, [`${green('✓')} ${bold(id)} continued${r.shared ? ` · ${r.events} events` : ''}${r.restored.length ? ` · task directories back: ${r.restored.map((x) => x.task).join(', ')}` : ''}`, ...r.failed.map((x) => yellow(`  ${x.task}: ${x.error}`))].join('\n'));
+      })();
+    }
     if (sub === 'list') {
       const { root } = ctx({ needPlan: false });
       const cur = getCurrentPlan(root);
       const plans = listPlanIds(root).map((id) => {
         const s = loadPlan(root, id);
-        return { id, title: s.title, status: s.status, progress: s.progress, total: s.total, updated_at: s.updated_at, current: id === cur };
+        return { id, title: s.title, status: s.status, progress: s.progress, total: s.total, updated_at: s.updated_at, current: id === cur, away: awayOf(root, id) };
       });
-      plans.sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''));
-      return out(plans, plans.map((p) => `${p.current ? green('*') : ' '} ${bold(p.id)} ${p.title} ${dim(`${p.status} · ${Math.round(p.progress * 100)}% of ${p.total} · ${ago(p.updated_at)}`)}`).join('\n') || 'no plans');
+      // shared plans put away: only their stub here
+      for (const a of awayPlans(root)) if (!plans.some((p) => p.id === a.id)) plans.push({ id: a.id, title: a.title, status: null, progress: 0, total: 0, updated_at: a.at, current: a.id === cur, away: a });
+      plans.sort((a, b) => !!a.away - !!b.away || (b.updated_at || '').localeCompare(a.updated_at || ''));
+      return out(
+        plans,
+        plans
+          .map((p) => (p.away ? dim(`  ${p.id} ${p.title} · put away ${ago(p.away.at)}${p.away.shared ? ' (shared: fetched again on continue)' : ''} · atf plan continue ${p.id}`) : `${p.current ? green('*') : ' '} ${bold(p.id)} ${p.title} ${dim(`${p.status} · ${Math.round(p.progress * 100)}% of ${p.total} · ${ago(p.updated_at)}`)}`))
+          .join('\n') || 'no plans',
+      );
     }
     if (sub === 'use') {
       const { root } = ctx({ needPlan: false });

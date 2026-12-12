@@ -63,6 +63,7 @@ export function startSync({ log = () => {}, roots = () => knownRoots(), rescanMs
 
   const run = async (e) => {
     if (stopped) return null;
+    if (fs.existsSync(path.join(e.root, 'plans', e.plan, 'away.json'))) return null; // put away meanwhile
     if (e.running) {
       e.again = true;
       return e.running;
@@ -152,6 +153,8 @@ export function startSync({ log = () => {}, roots = () => knownRoots(), rescanMs
       for (const plan of ids) {
         const cfg = remoteConfig(root, plan);
         if (!cfg) continue;
+        // put away here (src/away.mjs): its stub only, nothing fetched until Continue
+        if (fs.existsSync(path.join(root, 'plans', plan, 'away.json'))) continue;
         const key = `${root}#${plan}`;
         seen.add(key);
         const sig = JSON.stringify(cfg);

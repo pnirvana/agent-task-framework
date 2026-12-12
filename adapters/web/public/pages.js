@@ -291,6 +291,7 @@ function taskPage(tab, p) {
 // ---------------------------------------------------------------- the plan page
 function planPage(tab, p) {
   const st = p.st;
+  const awayCard = awayView(p);
   const c = p.coordinator || {};
   const coordAgent = (p.agents || []).find((a) => a.role === 'coordinator' && !a.focus && !a.exited);
   const facts = h(
@@ -308,6 +309,8 @@ function planPage(tab, p) {
   const out = [h('h1', {}, st.title, ' ', ctx.sharedChip?.(p) ?? ''), facts, proj, h('div', { class: 'progress', style: 'max-width:420px' }, h('i', { style: `width:${Math.round((st.progress || 0) * 100)}%` }))];
   out.push(h('div', { class: 'toolbar' }, ctx.actionsFor({ p, tab }).map(btn)));
   out.push(composer(tab));
+  if (awayCard) out.push(awayCard);
+  if (p.away) out.push(h('div', { class: 'card' }, h('h3', {}, 'Put away on this devpod'), h('p', {}, `As it was ${ago(p.away.at)} ago, read-only: its task directories were removed${p.away.shared ? ', its documents too, and it is not synced meanwhile (what others did shows when you continue)' : ''}. Continue to work on it again: its open tasks’ directories are made again, on their branches.`)));
   if (st.status === 'paused') out.push(h('div', { class: 'card' }, h('h3', {}, '⏸ Paused'), h('p', {}, st.status_message && st.status_message !== 'paused by the human' ? st.status_message : 'Set aside: nothing of it shows under Needs you, no notifications, its coordinator starts nothing.'), h('p', { class: 'meta' }, 'Resume it (above) to go on.')));
   for (const it of p.attention?.mine ?? []) {
     if (it.kind === 'coordinator-question') out.push(h('div', { class: 'card ask' }, h('h3', {}, 'Question for you'), prose(it.message), h('p', { class: 'meta' }, `${ctx.whoOf(p, it.actor)} · ${ago(it.ts)} ago`), h('div', { class: 'toolbar' }, btn({ label: 'Answer', primary: true, run: () => compose(tab, it.question ? 'answer-question' : 'plan-note', p, null, 'Your answer, for the coordinator', { button: 'Send answer', id: it.question }) }), it.question ? btn({ label: 'Drop', run: () => compose(tab, 'drop-question', p, null, 'Drop it: why does it no longer need an answer? (for the coordinator)', { button: 'Drop', id: it.question }) }) : '')));
@@ -396,7 +399,7 @@ function teamSections(p, tab = null) {
           : s.error
           ? h('p', { class: 'c-yellow' }, `Not synced since ${String(s.since ?? '').slice(0, 16).replace('T', ' ')}: ${s.error}. You work on as before; it is pushed when the server is back.`)
           : h('p', { class: 'meta' }, `synced up to #${s.synced}${s.syncedAt ? ` ${ago(s.syncedAt)} ago` : ''}${s.pending ? ` · ${s.pending} to push` : ''}`),
-        s.running || s.off ? '' : h('p', { class: 'c-yellow' }, 'The sync process does not run: what you write stays here, what others write does not come in (atf sync, or restart atf-web).'),
+        p.away ? h('p', { class: 'dim' }, 'Not synced while put away: Continue syncs it.') : s.running || s.off ? '' : h('p', { class: 'c-yellow' }, 'The sync process does not run: what you write stays here, what others write does not come in (atf sync, or restart atf-web).'),
         Object.keys(tm.names ?? {}).length > 1 ? h('p', { class: 'meta' }, `people: ${Object.keys(tm.names).map((e) => (e === tm.me ? `${tm.names[e]} (you)` : tm.names[e])).join(', ')}`) : '',
       ),
     );
@@ -477,6 +480,34 @@ function folderIcon() {
   path.setAttribute('d', 'M1.75 4.25v8a1 1 0 0 0 1 1h10.5a1 1 0 0 0 1-1v-6.5a1 1 0 0 0-1-1H8L6.5 3.25H2.75a1 1 0 0 0-1 1z');
   svg.append(path);
   return svg;
+}
+/**
+ * Putting the plan away (src/away.mjs, ctx.awayOf): what would go and what stays, what stands
+ * in the way, and the button that does it. Null when not asked for.
+ */
+function awayView(p) {
+  const r = ctx.awayOf?.(p);
+  if (!r) return null;
+  const cancel = h('button', { class: 'btn', onclick: () => ctx.cancelAway(p) }, 'Cancel');
+  if (r.loading) return h('div', { class: 'card' }, h('h3', {}, 'Put away?'), h('p', { class: 'meta' }, p.st?.shared ? 'syncing it first, then measuring…' : 'measuring…'), cancel);
+  const blocked = (r.blockers ?? []).length > 0;
+  const rows = [
+    ...(r.dirs ?? []).map((x) => h('div', { class: 'r' }, h('span', { class: `s-${x.status}` }, STATUS_ICON[x.status] ?? ''), h('span', { class: 'm' }, h('b', {}, x.task), ' ', h('span', { class: 'mono' }, x.name), x.kept?.length ? h('span', { class: 'dim' }, ` · kept aside in .atf/kept: ${x.kept.map((k) => k.path).join(', ')}`) : ''), h('span', { class: 'dim' }, size(x.size)))),
+    r.shared ? h('div', { class: 'r' }, h('span', {}, '⇄'), h('span', { class: 'm' }, 'its documents ', h('span', { class: 'dim' }, '(in the database, fetched again on Continue)')), h('span', { class: 'dim' }, size(r.copy ?? 0))) : '',
+  ];
+  return h('div', { class: `card${blocked ? ' fail' : ''}` },
+    h('h3', {}, blocked ? 'It cannot be put away yet' : `Put away “${r.title ?? p.id}”?`),
+    h('p', {}, r.shared
+      ? 'Frees its disk on this devpod: its task directories (open tasks’ too: their work is on their branches) and its documents. You can still look at it, read-only, as it is now; it is not synced until you continue (questions for you wait). Others on the plan see nothing.'
+      : 'Frees its task directories on this devpod (open tasks’ too: their work is on their branches). You can still look at it, read-only, until you continue it.'),
+    rows.some(Boolean) ? h('div', { class: 'rows' }, rows) : h('p', { class: 'meta' }, 'no task directories here'),
+    r.scratch ? h('p', { class: 'meta' }, `Its scratch folder stays (${size(r.scratch)}): only this devpod has it.`) : '',
+    ...(r.blockers ?? []).map((b) => h('p', { class: 'c-red' }, b)),
+    h('div', { class: 'toolbar' },
+      blocked ? '' : btn({ label: `Put away (${size(r.freed ?? 0)} freed)`, primary: true, run: () => ctx.doAway(p) }),
+      blocked ? btn({ label: 'Check again', run: () => ctx.askAway?.(p) }) : '',
+      cancel),
+  );
 }
 /** Bytes as people say them. */
 const size = (n) => (n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(1)} GB` : n >= 1 << 20 ? `${Math.round(n / (1 << 20))} MB` : `${Math.max(n ? 1 : 0, Math.round(n / 1024))} KB`);

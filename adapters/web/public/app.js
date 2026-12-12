@@ -65,6 +65,8 @@ const S = {
   hidden: new Set(store.get('hiddenPlans', [])), // plans you hid from your lists (this browser; nobody else's)
   hiddenOpen: store.get('hiddenOpen', false), // the "Hidden plans" list unfolded (kept)
   closedOpen: store.get('closedOpen', false), // the "Closed plans" list unfolded (kept)
+  awayOpen: store.get('awayOpen', true), // the "Put away" list unfolded (kept)
+  away: new Map(), // plan key -> what putting it away would do (shown on its page until done or cancelled)
   pane: store.get('pane', null), // the terminal shown: a session, `ph#<plan>` (no coordinator) or null
   compose: null, // the inline composer in Needs you: {nkey, action, p, task, label, button, optional}
   drafts: new Map(),
@@ -347,7 +349,11 @@ const allPlans = () => projects().flatMap((pr) => pr.plans.map((p) => ({ ...p, p
 const openPlans = () => allPlans().filter((p) => p.open);
 function planByKey(key) {
   const p = allPlans().find((x) => x.key === key);
-  if (p && !p.open && S.closed.has(key)) return { ...S.closed.get(key), project: p.project };
+  if (p && !p.open && S.closed.has(key)) {
+    const c = S.closed.get(key);
+    // put away (src/away.mjs): looked at as it was, read-only: not open, nothing of it needs you
+    return p.away ? { ...c, project: p.project, away: p.away, open: false, attention: { mine: [], queued: [], todos: [], others: [] } } : { ...c, project: p.project };
+  }
   return p ?? null;
 }
 const planTitle = (p) => p?.st?.title ?? p?.summary?.title ?? p?.id ?? '';
@@ -975,9 +981,45 @@ function actionsFor({ p, task, tab }) {
     out.push({ key: 'm', label: 'Ask the coordinator', run: c('plan-note', `Ask the coordinator about “${planTitle(p)}”`, ASK) });
     const finished = allFinished(p.st);
     out.push({ key: 'c', label: 'Close plan', primary: finished, danger: !finished, run: c('close-plan', `Close "${planTitle(p)}": a closing note (optional)`, { button: 'Close plan' }) });
-  } else out.push({ label: 'Reopen plan', primary: true, run: c('reopen-plan', `Reopen "${planTitle(p)}": why? (optional, for its coordinator)`, { button: 'Reopen plan' }), tip: 'active again, its tasks as they were; then start its coordinator' });
+  } else if (p.away) out.push({ label: 'Continue', primary: true, run: () => continueAway(p), tip: 'work on it again: a shared plan synced (what others did meanwhile, its documents); its open tasks\' directories made again, on their branches' });
+  else out.push({ label: 'Reopen plan', primary: true, run: c('reopen-plan', `Reopen "${planTitle(p)}": why? (optional, for its coordinator)`, { button: 'Reopen plan' }), tip: 'active again, its tasks as they were; then start its coordinator' });
+  if (!p.away) out.push({ label: 'Put away…', run: () => askAway(p), tip: 'free its disk on this devpod: its task directories (open tasks\' too), a shared plan\'s documents; read-only until you continue it; others see nothing. First what it would do' });
   return dedupe(out);
 }
+/** Putting a plan away (src/away.mjs): what it would do, shown on its page, then done there. */
+async function askAway(p) {
+  S.away.set(p.key, { loading: true });
+  openPlan(p);
+  refreshTab({ key: `plan#${p.key}` });
+  try {
+    S.away.set(p.key, await api(`away?${q({ root: p.root, plan: p.id })}`));
+  } catch (e) {
+    S.away.set(p.key, { error: e.message, blockers: [e.message], dirs: [] });
+  }
+  refreshTab({ key: `plan#${p.key}` });
+}
+async function doAway(p) {
+  try {
+    const r = await api('away', { root: p.root, plan: p.id });
+    S.away.delete(p.key);
+    toast(`${planTitle(p)} put away: ${sizeText(r.freed)} freed. Continue brings it back (Plans › Put away)`);
+    drawer.close();
+    await load();
+  } catch (e) {
+    toast(e.message, true);
+    askAway(p);
+  }
+}
+async function continueAway(p) {
+  try {
+    const r = await api('continue', { root: p.root, plan: p.id });
+    toast(`${p.summary?.title ?? p.id} continued${r.restored?.length ? `: task directories back (${r.restored.map((x) => x.task).join(', ')})` : ''}${r.failed?.length ? `; not made: ${r.failed.map((x) => `${x.task} (${x.error})`).join('; ')}` : ''}`);
+    await load();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+const sizeText = (n) => (n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(1)} GB` : n >= 1 << 20 ? `${Math.round(n / (1 << 20))} MB` : `${Math.max(n ? 1 : 0, Math.round(n / 1024))} KB`);
 /** The composer of "Ask the coordinator": what it says, where the answer comes. */
 const ASK = { button: 'Ask', placeholder: 'Your question or what you want. The coordinator is woken; its answer comes under Needs you.' };
 /**
@@ -2297,7 +2339,21 @@ function renderPlans() {
       for (const p of hid)
         kids.push(h('div', { class: 'trow fin', dataset: { open: `plan#${p.key}` }, onclick: () => openPlan(p) }, h('span', {}, p.team?.shared ? '⇄' : '▣'), h('span', { class: 'tt' }, planTitle(p)), h('span', { class: 'side' }, p.project.name, ' ', h('a', { class: 'unhide', title: 'show it in your lists again', onclick: (e) => (e.stopPropagation(), setHidden(p, false)) }, 'show'))));
   }
-  const closed = S.focus ? [] : allPlans().filter((p) => !p.open);
+  // put away on this devpod (src/away.mjs): Continue brings one back
+  const away = S.focus ? [] : allPlans().filter((p) => p.away);
+  if (away.length) {
+    kids.push(h('div', { class: 'sub-h', title: 'put away on this devpod: their task directories (and a shared plan\'s documents) freed; read-only until you continue one', onclick: () => ((S.awayOpen = !S.awayOpen), store.set('awayOpen', S.awayOpen), renderPlans()) }, S.awayOpen ? '▾' : '▸', 'Put away', h('span', { class: 'n' }, away.length)));
+    if (S.awayOpen)
+      for (const p of away)
+        kids.push(
+          h('div', { class: 'trow fin', dataset: { open: `plan#${p.key}` }, title: `put away ${new Date(p.away.at).toLocaleString()}: read-only as it was then; Continue to work on it`, onclick: () => openPlan(p) },
+            h('span', {}, p.away.shared ? '⇄' : '▣'),
+            h('span', { class: 'tt' }, p.summary?.title ?? p.id),
+            h('span', { class: 'side' }, p.project.name, ' ', h('a', { class: 'continueb', title: 'continue it here', onclick: (e) => (e.stopPropagation(), continueAway(p)) }, 'Continue')),
+          ),
+        );
+  }
+  const closed = S.focus ? [] : allPlans().filter((p) => !p.open && !p.away);
   if (closed.length) {
     kids.push(h('div', { class: 'sub-h', onclick: () => ((S.closedOpen = !S.closedOpen), store.set('closedOpen', S.closedOpen), renderPlans()) }, S.closedOpen ? '▾' : '▸', 'Closed plans', h('span', { class: 'n' }, closed.length)));
     if (S.closedOpen) for (const p of closed) kids.push(h('div', { class: 'trow fin', dataset: { open: `plan#${p.key}` }, onclick: () => openPlan(p) }, h('span', {}, '▣'), h('span', { class: 'tt' }, planTitle(p)), h('span', { class: 'side' }, p.project.name)));
@@ -3493,6 +3549,10 @@ initPages({
   treeRows,
   sharedChip,
   // workspaces that open a file of a project (Files): its view in the details offers them
+  awayOf: (p) => S.away.get(p.key) ?? null,
+  doAway,
+  askAway,
+  cancelAway: (p) => (S.away.delete(p.key), refreshTab({ key: `plan#${p.key}` })),
   folderOpeners: () => ws.openers('folder').map((o) => ({ title: o.title, icon: o.icon, run: (root, dir) => (drawer.close(), o.fn(root, dir)) })),
   fileOpeners: () => ws.openers('file').map((o) => ({ title: o.title, icon: o.icon, run: (root, path, opts) => (drawer.close(), o.fn(root, path, opts)) })),
   treeRow,
