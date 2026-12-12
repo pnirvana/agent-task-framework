@@ -149,7 +149,7 @@ export function planDisk(root, plan, { cwds = processCwds(), open = false } = {}
     const t = plan.tasks[id];
     if (!t?.workspace) continue;
     const dir = workspaceDir(root, t.workspace);
-    const x = { task: id, title: t.title, status: t.status, name: t.workspace.name, branch: t.workspace.branch, finished: TERMINAL.has(t.status), ...checkTaskDir(dir, { cwds }) };
+    const x = { task: id, title: t.title, status: t.status, name: t.workspace.name, branch: t.workspace.branch, finished: TERMINAL.has(t.status), closed, ...checkTaskDir(dir, { cwds }) };
     // nothing would be lost (checkTaskDir), and the task is finished (or asked for, or the
     // plan closed: nobody works on it any more, an open task's work is on its branch)
     x.canGo = x.canGo && (x.finished || open || closed);

@@ -559,7 +559,9 @@ does it. While put away, what is addressed to the person is not seen until they 
 Closing a plan offers its task directories (2026-12-12): a closed plan's can all go, open
 tasks' too (nobody works there any more), under the same checks; `atf plan status
 completed|failed|cancelled` and atf-web's Close say how many are still here, and a closed
-plan's page shows only those, with Remove them (what stays says why).
+plan's page shows only those, with Remove them (what stays says why). Reopening it (atf-web,
+`atf plan status active`) makes its open tasks' directories again, as Continue does (in a
+shared plan only the ones made by you: a teammate's belong on their devpod).
 Not yet: taking a found clone in automatically, Leave, Mute.
 
 **Order:** Pause off for shared plans; one clone per repository, with reading checkouts,

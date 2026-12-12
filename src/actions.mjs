@@ -8,6 +8,7 @@ import { transact, resolveActor, reviewEvents, loadPlan } from './store.mjs';
 import { answerPermission } from './permissions.mjs';
 import { currentPerson } from './person.mjs';
 import { shareAnyway } from './docsync.mjs';
+import { remadeText, remakeTaskDirs } from './workspace.mjs';
 
 /** The human's identity for writes (frontends write as the human, never as an agent). */
 export const humanActor = () => resolveActor({ id: HUMAN, role: 'human' });
@@ -192,7 +193,10 @@ export function humanAction(root, planId, action, opts = {}, actor = humanActor(
     case 'reopen-plan': {
       // as atf plan status active: its tasks as they were; a coordinator is started anew
       if (!['completed', 'failed', 'cancelled'].includes(st.status)) return { ok: false, message: `${st.title} is not closed (${st.status})` };
-      return write([{ type: 'plan.status', data: { status: 'active', message: text || 'reopened by the human' } }], `reopened "${st.title}": start its coordinator to go on`);
+      const r = write([{ type: 'plan.status', data: { status: 'active', message: text || 'reopened by the human' } }], `reopened "${st.title}": start its coordinator to go on`);
+      // its open tasks' directories removed at closing: back, as before it closed
+      const back = remakeTaskDirs(root, planId, loadPlan(root, planId), { email: currentPerson(root)?.email ?? null });
+      return { ...r, ...back, message: [r.message, remadeText(back)].filter(Boolean).join('; ') };
     }
     default:
       throw new Error(`unknown action ${action} (${ACTIONS.join(', ')})`);

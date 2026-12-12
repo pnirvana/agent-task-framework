@@ -24,7 +24,7 @@ import { isShared, openRemote, pendingOf, remoteConfig } from './sync.mjs';
 import { planDisk, processCwds, removeTaskDir, sizeOfPlanCopy } from './disk.mjs';
 import { syncShared, unsyncedDocs } from './docsync.mjs';
 import { call, daemonUp } from './sessions.mjs';
-import { ensureWorkspace } from './workspace.mjs';
+import { remakeTaskDirs } from './workspace.mjs';
 
 const awayFile = (root, id) => path.join(planDir(root, id), 'away.json');
 // what a shared plan's local copy loses: its documents (any size, any format); the rest
@@ -165,18 +165,6 @@ export async function continuePlan(root, id, { actor = { id: 'human', role: 'hum
   }
   // the task directories back, for what is still open (a failure is reported, not fatal:
   // the plan is back; `atf workspace <task>` makes one later)
-  const TERMINAL = new Set(['done', 'cancelled', 'failed']);
-  const plan = loadPlan(root, id);
-  const restored = [];
-  const failed = [];
-  for (const task of stub.dirs ?? []) {
-    if (!plan.tasks[task] || TERMINAL.has(plan.tasks[task].status)) continue;
-    try {
-      const w = ensureWorkspace(root, id, plan, task);
-      if (w) restored.push({ task, dir: w.dir, files: w.restored ?? [], stillKept: w.stillKept ?? [] });
-    } catch (e) {
-      failed.push({ task, error: e.message });
-    }
-  }
+  const { restored, failed } = remakeTaskDirs(root, id, loadPlan(root, id), { only: stub.dirs ?? [] });
   return { plan: id, shared: !!stub.shared, events: readEvents(root, id).length, restored, failed };
 }

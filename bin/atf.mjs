@@ -76,7 +76,7 @@ import { currentPerson, resolvePerson, personName, showPersons } from '../src/pe
 import { recordedContent } from '../src/writes.mjs';
 import { isShared, remoteConfig, openRemote, syncPlan, syncState, pendingOf } from '../src/sync.mjs';
 import { startSync, syncRunning } from '../src/syncd.mjs';
-import { findClone, makeWorkspace, repoInfo, repositoriesOf, taskRepositories, workspaceDir, workspaceOf, workspacesOf } from '../src/workspace.mjs';
+import { findClone, makeWorkspace, remadeText, remakeTaskDirs, repoInfo, repositoriesOf, taskRepositories, workspaceDir, workspaceOf, workspacesOf } from '../src/workspace.mjs';
 import { foundRepos, handOver, handOverReport, isRepoLink, linkRepo, ownClones, reposDir, sizeOf, updateReading } from '../src/repos.mjs';
 import { leftOnDisk, planDisk, processCwds, removeTaskDir, sharedDisk } from '../src/disk.mjs';
 import { awayOf, awayPlans, continuePlan, isAway, putAway, putAwayReport } from '../src/away.mjs';
@@ -1813,12 +1813,16 @@ const commands = {
       // closing a plan is the human's decision: an agent (the coordinator) records theirs
       const relay = relayed(actor);
       const closing = !['active', 'paused'].includes(pos[0]);
+      const reopening = pos[0] === 'active' && ['completed', 'failed', 'cancelled'].includes(loadPlan(root, planId).status);
       if (pos[0] === 'paused' && loadPlan(root, planId).shared) die(SHARED_NO_PAUSE(loadPlan(root, planId).title));
       if (closing && !relay && actor.id !== HUMAN && actor.role !== 'human' && !FLAGS.force)
         die(`closing the plan is the human's decision: ask them (in your chat) whether to set it ${pos[0]}; when they agree, record it: atf plan status ${pos[0]} --relay "<their words>" -m "<summary>". They can also close it themselves (the board: c).`);
       transact(root, planId, actor, () => [{ type: 'plan.status', data: { status: pos[0], ...(FLAGS.message || relay ? { message: FLAGS.message || relay.quote } : {}), ...(relay ? { relayed: relay } : {}) } }]);
       // closed: its task directories here are offered (they can all go now, open tasks' too)
       const left = closing ? leftOnDisk(root, loadPlan(root, planId)) : null;
+      // reopened: its open tasks' directories removed at closing made again (src/workspace.mjs)
+      const back = reopening ? remakeTaskDirs(root, planId, loadPlan(root, planId), { email: currentPerson(root)?.email ?? null }) : null;
+      if (back) return out({ ok: true, ...back }, [`plan ${planId}: ${pos[0]}`, ...(remadeText(back) ? [dim(remadeText(back))] : [])].join('\n'));
       return out({ ok: true, ...(left ? { disk: left } : {}) }, [`plan ${planId}: ${pos[0]}`, ...(left ? [dim(`${left.count} task director${left.count > 1 ? 'ies' : 'y'} still here (${humanSize(left.size)}): ${left.canGo ? `atf disk remove --can-go frees ${humanSize(left.goes)}${left.canGo < left.count ? ` (${left.count - left.canGo} stay${left.count - left.canGo > 1 ? '' : 's'}: atf disk says why)` : ''}` : 'they stay for now (atf disk says why)'}`)] : [])].join('\n'));
     }
     die(`unknown plan subcommand: ${sub}`);
@@ -1831,7 +1835,7 @@ const commands = {
     // what it would do)
     const [what = 'list', ...rest] = pos;
     const cwds = processCwds();
-    const stateOf = (x) => (!x.here ? dim('not on this devpod') : !x.finished && !x.canGo ? dim(`open (${x.status}): its agent works here${x.holds.length ? ` (${x.holds.join('; ')})` : `; atf disk remove ${x.task} --open, or put the plan away`}`) : x.canGo ? green(`can go${x.repos.length ? ` (${[...new Set(x.repos.map((r) => ({ merged: 'merged', pushed: 'pushed', local: 'committed, not pushed: kept on its branch' })[r.state]))].join(', ')})` : ''}`) : red(`stays: ${x.holds.join('; ')}`));
+    const stateOf = (x) => (!x.here ? dim('not on this devpod') : !x.finished && !x.closed && !x.canGo ? dim(`open (${x.status}): its agent works here${x.holds.length ? ` (${x.holds.join('; ')})` : `; atf disk remove ${x.task} --open, or put the plan away`}`) : x.canGo ? green(`can go${x.repos.length ? ` (${[...new Set(x.repos.map((r) => ({ merged: 'merged', pushed: 'pushed', local: 'committed, not pushed: kept on its branch' })[r.state]))].join(', ')})` : ''}`) : red(`stays: ${x.holds.join('; ')}`));
     const rowOf = (x) => `  ${bold(x.task)} ${x.name} ${dim(`· ${x.status} · ${x.here ? humanSize(x.size) : '-'}`)} · ${stateOf(x)}${x.kept.length ? dim(` · kept aside when removed: ${x.kept.map((k) => k.path).join(', ')}`) : ''}`;
     if (what === 'remove') {
       const { root, planId } = ctx();
@@ -1860,7 +1864,7 @@ const commands = {
         { ok, dry: !FLAGS.yes, dirs: res, freed },
         [
           ...res.map((x) => (x.removed ? `  ${green('✓')} ${bold(x.task)} ${x.name} ${dim(`removed, ${humanSize(x.freed)} freed${x.keptAt ? `; ${x.kept.map((k) => k.path).join(', ')} in ${path.relative(path.dirname(root), x.keptAt)}` : ''}`)}` : rowOf(x))),
-          FLAGS.yes ? (freed ? green(`${humanSize(freed)} freed. A directory comes back when someone starts on its task (atf workspace <task>)`) : '') : dim('with --yes: removed (their branches stay in the clones; atf workspace <task> makes one again)'),
+          FLAGS.yes ? (freed ? green(`${humanSize(freed)} freed. ${['completed', 'failed', 'cancelled'].includes(st.status) ? 'Reopening the plan brings its open tasks\' back' : 'A directory comes back when someone starts on its task (atf workspace <task>)'}`) : '') : dim('with --yes: removed (their branches stay in the clones; atf workspace <task> makes one again)'),
         ].filter(Boolean).join('\n'),
       );
     }

@@ -223,6 +223,40 @@ export function ensureWorkspace(root, planId, plan, taskId) {
 }
 
 /**
+ * The task directories of a plan coming back to work (continued: src/away.mjs; reopened:
+ * src/actions.mjs, atf plan status active) made again here: the open tasks' recorded ones
+ * missing on this devpod, each on its branch, with what was set aside from it. `only`: those
+ * tasks (put away here); else, in a shared plan, the ones `email` made (or nobody's): a
+ * teammate's belongs on their devpod. {restored: [{task, dir, files, stillKept}], failed:
+ * [{task, error}]}: a failure is said, not fatal (atf workspace <task> makes it later).
+ */
+export function remakeTaskDirs(root, planId, plan, { only = null, email = null } = {}) {
+  const TERMINAL = new Set(['done', 'cancelled', 'failed']);
+  const restored = [];
+  const failed = [];
+  for (const id of only ?? plan.order) {
+    const t = plan.tasks[id];
+    if (!t?.workspace || TERMINAL.has(t.status) || fs.existsSync(workspaceDir(root, t.workspace))) continue;
+    if (!only && plan.shared && t.workspace.person && t.workspace.person !== email) continue;
+    try {
+      const w = ensureWorkspace(root, planId, plan, id);
+      if (w) restored.push({ task: id, dir: w.dir, files: w.restored ?? [], stillKept: w.stillKept ?? [] });
+    } catch (e) {
+      failed.push({ task: id, error: e.message });
+    }
+  }
+  return { restored, failed };
+}
+
+/** What remakeTaskDirs did, said in a line ('' when nothing): after "reopened" or "continued". */
+export function remadeText({ restored, failed }) {
+  const parts = [];
+  if (restored.length) parts.push(`task directories back: ${restored.map((x) => `${x.task}${x.files.length ? ` (with ${x.files.join(', ')})` : ''}`).join(', ')}`);
+  if (failed.length) parts.push(`not made: ${failed.map((x) => `${x.task} (${x.error})`).join('; ')}`);
+  return parts.join('; ');
+}
+
+/**
  * The plan's task directories as the coordinator sees them: [{task, title, status, name,
  * branch, repos, person, here}], and repositories that more than one open task changes:
  * [{repo, tasks: [{task, person}]}].

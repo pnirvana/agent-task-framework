@@ -5190,14 +5190,21 @@ test('atf disk: task directories with their size and whether each can go; remove
     assert.deepEqual(after.dirs.filter((x) => x.here).map((x) => [x.task, x.canGo]).sort(), [['T3', false], ['T4', true]]);
     assert.deepEqual((await post('disk/remove', { root, plan, canGo: true })).dirs.map((x) => [x.task, x.removed]), [['T4', true]]);
     assert.ok(!fs.existsSync(dir.T4) && fs.existsSync(dir.T3));
+    // reopened: the open tasks' directories removed at closing made again
+    const re = a.run(['plan', 'status', 'active']);
+    assert.deepEqual([re.restored.map((x) => x.task), re.failed], [['T4'], []]);
+    assert.ok(fs.existsSync(path.join(dir.T4, 'shop', 'README')), 'T4 back on its branch');
     // the CLI says the same when it closes
-    a.run(['plan', 'status', 'active']);
     fs.writeFileSync(path.join(dir.T3, 'shop', 'README'), 'shop');
     const human = { ATF_ACTOR: 'human', ATF_ROLE: 'human' }; // closing: the human's
     const c = a.run(['plan', 'status', 'completed'], human);
-    assert.deepEqual([c.disk.count, c.disk.canGo], [1, 1]);
-    a.run(['plan', 'status', 'active']);
-    assert.match(execFileSync('node', [ATF, 'plan', 'status', 'completed'], { cwd: a.dir, env: { ...a.env, ...human } }).toString(), /1 task directory still here .*atf disk remove --can-go frees/);
+    assert.deepEqual([c.disk.count, c.disk.canGo], [2, 2]);
+    a.run(['disk', 'remove', 'T4', '--yes']);
+    // reopened in atf-web: the same
+    const re2 = await post('action', { root, plan, action: 'reopen-plan' });
+    assert.match(re2.message, /reopened .*; task directories back: T4/);
+    assert.ok(fs.existsSync(dir.T4));
+    assert.match(execFileSync('node', [ATF, 'plan', 'status', 'completed'], { cwd: a.dir, env: { ...a.env, ...human } }).toString(), /2 task directories still here .*atf disk remove --can-go frees/);
   } finally {
     await w.close();
     try {

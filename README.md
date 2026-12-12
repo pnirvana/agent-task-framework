@@ -170,7 +170,7 @@ unpushed ones too, stashes and tags go into the shared clone, and the disk is fr
 `atf disk remove --can-go` removes finished tasks' directories whose work is committed
 (their branches stay; one comes back with `atf workspace <task>`); atf-web has a Remove
 button for each. Closing a plan offers to remove its task directories (open tasks' too; atf-web: on its
-page). `atf plan away` puts a plan away on this devpod (its task directories,
+page); reopening it makes the open tasks' directories again. `atf plan away` puts a plan away on this devpod (its task directories,
 and a shared plan's documents, freed; first what it would do; read-only meanwhile) and
 `atf plan continue` brings it back, its open tasks' directories made again (a `.env` set
 aside moved back); atf-web lists those under Plans › Put away.
