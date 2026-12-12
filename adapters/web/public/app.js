@@ -595,25 +595,26 @@ function headOf(v) {
   if (v.kind === 'diff' && v.file) crumbs.push({ label: v.file });
   if (v.kind === 'docvers') crumbs.push({ label: `${v.path} · versions` });
   if (crumbs.length > 1) crumbs[crumbs.length - 1].run = null;
+  // a Needs-you item's tabs are its task's (or plan's) with the item first: they stay while
+  // you go through them (the task's views remember the item, `via`), This item goes back to it
+  const box = [drawer, peek].find((d) => d.get(v.key) === v) ?? drawer;
+  const item = v.kind === 'need' ? v : v.via ? box.get(v.via) : null;
+  const viaItem = (open) => () => asTabOf(item, open);
   let tabs = [];
-  if (v.kind === 'need')
+  if (p?.st && (v.kind === 'need' ? t : taskKinds(v)))
     tabs = [
-      { label: 'This item', on: true, run: () => {} },
-      ...(t ? [{ label: 'Task', run: () => openTask(p, t.id) }, ...(!t.children.length ? [{ label: 'Live', run: () => openLive(p, t.id) }] : []), { label: 'Changes', run: () => openDiff(p, t.id) }] : p?.st ? [{ label: 'Plan', run: () => openPlan(p) }] : []),
+      { label: item ? 'Task' : 'Overview', on: v.kind === 'task', run: viaItem(() => openTask(p, t?.id ?? v.task)) },
+      ...(t && !t.children.length ? [{ label: 'Live', on: v.kind === 'live', run: viaItem(() => openLive(p, t.id)) }] : []),
+      { label: 'Changes', on: v.kind === 'diff', run: viaItem(() => openDiff(p, t?.id ?? v.task)) },
     ];
-  else if (p?.st && taskKinds(v))
+  else if (p?.st && (v.kind === 'need' || planKinds(v)))
     tabs = [
-      { label: 'Overview', on: v.kind === 'task', run: () => openTask(p, v.task) },
-      ...(t && !t.children.length ? [{ label: 'Live', on: v.kind === 'live', run: () => openLive(p, v.task) }] : []),
-      { label: 'Changes', on: v.kind === 'diff', run: () => openDiff(p, v.task) },
+      { label: item ? 'Plan' : 'Overview', on: v.kind === 'plan', run: viaItem(() => openPlan(p, 'plan')) },
+      { label: 'Log', on: v.kind === 'planlog', run: viaItem(() => openPlan(p, 'planlog')) },
+      { label: 'Changes', on: v.kind === 'planchanges', run: viaItem(() => openPlan(p, 'planchanges')) },
+      { label: 'Diff', on: v.kind === 'diff', run: viaItem(() => openDiff(p, null)) },
     ];
-  else if (p?.st && planKinds(v))
-    tabs = [
-      { label: 'Overview', on: v.kind === 'plan', run: () => openPlan(p, 'plan') },
-      { label: 'Log', on: v.kind === 'planlog', run: () => openPlan(p, 'planlog') },
-      { label: 'Changes', on: v.kind === 'planchanges', run: () => openPlan(p, 'planchanges') },
-      { label: 'Diff', on: v.kind === 'diff', run: () => openDiff(p, null) },
-    ];
+  if (item) tabs.unshift({ label: 'This item', on: v.kind === 'need', run: () => v.kind !== 'need' && box.toItem(item.key) });
   const agent = p && t ? agentOf(p, t.owner) : null;
   const tools = agent && agent.role !== 'coordinator' ? [h('button', { class: 'btn', title: 'its agent’s terminal (g)', onclick: () => showTerminal(agent.handle, true) }, h('span', { class: `dot ${agent.status}` }), ` ${agent.name}`)] : [];
   // the other tabs of a task or plan (live, changes, log): ask from here (m); its overview has it among its actions
@@ -640,10 +641,49 @@ function renderView(v, el) {
   }
   renderTab(v, el);
 }
-const drawer = createDrawer({ host: $('#drawer'), render: renderView, head: headOf, onChange: () => (markOpen(), sawCurrent()) });
+// the details open beside the list they were opened from: a click in Plans, in Needs you /
+// Your tasks (the left column) or In flight says which (⏎ in a list is a click too)
+let clickedIn = null;
+document.addEventListener('click', (e) => {
+  const el = e.target.closest?.('#plans, #leftcol, #flight');
+  clickedIn = { from: { plans: 'plans', leftcol: 'left', flight: 'right' }[el?.id], t: performance.now() };
+}, true);
+const openedFrom = () => (clickedIn && performance.now() - clickedIn.t < 1500 ? clickedIn.from : undefined);
+/** The left edge beside a list (in #main), or null: not in the cockpit, the list hidden, under 520px left beside it. */
+function besideList(from) {
+  const el = !document.body.classList.contains('ws-other') && $(from === 'plans' ? '#plans' : from === 'left' ? '#leftcol' : null);
+  if (!el || el.offsetWidth < 40) return null;
+  // after the list's border (it stays to drag), in layout px (#cockpit holds the lists, at #main's left)
+  const gutter = el.nextElementSibling?.classList.contains('gutter') ? el.nextElementSibling.offsetWidth : 0;
+  const left = el.offsetLeft + el.offsetWidth + gutter;
+  return $('#main').clientWidth - left >= 520 ? left : null;
+}
+// what a Needs-you item's tab opens is a tab of that item (drawer.js: via)
+let openingVia;
+function asTabOf(item, open) {
+  openingVia = item?.key;
+  try {
+    return open();
+  } finally {
+    openingVia = undefined;
+  }
+}
+const drawer = createDrawer({ host: $('#drawer'), render: renderView, head: headOf, onChange: () => (markOpen(), sawCurrent()), origin: openedFrom, beside: besideList, via: () => openingVia });
+// a list's width changed (its border dragged, a panel hidden, the window): the details stay beside it
+new ResizeObserver(() => drawer.place()).observe($('#cockpit'));
+for (const id of ['#plans', '#leftcol']) new ResizeObserver(() => drawer.place()).observe($(id));
+/** j k in the list the details stand beside: they show the row under the cursor. */
+function followCursor() {
+  const v = drawer.current();
+  if (!v?.from || v.from === 'right' || !$('#drawer').dataset.side || peek.isOpen()) return;
+  const row = $('.kcur');
+  if (!row?.dataset.open || row.classList.contains('open')) return;
+  const list = row.closest('#plans, #leftcol');
+  if (list && (list.id === 'plans' ? 'plans' : 'left') === v.from) row.click();
+}
 // outside the cockpit, an item of Needs you opens beside the slide-in, over the workspace (its
 // own details stay as they are)
-const peek = createDrawer({ host: $('#needs-peek'), render: renderView, head: headOf, nav: false, onChange: () => (markOpen(), sawCurrent()) });
+const peek = createDrawer({ host: $('#needs-peek'), render: renderView, head: headOf, nav: false, onChange: () => (markOpen(), sawCurrent()), via: () => openingVia });
 /** The plan of what the details show now: looked at (its news read). */
 function sawCurrent() {
   if (!S.ov) return;
@@ -1558,14 +1598,15 @@ function inline(it, p, action, label, button, optional = false) {
 function actionsOfNeed(it, p, { inDetails = false } = {}) {
   // while one of its actions is on its way: its buttons wait, the pressed one says so
   const wait = S.pending.get(it.nkey);
+  // in its details, what its tabs open (its task or plan, Live) is no button of its own
   const b = (label, run, primary = false) =>
-    h(
+    inDetails && ['Open', 'Open the plan', 'Live'].includes(label) ? '' : h(
       'button',
       { class: `${inDetails ? 'btn' : ''}${primary ? (inDetails ? ' primary' : 'primary') : ''}${wait === label ? ' working' : ''}`, disabled: wait ? true : null, onclick: (e) => (e.stopPropagation(), run()) },
-      wait === label ? `${label}…` : label === 'Open' && inDetails ? (it.task ? 'The task' : 'The plan') : label === 'Open the plan' && inDetails ? 'The plan' : label,
+      wait === label ? `${label}…` : label,
     );
   const once = (label, fn) => () => pendingRun(it, label, fn);
-  const open = inDetails ? () => (it.task ? openTask(p, it.task) : openPlan(p)) : () => openItem(it, p);
+  const open = () => openItem(it, p);
   switch (it.kind) {
     case 'your-review':
       return [b('Approve', once('Approve', () => act('approve', p, it.task).then((ok) => ok && settled(it))), true), b('Request changes', inline(it, p, 'changes', `What should change in ${it.task}?`, 'Send change request')), b('Open', open)];
@@ -1631,7 +1672,8 @@ function openItem(it, p, { float = false } = {}) {
   const over = ws.current() !== 'cockpit' && (ws.needsOpen() || float);
   $('#needs-peek').classList.toggle('alone', over && !ws.needsOpen());
   const d = over ? peek : drawer;
-  return d.open({ key: `need#${it.nkey}`, kind: 'need', pk: p.key, nkey: it.nkey, task: it.task ?? null, snap }, { replace: d.current()?.kind === 'need' });
+  // instead of the item shown (with the tab of it shown: one step)
+  return d.open({ key: `need#${it.nkey}`, kind: 'need', pk: p.key, nkey: it.nkey, task: it.task ?? null, snap }, { replace: d.current()?.kind === 'need' || !!d.current()?.via });
 }
 /** The items of a plan that a details view of an item looks up (they change with the plan). */
 const itemsOf = (p) => [...(p.attention?.mine ?? []), ...orphansOf(p), ...(p.attention?.todos ?? [])];
@@ -1672,15 +1714,16 @@ function needPage(v, el) {
     h(
       'div',
       { class: 'facts' },
-      t ? h('a', { onclick: () => openTask(p, t.id) }, h('b', { class: 'mono' }, t.id), ' ', parentPath(p, t), t.title) : h('a', { onclick: () => openPlan(p) }, `▣ ${planTitle(p)}`),
+      // (what it is about: the tabs open it, Task or Plan)
+      t ? h('span', {}, h('b', { class: 'mono' }, t.id), ' ', parentPath(p, t), t.title) : h('span', {}, `▣ ${planTitle(p)}`),
       it.actor ? h('span', {}, `from ${it.actor === S.ov.human ? 'you' : it.actor}`) : '',
       it.ts ? h('span', {}, `${ago(it.ts)} ago`) : '',
     ),
   );
-  if (!live) out.push(h('div', { class: 'card gone' }, h('p', {}, '✓ This no longer needs you: it was handled or changed.'), t ? h('p', {}, h('a', { onclick: () => openTask(p, t.id) }, `the task ${t.id}`)) : ''));
+  if (!live) out.push(h('div', { class: 'card gone' }, h('p', {}, '✓ This no longer needs you: it was handled or changed.')));
   const c = live && S.compose?.nkey === it.nkey ? S.compose : null;
   // (another person's: theirs to answer; to read here)
-  if (live) out.push(h('div', { class: 'toolbar need-acts' }, c ? composerFor(it, c) : other && it.whose ? [h('button', { onclick: () => openPlan(p) }, 'Open the plan')] : actionsOfNeed(it, p, { inDetails: true })));
+  if (live) out.push(h('div', { class: 'toolbar need-acts' }, c ? composerFor(it, c) : other && it.whose ? [h('button', { onclick: () => asTabOf(v, () => openPlan(p)) }, 'Open the plan')] : actionsOfNeed(it, p, { inDetails: true })));
   // what it is about, in full
   const q = b?.question;
   if (it.kind === 'plan-question') {
@@ -1720,7 +1763,7 @@ function needPage(v, el) {
   if (it.kind === 'no-coordinator' || it.kind === 'coordinator-question' || it.kind === 'plan-reply') {
     const leaves = p.st.order.filter((x) => !p.st.tasks[x].children.length);
     const fin = leaves.filter((x) => ['done', 'cancelled'].includes(p.st.tasks[x].status)).length;
-    out.push(sec('The plan', h('p', {}, `${fin} of ${leaves.length} tasks done`), p.st.checkpoint?.message ? prose(p.st.checkpoint.message) : '', h('p', {}, h('a', { onclick: () => openPlan(p) }, 'the plan’s overview'))));
+    out.push(sec('The plan', h('p', {}, `${fin} of ${leaves.length} tasks done`), p.st.checkpoint?.message ? prose(p.st.checkpoint.message) : ''));
   }
   el.replaceChildren(h('div', { class: 'page' }, out));
 }
@@ -3390,7 +3433,7 @@ document.addEventListener('keydown', (e) => {
     if (tag !== 'TEXTAREA' && !e.target.closest?.('.xterm') && $('#palette').hidden && !$('#help').open && drawer.isOpen()) return drawer.close();
   }
   if (tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT' || e.target.closest?.('.xterm') || e.metaKey || e.ctrlKey || e.altKey || !$('#palette').hidden) return;
-  if (navKey(e)) return e.preventDefault();
+  if (navKey(e)) return e.preventDefault(), /^(j|k|ArrowDown|ArrowUp|G|End|Home)$/.test(e.key) && followCursor();
   if (e.key === '?') return help();
   if (e.key === '>') return e.preventDefault(), palette('>');
   const wk = wsKeys.find((k) => k.ws === ws.current() && k.key === e.key);
