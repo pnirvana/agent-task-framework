@@ -1635,7 +1635,7 @@ export default function mount(host, atf) {
     const strip = el(
       'div',
       { class: 'fx-tabl' },
-      pn.tabs.map((t) => el('span', { class: `fx-tab${t === pn.tab ? ' on' : ''}`, title: `${t} · drag it onto another pane (its edge: a new pane there), or onto the desktop to save it`, 'data-path': t, draggable: 'true', ondragstart: (e) => dragOut(e, t, id), onclick: () => ((pn.tab = t), focusPane(id), keep(), loadFile(t)) }, t.split('/').pop(), el('button', { class: 'x', title: 'close', onclick: (ev) => (ev.stopPropagation(), closeTab(t, id)) }, '×'))),
+      pn.tabs.map((t) => el('span', { class: `fx-tab${t === pn.tab ? ' on' : ''}`, title: `${t} · middle click closes it · drag it onto another pane (its edge: a new pane there), or onto the desktop to save it`, 'data-path': t, draggable: 'true', ondragstart: (e) => dragOut(e, t, id), onclick: () => ((pn.tab = t), focusPane(id), keep(), loadFile(t)), onmousedown: (e) => e.button === 1 && e.preventDefault(), onauxclick: (e) => e.button === 1 && (e.preventDefault(), closeTab(t, id)) }, t.split('/').pop(), el('button', { class: 'x', title: 'close', onclick: (ev) => (ev.stopPropagation(), closeTab(t, id)) }, '×'))),
     );
     strip.addEventListener('wheel', (e) => Math.abs(e.deltaY) > Math.abs(e.deltaX) && strip.scrollWidth > strip.clientWidth && (e.preventDefault(), (strip.scrollLeft += e.deltaY)), { passive: false });
     requestAnimationFrame(() => {
