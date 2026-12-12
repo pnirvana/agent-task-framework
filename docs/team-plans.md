@@ -378,7 +378,7 @@ event's person is you); Needs you, your tasks and notifications show a `human` i
 to its person, and the views name them. Live output, terminals and sessions stay local. The local plan
 is the synced copy from then on; the coordinator carries on. Sharing is not undone.
 
-### Leaving, putting away, disk (designed 2026-12-11; built: no pause for a shared plan, one clone per repository, handing clones over, the disk view, put away and continue)
+### Leaving, putting away, disk (designed 2026-12-11; built: no pause for a shared plan, one clone per repository, handing clones over, the disk view, put away and continue, closing offers the directories)
 
 A shared plan lives in the database until it is closed. What a person needs is not to
 stop it for everyone but to have it out of their way, or off their disk, and back when
@@ -556,8 +556,11 @@ from it (`.atf/kept/<dir>`: a `.env`, notes) moves back, never over a file that 
 plan put away alone; `atf plan list` and atf-web's Plans list them under Put away
 (Continue), off Needs you; atf-web: Put away… on a plan's page shows what it would do, then
 does it. While put away, what is addressed to the person is not seen until they continue.
-Not yet: closing a plan offering to remove its directories, taking a found clone in
-automatically, Leave, Mute.
+Closing a plan offers its task directories (2026-12-12): a closed plan's can all go, open
+tasks' too (nobody works there any more), under the same checks; `atf plan status
+completed|failed|cancelled` and atf-web's Close say how many are still here, and a closed
+plan's page shows only those, with Remove them (what stays says why).
+Not yet: taking a found clone in automatically, Leave, Mute.
 
 **Order:** Pause off for shared plans; one clone per repository, with reading checkouts,
 `atf plan repo add` and finding clones made behind ATF's back (the largest saving: what

@@ -78,7 +78,7 @@ import { isShared, remoteConfig, openRemote, syncPlan, syncState, pendingOf } fr
 import { startSync, syncRunning } from '../src/syncd.mjs';
 import { findClone, makeWorkspace, repoInfo, repositoriesOf, taskRepositories, workspaceDir, workspaceOf, workspacesOf } from '../src/workspace.mjs';
 import { foundRepos, handOver, handOverReport, isRepoLink, linkRepo, ownClones, reposDir, sizeOf, updateReading } from '../src/repos.mjs';
-import { planDisk, processCwds, removeTaskDir, sharedDisk } from '../src/disk.mjs';
+import { leftOnDisk, planDisk, processCwds, removeTaskDir, sharedDisk } from '../src/disk.mjs';
 import { awayOf, awayPlans, continuePlan, isAway, putAway, putAwayReport } from '../src/away.mjs';
 import { sharePlan, joinPlan, remoteFromArg } from '../src/share.mjs';
 import { teamEnabled, TEAM_OFF, teamSettings } from '../src/team.mjs';
@@ -1817,7 +1817,9 @@ const commands = {
       if (closing && !relay && actor.id !== HUMAN && actor.role !== 'human' && !FLAGS.force)
         die(`closing the plan is the human's decision: ask them (in your chat) whether to set it ${pos[0]}; when they agree, record it: atf plan status ${pos[0]} --relay "<their words>" -m "<summary>". They can also close it themselves (the board: c).`);
       transact(root, planId, actor, () => [{ type: 'plan.status', data: { status: pos[0], ...(FLAGS.message || relay ? { message: FLAGS.message || relay.quote } : {}), ...(relay ? { relayed: relay } : {}) } }]);
-      return out({ ok: true }, `plan ${planId}: ${pos[0]}`);
+      // closed: its task directories here are offered (they can all go now, open tasks' too)
+      const left = closing ? leftOnDisk(root, loadPlan(root, planId)) : null;
+      return out({ ok: true, ...(left ? { disk: left } : {}) }, [`plan ${planId}: ${pos[0]}`, ...(left ? [dim(`${left.count} task director${left.count > 1 ? 'ies' : 'y'} still here (${humanSize(left.size)}): ${left.canGo ? `atf disk remove --can-go frees ${humanSize(left.goes)}${left.canGo < left.count ? ` (${left.count - left.canGo} stay${left.count - left.canGo > 1 ? '' : 's'}: atf disk says why)` : ''}` : 'they stay for now (atf disk says why)'}`)] : [])].join('\n'));
     }
     die(`unknown plan subcommand: ${sub}`);
   },

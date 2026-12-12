@@ -5178,6 +5178,26 @@ test('atf disk: task directories with their size and whether each can go; remove
     assert.deepEqual(rr.dirs.map((x) => [x.task, x.removed]), [['T2', true], ['T3', false]]);
     assert.match(rr.dirs[1].error, /T3-half-done stays: shop: changes not committed \(1: README\)/, 'what would be lost first; the file named whole');
     assert.ok(!fs.existsSync(dir.T2) && fs.existsSync(dir.T3));
+    // closing the plan offers its directories: an open task's too now (T4), not what would be lost (T3)
+    a.run(['add', 'Later']);
+    dir.T4 = a.run(['workspace', 'T4', '--repo', link]).dir;
+    const root = fs.realpathSync(path.join(a.dir, '.atf'));
+    const post = (u, b) => fetch(`http://127.0.0.1:${w.port}/api/${u}`, { method: 'POST', headers: { ...H, 'content-type': 'application/json' }, body: JSON.stringify(b) }).then((x) => x.json());
+    const closed = await post('action', { root, plan, action: 'close-plan', status: 'cancelled' });
+    assert.deepEqual([closed.ok, closed.disk.count, closed.disk.canGo], [true, 2, 1]);
+    assert.match(closed.message, /2 task directories still on this devpod: its page offers to remove 1 of them/);
+    const after = await (await fetch(`http://127.0.0.1:${w.port}/api/disk?${qs}`, { headers: H })).json();
+    assert.deepEqual(after.dirs.filter((x) => x.here).map((x) => [x.task, x.canGo]).sort(), [['T3', false], ['T4', true]]);
+    assert.deepEqual((await post('disk/remove', { root, plan, canGo: true })).dirs.map((x) => [x.task, x.removed]), [['T4', true]]);
+    assert.ok(!fs.existsSync(dir.T4) && fs.existsSync(dir.T3));
+    // the CLI says the same when it closes
+    a.run(['plan', 'status', 'active']);
+    fs.writeFileSync(path.join(dir.T3, 'shop', 'README'), 'shop');
+    const human = { ATF_ACTOR: 'human', ATF_ROLE: 'human' }; // closing: the human's
+    const c = a.run(['plan', 'status', 'completed'], human);
+    assert.deepEqual([c.disk.count, c.disk.canGo], [1, 1]);
+    a.run(['plan', 'status', 'active']);
+    assert.match(execFileSync('node', [ATF, 'plan', 'status', 'completed'], { cwd: a.dir, env: { ...a.env, ...human } }).toString(), /1 task directory still here .*atf disk remove --can-go frees/);
   } finally {
     await w.close();
     try {

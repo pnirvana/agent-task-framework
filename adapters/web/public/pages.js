@@ -421,16 +421,31 @@ function teamSections(p, tab = null) {
   const disk = tab?.rt ? diskOf(tab, p, ws) : null;
   const dk = (task) => disk?.dirs?.find((x) => x.task === task);
   const goes = (disk?.dirs ?? []).filter((x) => x.here && x.canGo);
+  // closed (src/disk.mjs planDisk): every directory can go, open tasks' too; offered first
+  const closed = ['completed', 'failed', 'cancelled'].includes(p.st?.status);
+  const here = (disk?.dirs ?? []).filter((x) => x.here);
+  // closed: only what is still here (a directory gone stays gone)
+  const rows = closed ? ws.filter((w) => w.here !== false && (!disk || here.some((x) => x.task === w.task))) : ws;
   const remove = (body, what) =>
     api('disk/remove', { root: p.root, plan: p.id, ...body })
-      .then((r) => toast(`${what} removed, ${size(r.freed)} freed: back when someone starts on its task`))
+      .then((r) => toast(`${what} removed, ${size(r.freed)} freed${closed ? '' : ': back when someone starts on its task'}`))
       .catch((e) => toast(e.message))
       .finally(() => ((tab.rt.disk = null), ctx.refreshTab(tab)));
-  if (ws.length)
+  if (rows.length)
     out.push(
       sec(
         'Task directories',
-        h('div', { class: 'rows' }, ws.map((w) => {
+        closed && here.length
+          ? h('div', { class: 'card' },
+              h('p', {}, (() => {
+                const n = here.length;
+                const stay = n - goes.length;
+                const one = n === 1;
+                return `The plan is closed: nobody works in ${one ? 'its task directory' : `its ${n} task directories`} any more (what was committed is on the branches), and ${one ? 'it is' : 'they are'} still on this devpod (${size(here.reduce((k, x) => k + x.size, 0))}).${stay ? ` ${stay === n ? (one ? 'It stays' : 'They stay') : `${stay} stay${stay > 1 ? '' : 's'}`} for now: hover ${stay > 1 ? 'a' : 'its'} size for why.` : ''}`;
+              })()),
+              goes.length ? h('div', { class: 'toolbar' }, btn({ label: `Remove ${goes.length === here.length ? (goes.length > 1 ? 'them' : 'it') : goes.length} (${size(goes.reduce((n, x) => n + x.size, 0))} freed)`, primary: true, run: () => remove({ canGo: true }, goes.length > 1 ? `${goes.length} task directories` : goes[0].name) })) : '')
+          : '',
+        h('div', { class: 'rows' }, rows.map((w) => {
           const d = dk(w.task);
           return h('div', { class: 'r click wsdir', onclick: () => ctx.openTask(p, w.task) },
             h('span', { class: `s-${w.status}` }, STATUS_ICON[w.status] ?? ''),
@@ -442,15 +457,15 @@ function teamSections(p, tab = null) {
                 : [h('span', { class: 'wsrepo dim' }, 'no repositories')]))),
             h('span', { class: 'diskcell' },
               h('span', { class: w.here === false ? 'c-yellow' : 'dim' }, `${w.person ? ctx.whoOf(p, w.person) : ''}${w.here === false ? ' · not on this devpod' : ''}`),
-              h('span', { class: 'dsize' }, d?.here ? h('span', { class: !d.finished || d.canGo ? 'dim' : 'c-yellow', title: d.canGo ? `can go: ${diskWhy(d)}${d.kept.length ? ` · kept aside in .atf/kept: ${d.kept.map((k) => k.path).join(', ')}` : ''}` : d.finished ? `finished, but it stays: ${d.holds.join('; ')}` : `open (${w.status}): its agent works here; it can go when the task is finished (or the plan is put away)${d.holds.length ? ` · now: ${d.holds.join('; ')}` : ''}` }, `${size(d.size)}${d.finished && !d.canGo ? ' · stays' : ''}`) : ''),
+              h('span', { class: 'dsize' }, d?.here ? h('span', { class: !(d.finished || closed) || d.canGo ? 'dim' : 'c-yellow', title: d.canGo ? `can go: ${diskWhy(d)}${d.kept.length ? ` · kept aside in .atf/kept: ${d.kept.map((k) => k.path).join(', ')}` : ''}` : d.finished || closed ? `${d.finished ? 'finished' : 'the plan is closed'}, but it stays: ${d.holds.join('; ')}` : `open (${w.status}): its agent works here; it can go when the task is finished (or the plan is put away)${d.holds.length ? ` · now: ${d.holds.join('; ')}` : ''}` }, `${size(d.size)}${(d.finished || closed) && !d.canGo ? ' · stays' : ''}`) : ''),
               // the button's place kept when there is none: the sizes stay in one column
               h('span', { class: 'dbtn', onclick: (e) => e.stopPropagation() }, d?.here && d.canGo ? btn({ label: 'Remove', tip: `remove ${w.name} (${size(d.size)}): ${diskWhy(d)}; back with atf workspace ${w.task}`, run: () => remove({ tasks: [w.task] }, w.name) }) : ''),
             ),
           );
         })),
-        goes.length > 1 ? h('p', {}, btn({ label: `Remove all that can go (${goes.length}, ${size(goes.reduce((n, x) => n + x.size, 0))})`, run: () => remove({ canGo: true }, `${goes.length} task directories`) })) : '',
-        ...(tm.sameRepo ?? []).map((x) => h('p', { class: 'c-yellow' }, `${x.repo}: changed by ${x.tasks.map((t) => `${t.task}${t.person ? ` (${ctx.whoOf(p, t.person)})` : ''}`).join(' and ')} at the same time`)),
-        ws.some((w) => w.here === false) ? h('p', { class: 'meta' }, 'Not on this devpod: `atf workspace <task>` makes it here from the pushed branch.') : '',
+        goes.length > 1 && !closed ? h('p', {}, btn({ label: `Remove all that can go (${goes.length}, ${size(goes.reduce((n, x) => n + x.size, 0))})`, run: () => remove({ canGo: true }, `${goes.length} task directories`) })) : '',
+        ...(closed ? [] : tm.sameRepo ?? []).map((x) => h('p', { class: 'c-yellow' }, `${x.repo}: changed by ${x.tasks.map((t) => `${t.task}${t.person ? ` (${ctx.whoOf(p, t.person)})` : ''}`).join(' and ')} at the same time`)),
+        rows.some((w) => w.here === false) ? h('p', { class: 'meta' }, 'Not on this devpod: `atf workspace <task>` makes it here from the pushed branch.') : '',
       ),
     );
   return out;

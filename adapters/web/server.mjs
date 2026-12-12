@@ -90,7 +90,7 @@ import { currentPerson, forgetPerson, personName, personNames, showPersons } fro
 import { remoteFromArg } from '../../src/share.mjs';
 import { syncRunning } from '../../src/syncd.mjs';
 import { repositoriesOf, workspacesOf } from '../../src/workspace.mjs';
-import { planDisk, processCwds, removeTaskDir } from '../../src/disk.mjs';
+import { leftOnDisk, planDisk, processCwds, removeTaskDir } from '../../src/disk.mjs';
 import { awayOf, awayPlans, continuePlan, putAway, putAwayReport } from '../../src/away.mjs';
 import { codeSig } from '../../src/sessiond.mjs';
 import { teamEnabled } from '../../src/team.mjs';
@@ -1524,6 +1524,11 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         if (!ACTIONS.includes(b.action)) return json(res, 400, { error: `unknown action ${b.action}` });
         const root = known(b.root, b.plan);
         const r = humanAction(root, b.plan, b.action, { task: b.task, message: b.message, status: b.status, id: b.id, session: b.session === true, for: b.for ?? null });
+        // closed: its task directories here offered (the plan's page: Remove them)
+        if (r.ok && b.action === 'close-plan') {
+          const left = leftOnDisk(root, plan(root, b.plan));
+          if (left) Object.assign(r, { disk: left, message: `${r.message}. ${left.count} task director${left.count > 1 ? 'ies' : 'y'} still on this devpod: its page offers to remove ${left.canGo === left.count ? 'them' : `${left.canGo} of them`}` });
+        }
         poll().catch(() => {});
         return json(res, r.ok ? 200 : 409, r);
       }

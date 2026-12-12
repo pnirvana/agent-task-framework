@@ -140,19 +140,34 @@ export function removeTaskDir(dir, { projDir = path.dirname(dir), cwds = process
  * later, a person back after lunch); `open: true` lets an open one go too (asked for by name).
  * Freeing a whole plan, open tasks included, is putting it away.
  */
+const TERMINAL_PLAN = new Set(['completed', 'failed', 'cancelled']);
+
 export function planDisk(root, plan, { cwds = processCwds(), open = false } = {}) {
+  const closed = TERMINAL_PLAN.has(plan.status);
   const out = [];
   for (const id of plan.order ?? Object.keys(plan.tasks)) {
     const t = plan.tasks[id];
     if (!t?.workspace) continue;
     const dir = workspaceDir(root, t.workspace);
     const x = { task: id, title: t.title, status: t.status, name: t.workspace.name, branch: t.workspace.branch, finished: TERMINAL.has(t.status), ...checkTaskDir(dir, { cwds }) };
-    // nothing would be lost (checkTaskDir), and the task is finished (or asked for)
-    x.canGo = x.canGo && (x.finished || open);
+    // nothing would be lost (checkTaskDir), and the task is finished (or asked for, or the
+    // plan closed: nobody works on it any more, an open task's work is on its branch)
+    x.canGo = x.canGo && (x.finished || open || closed);
     out.push(x);
   }
   const rank = (x) => (!x.here ? 3 : TERMINAL.has(x.status) && x.repos.every((r) => r.state === 'merged') ? 0 : TERMINAL.has(x.status) ? 1 : 2);
   return out.sort((a, b) => rank(a) - rank(b) || b.size - a.size);
+}
+
+/**
+ * What a plan just closed leaves on this devpod: {count, size, canGo, goes} of its task
+ * directories here, or null when none (the offer after closing: atf plan status, atf-web).
+ */
+export function leftOnDisk(root, plan) {
+  const here = planDisk(root, plan).filter((x) => x.here);
+  if (!here.length) return null;
+  const goes = here.filter((x) => x.canGo);
+  return { count: here.length, size: here.reduce((n, x) => n + x.size, 0), canGo: goes.length, goes: goes.reduce((n, x) => n + x.size, 0) };
 }
 
 /** The shared clones: [{key, url, bare, read, size, worktrees: [paths], fetched: ms|null}]. */
