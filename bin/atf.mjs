@@ -1692,7 +1692,7 @@ const commands = {
       return (async () => {
         const r = await continuePlan(root, id, { actor, person: currentPerson(root) }).catch((e) => die(e.message));
         setCurrentPlan(root, id);
-        return out({ ok: true, ...r }, [`${green('✓')} ${bold(id)} continued${r.shared ? ` · ${r.events} events` : ''}${r.restored.length ? ` · task directories back: ${r.restored.map((x) => x.task).join(', ')}` : ''}`, ...r.failed.map((x) => yellow(`  ${x.task}: ${x.error}`))].join('\n'));
+        return out({ ok: true, ...r }, [`${green('✓')} ${bold(id)} continued${r.shared ? ` · ${r.events} events` : ''}${r.restored.length ? ` · task directories back: ${r.restored.map((x) => x.task).join(', ')}` : ''}`, ...r.restored.filter((x) => x.files.length).map((x) => dim(`  ${x.task}: set aside before, back: ${x.files.join(', ')}`)), ...r.restored.filter((x) => x.stillKept.length).map((x) => yellow(`  ${x.task}: still kept aside (there already): ${x.stillKept.join(', ')}`)), ...r.failed.map((x) => yellow(`  ${x.task}: ${x.error}`))].join('\n'));
       })();
     }
     if (sub === 'list') {
@@ -1935,6 +1935,8 @@ const commands = {
       [
         `${bold(id)} ${r.dir} ${dim(`branch ${r.record.branch}`)}`,
         ...r.made.map((m) => `  ${green('✓')} ${m.name} ${dim(m.how)}`),
+        ...(r.restored.length ? [`  ${green('✓')} set aside before, back: ${r.restored.join(', ')}`] : []),
+        ...(r.stillKept.length ? [yellow(`  still in ${path.join(path.dirname(root), '.atf', 'kept', path.basename(r.dir))} (there already, or its repository not made): ${r.stillKept.join(', ')}`)] : []),
         ...r.missing.map((m) => `  ${yellow('✗')} ${m.name} ${dim(`${m.url} could not be cloned (${m.error ?? "no access"}): check you can reach it, or atf workspace ${id} --repo <a clone of it>`)}`),
         dim(`agents for ${id} and its subtasks start here`),
       ].join('\n'),

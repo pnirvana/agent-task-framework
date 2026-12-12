@@ -1053,7 +1053,7 @@ async function doAway(p) {
 async function continueAway(p) {
   try {
     const r = await api('continue', { root: p.root, plan: p.id });
-    toast(`${p.summary?.title ?? p.id} continued${r.restored?.length ? `: task directories back (${r.restored.map((x) => x.task).join(', ')})` : ''}${r.failed?.length ? `; not made: ${r.failed.map((x) => `${x.task} (${x.error})`).join('; ')}` : ''}`);
+    toast(`${p.summary?.title ?? p.id} continued${r.restored?.length ? `: task directories back (${r.restored.map((x) => `${x.task}${x.files?.length ? ` with ${x.files.join(', ')}` : ''}`).join(', ')})` : ''}${r.failed?.length ? `; not made: ${r.failed.map((x) => `${x.task} (${x.error})`).join('; ')}` : ''}`);
     await load();
   } catch (e) {
     toast(e.message, true);

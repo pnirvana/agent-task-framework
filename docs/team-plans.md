@@ -551,7 +551,8 @@ agents run (the session daemon's), or a shared plan has what only this devpod ha
 not synced, documents changed here or held: it is synced first). `atf plan continue <id>`
 syncs a shared plan (what others did meanwhile, its documents) and makes the directories
 of the tasks still open again, each on its branch from the shared clone (finished meanwhile:
-not). The sync process leaves a
+not). Whenever a task directory is made again (Continue, `atf workspace`), what was set aside
+from it (`.atf/kept/<dir>`: a `.env`, notes) moves back, never over a file that is there. The sync process leaves a
 plan put away alone; `atf plan list` and atf-web's Plans list them under Put away
 (Continue), off Needs you; atf-web: Put away… on a plan's page shows what it would do, then
 does it. While put away, what is addressed to the person is not seen until they continue.

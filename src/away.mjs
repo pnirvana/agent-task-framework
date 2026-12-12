@@ -140,7 +140,8 @@ export async function putAway(root, id, { cwds = processCwds(), person = null } 
  * Continue plan `id` here: a shared plan synced (what others did meanwhile, its documents),
  * then the stub goes; a solo plan's stub goes. The task directories put away are made again
  * for the tasks still open (each on its branch, from the shared clone; finished meanwhile:
- * not). Returns {plan, shared, events, restored: [{task, dir}], failed: [{task, error}]}.
+ * not), with the files set aside from them (a .env: src/workspace.mjs restoreKept). Returns
+ * {plan, shared, events, restored: [{task, dir, files, stillKept}], failed: [{task, error}]}.
  */
 export async function continuePlan(root, id, { actor = { id: 'human', role: 'human' }, person = null } = {}) {
   const stub = awayOf(root, id);
@@ -172,7 +173,7 @@ export async function continuePlan(root, id, { actor = { id: 'human', role: 'hum
     if (!plan.tasks[task] || TERMINAL.has(plan.tasks[task].status)) continue;
     try {
       const w = ensureWorkspace(root, id, plan, task);
-      if (w) restored.push({ task, dir: w.dir });
+      if (w) restored.push({ task, dir: w.dir, files: w.restored ?? [], stillKept: w.stillKept ?? [] });
     } catch (e) {
       failed.push({ task, error: e.message });
     }

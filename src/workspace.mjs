@@ -168,7 +168,38 @@ export function makeWorkspace({ root, planId, task, recorded = null, repos = [],
     made.push({ name: r.name, at, how: `a new branch from ${from ?? tryGit(source, ['rev-parse', '--abbrev-ref', 'HEAD']) ?? 'HEAD'}` });
   }
   const record = { name, branch, repos: [...want.values()].map(({ name: n, url }) => ({ name: n, url })) };
-  return { dir, made, missing, record };
+  const restored = restoreKept(dir, projDir, missing.map((m) => m.name));
+  return { dir, made, missing, record, restored: restored.back, stillKept: restored.left };
+}
+
+/**
+ * Files set aside when task directory `dir` was removed (src/disk.mjs: ignored, not build
+ * output: a .env, editor settings, an agent's notes; in <projDir>/.atf/kept/<dir name>)
+ * moved back now it is made again. File by file, never over one that is there (left kept,
+ * reported); not into a repository not made (`skip`: its checkout's place stays free).
+ * {back: [path], left: [path]} relative to `dir`; the kept folder goes once empty.
+ */
+export function restoreKept(dir, projDir, skip = []) {
+  const from = path.join(projDir, '.atf', 'kept', path.basename(dir));
+  const r = { back: [], left: [] };
+  if (!fs.existsSync(from)) return r;
+  const walk = (rel) => {
+    const at = path.join(from, rel);
+    const st = fs.lstatSync(at);
+    if (st.isDirectory()) {
+      for (const n of fs.readdirSync(at)) walk(path.join(rel, n));
+      if (rel && !fs.readdirSync(at).length) fs.rmdirSync(at);
+      return;
+    }
+    const to = path.join(dir, rel);
+    if (skip.includes(rel.split(path.sep)[0]) || fs.existsSync(to)) return void r.left.push(rel);
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    fs.renameSync(at, to);
+    r.back.push(rel);
+  };
+  walk('');
+  if (!fs.readdirSync(from).length) fs.rmdirSync(from);
+  return r;
 }
 
 /**
@@ -188,7 +219,7 @@ export function ensureWorkspace(root, planId, plan, taskId) {
     const names = r.missing.map((m) => `${m.name} (${m.url})`).join(', ');
     throw new Error(`${ws.task}'s directory cannot be made on this devpod: ${names} could not be cloned (${r.missing[0].error ?? 'no access'}). Check you can reach it (or clone it into ${path.dirname(root)}), then start again (atf workspace ${ws.task} makes the directory)`);
   }
-  return { task: ws.task, dir, made: r.made.filter((m) => m.how !== 'there') };
+  return { task: ws.task, dir, made: r.made.filter((m) => m.how !== 'there'), restored: r.restored, stillKept: r.stillKept };
 }
 
 /**

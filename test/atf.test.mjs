@@ -5196,6 +5196,7 @@ test('putting a plan away: its task directories go, a shared plan\'s documents t
   const seed = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-seed-'));
   g(seed, 'init', '-q', '-b', 'main');
   fs.writeFileSync(path.join(seed, 'README'), 'shop');
+  fs.writeFileSync(path.join(seed, '.gitignore'), '.env\nnode_modules/\n');
   g(seed, 'add', '.');
   g(seed, 'commit', '-qm', 'seed');
   g(seed, 'push', '-q', shop, 'main');
@@ -5214,6 +5215,10 @@ test('putting a plan away: its task directories go, a shared plan\'s documents t
   fs.writeFileSync(path.join(t2, 'emails.txt'), 'x');
   g(t2, 'add', '.');
   g(t2, 'commit', '-qm', 'emails'); // T2 open, its work committed
+  fs.writeFileSync(path.join(t2, '.env'), 'K=1'); // ignored, not built: set aside, back on continue
+  fs.mkdirSync(path.join(t2, 'node_modules'));
+  fs.writeFileSync(path.join(t2, 'node_modules', 'x'), 'built'); // built: just goes
+  fs.writeFileSync(path.join(d1, 'NOTES.md'), 'notes'); // beside the repositories: set aside too
   const pd = path.join(root, 'plans', plan);
   fs.writeFileSync(path.join(pd, 'docs', 'notes.md'), '# notes'); // a document, synced on the way
   fs.mkdirSync(path.join(pd, 'scratch'), { recursive: true });
@@ -5254,6 +5259,17 @@ test('putting a plan away: its task directories go, a shared plan\'s documents t
   a.run(['add', 'More']); // writable again
   assert.equal(fs.readFileSync(path.join(pd, 'docs', 'notes.md'), 'utf8'), '# notes');
   assert.equal(fs.readFileSync(path.join(t2, 'emails.txt'), 'utf8'), 'x', 'T2\'s directory back, its work on its branch');
+  assert.deepEqual(Object.fromEntries(c.restored.map((x) => [x.task, x.files])), { T1: ['NOTES.md'], T2: [path.join('shop', '.env')] });
+  assert.equal(fs.readFileSync(path.join(t2, '.env'), 'utf8'), 'K=1', 'the .env back');
+  assert.equal(fs.readFileSync(path.join(d1, 'NOTES.md'), 'utf8'), 'notes');
+  assert.ok(!fs.existsSync(path.join(t2, 'node_modules')), 'build output not');
+  assert.ok(!fs.existsSync(path.join(a.dir, '.atf', 'kept', 'T2-emails')), 'nothing left kept');
+  // never over a file that is there: left kept, said
+  const { restoreKept } = await import('../src/workspace.mjs');
+  fs.mkdirSync(path.join(a.dir, '.atf', 'kept', 'T2-emails', 'shop'), { recursive: true });
+  fs.writeFileSync(path.join(a.dir, '.atf', 'kept', 'T2-emails', 'shop', '.env'), 'OLD');
+  assert.deepEqual(restoreKept(d2, a.dir), { back: [], left: [path.join('shop', '.env')] });
+  assert.equal(fs.readFileSync(path.join(t2, '.env'), 'utf8'), 'K=1');
   // a solo plan: its folder stays, only its task directories go
   a.run(['plan', 'new', 'Solo']);
   const solo = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
