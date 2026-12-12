@@ -281,9 +281,9 @@ export function ownClones(projDir, plan) {
 // becomes a link to the checkout to read. Only what can be rebuilt is removed.
 
 /** Folders of build output and dependencies: rebuilt, not lost. */
-const BUILT = new Set(['node_modules', 'target', 'dist', 'build', 'out', '.next', '.nuxt', '.gradle', '.venv', 'venv', '__pycache__', '.pytest_cache', '.tox', 'coverage', '.cache', '.turbo', '.parcel-cache', 'bin', 'obj', '.terraform', 'vendor']);
+export const BUILT = new Set(['node_modules', 'target', 'dist', 'build', 'out', '.next', '.nuxt', '.gradle', '.venv', 'venv', '__pycache__', '.pytest_cache', '.tox', 'coverage', '.cache', '.turbo', '.parcel-cache', 'bin', 'obj', '.terraform', 'vendor']);
 /** Bytes on disk of paths together (what they share by hardlinks counted once). */
-const sizeOf = (p) => {
+export const sizeOf = (p) => {
   try {
     const lines = execFileSync('du', ['-skc', ...[p].flat()], { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim().split('\n');
     return Number(lines.at(-1).split(/\s/)[0]) * 1024;

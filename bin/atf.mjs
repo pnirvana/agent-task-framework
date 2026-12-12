@@ -77,7 +77,8 @@ import { recordedContent } from '../src/writes.mjs';
 import { isShared, remoteConfig, openRemote, syncPlan, syncState, pendingOf } from '../src/sync.mjs';
 import { startSync, syncRunning } from '../src/syncd.mjs';
 import { findClone, makeWorkspace, repoInfo, repositoriesOf, taskRepositories, workspaceDir, workspaceOf, workspacesOf } from '../src/workspace.mjs';
-import { foundRepos, handOver, handOverReport, isRepoLink, linkRepo, ownClones, updateReading } from '../src/repos.mjs';
+import { foundRepos, handOver, handOverReport, isRepoLink, linkRepo, ownClones, reposDir, sizeOf, updateReading } from '../src/repos.mjs';
+import { planDisk, processCwds, removeTaskDir, sharedDisk } from '../src/disk.mjs';
 import { sharePlan, joinPlan, remoteFromArg } from '../src/share.mjs';
 import { teamEnabled, TEAM_OFF, teamSettings } from '../src/team.mjs';
 import { syncShared, recordedBlob, heldOf, shareAnyway } from '../src/docsync.mjs';
@@ -143,6 +144,16 @@ Setup / plans
                                         the default branch, tracking nothing. Without --repo:
                                         rebuilds a recorded one here (another devpod's task) from
                                         the pushed branch. No task: the plan's task directories
+  atf disk [--all]                      what the plan takes on this devpod: its task directories
+                                        (size, whether each can go: merged, pushed, or what holds
+                                        it), its own clones; --all (or no plan): every plan here
+                                        and the shared clones
+  atf disk remove <task>… | --can-go [--yes]
+                                        remove task directories (without --yes: what it would
+                                        do). Their branches stay in the clones; changes not
+                                        committed or a process working there keep one; ignored
+                                        files that are not build output go to .atf/kept. Comes
+                                        back with atf workspace <task>
   atf plan share [--to postgres|dir:<path>]  share this plan with your team ([team] in your
                                         config): its log is the shared plan's beginning
   atf plan join <id> [--dir <folder>] [--from postgres|dir:<path>]
@@ -378,7 +389,7 @@ Global flags
 `;
 
 // ---------- args ----------
-const BOOL = new Set(['add', 'json', 'yes', 'force', 'follow', 'ready', 'mine', 'help', 'all', 'watch', 'package', 'closed', 'fresh', 'early', 'review', 'new', 'live', 'active', 'no-refresh', 'open', 'patch', 'session', 'team', 'path', 'clear', 'allow-secret']);
+const BOOL = new Set(['add', 'json', 'yes', 'can-go', 'force', 'follow', 'ready', 'mine', 'help', 'all', 'watch', 'package', 'closed', 'fresh', 'early', 'review', 'new', 'live', 'active', 'no-refresh', 'open', 'patch', 'session', 'team', 'path', 'clear', 'allow-secret']);
 const MULTI = new Set(['accept', 'dep', 'label', 'doc', 'link', 'repo']);
 const SHORT = { m: 'message', n: 'limit', h: 'help', j: 'json' };
 
@@ -445,6 +456,8 @@ function report(msg) {
   else process.stderr.write(`atf: ${msg}\n`);
   process.exit(1);
 }
+/** Bytes as people say them: 1.4 GB, 320 MB, 12 KB. */
+const humanSize = (n) => (n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(1)} GB` : n >= 1 << 20 ? `${Math.round(n / (1 << 20))} MB` : `${Math.max(n ? 1 : 0, Math.round(n / 1024))} KB`);
 function out(json, human) {
   if (FLAGS.json) process.stdout.write(JSON.stringify(json, null, 2) + '\n');
   else if (human !== undefined) process.stdout.write(human + (human.endsWith('\n') ? '' : '\n'));
@@ -1411,7 +1424,7 @@ const commands = {
           targets = [hit ?? (p ? { at: p } : die(`no clone of the plan's here: ${arg} (atf plan repo lists them)`))];
         }
         if (!targets.length) return out({ ok: true, clones: [] }, dim(`no clones of its own in ${projDir}`));
-        const human = (n) => (n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(1)} GB` : n >= 1 << 20 ? `${Math.round(n / (1 << 20))} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+        const human = humanSize;
         const results = [];
         const lines = [];
         for (const c of targets) {
@@ -1749,6 +1762,87 @@ const commands = {
     die(`unknown plan subcommand: ${sub}`);
   },
 
+  disk(pos) {
+    // what a plan takes on this devpod (docs/team-plans.md, Leaving, putting away, disk): its
+    // task directories with their size and whether each can go; --all: every plan here and
+    // the shared clones. remove: task directories, only what can be rebuilt (without --yes:
+    // what it would do)
+    const [what = 'list', ...rest] = pos;
+    const cwds = processCwds();
+    const stateOf = (x) => (!x.here ? dim('not on this devpod') : x.canGo ? green(`can go${x.repos.length ? ` (${[...new Set(x.repos.map((r) => ({ merged: 'merged', pushed: 'pushed', local: 'committed, not pushed: kept on its branch' })[r.state]))].join(', ')})` : ''}`) : red(`stays: ${x.holds.join('; ')}`));
+    const rowOf = (x) => `  ${bold(x.task)} ${x.name} ${dim(`· ${x.status} · ${x.here ? humanSize(x.size) : '-'}`)} · ${stateOf(x)}${x.kept.length ? dim(` · kept aside when removed: ${x.kept.map((k) => k.path).join(', ')}`) : ''}`;
+    if (what === 'remove') {
+      const { root, planId } = ctx();
+      const st = loadPlan(root, planId);
+      const all = planDisk(root, st, { cwds }).filter((x) => x.here);
+      const ids = rest.map((p) => canonItem(st, p) ?? die(`unknown task: ${p}`));
+      // a task's parts work in its directory: the directory is the unit, named by its task
+      const targets = FLAGS['can-go'] ? all.filter((x) => x.canGo) : ids.map((id) => all.find((x) => x.task === id) ?? die(`${id} has no task directory on this devpod`));
+      if (!targets.length) return out({ ok: true, dirs: [] }, dim(FLAGS['can-go'] ? 'no task directories that can go' : 'atf disk remove <task>… | --can-go [--yes]'));
+      const res = [];
+      for (const x of targets) {
+        if (!FLAGS.yes || !x.canGo) {
+          res.push(x);
+          continue;
+        }
+        try {
+          res.push({ ...x, ...removeTaskDir(x.dir, { projDir: path.dirname(root), cwds }) });
+        } catch (e) {
+          res.push({ ...x, error: e.message });
+        }
+      }
+      const ok = res.every((x) => x.canGo && !x.error);
+      if (FLAGS.yes && !ok) process.exitCode = 1;
+      const freed = res.reduce((n, x) => n + (x.removed ? x.freed : 0), 0);
+      return out(
+        { ok, dry: !FLAGS.yes, dirs: res, freed },
+        [
+          ...res.map((x) => (x.removed ? `  ${green('✓')} ${bold(x.task)} ${x.name} ${dim(`removed, ${humanSize(x.freed)} freed${x.keptAt ? `; ${x.kept.map((k) => k.path).join(', ')} in ${path.relative(path.dirname(root), x.keptAt)}` : ''}`)}` : rowOf(x))),
+          FLAGS.yes ? (freed ? green(`${humanSize(freed)} freed. A directory comes back when someone starts on its task (atf workspace <task>)`) : '') : dim('with --yes: removed (their branches stay in the clones; atf workspace <task> makes one again)'),
+        ].filter(Boolean).join('\n'),
+      );
+    }
+    if (what !== 'list') die(`atf disk [--all] | atf disk remove <task>… | --can-go [--yes]: not ${what}`);
+    // the plans: this one, or every plan on this devpod
+    const plans = [];
+    const here = (() => {
+      try {
+        return FLAGS.all ? null : ctx();
+      } catch {
+        return null;
+      }
+    })();
+    if (here?.planId) plans.push({ root: here.root, id: here.planId, st: loadPlan(here.root, here.planId) });
+    else
+      for (const root of knownRoots())
+        for (const id of listPlanIds(root))
+          try {
+            plans.push({ root, id, st: loadPlan(root, id) });
+          } catch {}
+    const json = { plans: [], shared: null };
+    const L = [];
+    for (const p of plans) {
+      const dirs = planDisk(p.root, p.st, { cwds });
+      const clones = ownClones(path.dirname(p.root), p.st).map((c) => ({ ...c, size: sizeOf(c.at) }));
+      json.plans.push({ root: p.root, plan: p.id, title: p.st.meta?.title ?? null, dirs, clones });
+      if (!dirs.length && !clones.length && plans.length > 1) continue;
+      const total = dirs.reduce((n, x) => n + x.size, 0) + clones.reduce((n, c) => n + c.size, 0);
+      L.push(`${bold(p.id)} ${dim(`${p.st.meta?.title ?? ''} · ${path.dirname(p.root)} · ${humanSize(total)}`)}`);
+      if (dirs.length) L.push(...dirs.map(rowOf));
+      else L.push(dim('  no task directories'));
+      if (clones.length) L.push(...clones.map((c) => `  ${yellow('clone')} ${path.relative(path.dirname(p.root), c.at)} ${dim(`· ${humanSize(c.size)} · its own: atf plan repo hand-over gives it to the shared one`)}`));
+    }
+    if (FLAGS.all || !here?.planId) {
+      json.shared = sharedDisk();
+      if (json.shared.length) {
+        L.push('', `${bold('shared clones')} ${dim(`${reposDir()} · ${humanSize(json.shared.reduce((n, s) => n + s.size, 0))}`)}`);
+        for (const s of json.shared) L.push(`  ${s.key} ${dim(`· ${humanSize(s.size)} · ${s.worktrees.length} task director${s.worktrees.length === 1 ? 'y' : 'ies'}${s.fetched ? ` · fetched ${ago(new Date(s.fetched).toISOString())}` : ''}`)}`);
+      }
+    }
+    const canGo = json.plans.flatMap((p) => p.dirs).filter((x) => x.here && x.canGo);
+    if (canGo.length) L.push('', dim(`${canGo.length} task director${canGo.length === 1 ? 'y' : 'ies'} can go (${humanSize(canGo.reduce((n, x) => n + x.size, 0))}): atf disk remove <task>… | --can-go`));
+    return out(json, L.join('\n') || dim('nothing on this devpod'));
+  },
   workspace(pos) {
     // a directory per task (docs/team-plans.md): a worktree per repository, one branch
     const { root, planId, actor } = ctx();

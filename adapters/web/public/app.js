@@ -3493,6 +3493,7 @@ initPages({
   treeRows,
   sharedChip,
   // workspaces that open a file of a project (Files): its view in the details offers them
+  folderOpeners: () => ws.openers('folder').map((o) => ({ title: o.title, icon: o.icon, run: (root, dir) => (drawer.close(), o.fn(root, dir)) })),
   fileOpeners: () => ws.openers('file').map((o) => ({ title: o.title, icon: o.icon, run: (root, path, opts) => (drawer.close(), o.fn(root, path, opts)) })),
   treeRow,
   shortPath,

@@ -78,7 +78,7 @@ you) stays the cockpit's: your workspace links to it.
 | `search` | | `true`: `client.mjs` exports `search(atf, q)` (see [Adding to the search](#adding-to-the-search)) |
 | `settings` | | its own settings (see [Settings of its own](#settings-of-its-own)) |
 | `terminals` | | `true`: it shows terminals itself (Shells): the frame's terminal panel is not there in it (no rail button, `ctrl+\`` does nothing), and `client.mjs`'s export `showTerminal(atf, id)` shows what the frame would show in the panel (a coordinator's terminal from Needs you, `g`, the search) (see [Terminals in your area](#terminals-in-your-area)) |
-| `opens` | | `["file"]`: `client.mjs` exports `openFile(atf, root, path)`; a file shown in the details then offers "Open in <title>" (see [Opening what the cockpit shows](#opening-what-the-cockpit-shows)) |
+| `opens` | | `["file"]`: `client.mjs` exports `openFile(atf, root, path)`; a file shown in the details then offers "Open in <title>"; `"folder"`: `openFolder(atf, root, dir)`, a task directory's name then opens it there (see [Opening what the cockpit shows](#opening-what-the-cockpit-shows)) |
 
 ## The page part: `client.mjs`
 
@@ -238,6 +238,11 @@ argument, `{diff: {key, task}}` (the plan's key, the task: `null` for the plan's
 it can show that diff (Files shows it in place of the file). Like `search`, `openFile` can
 be called before your workspace was ever shown: keep what to open until `mount` ran
 (Files does).
+
+With `"folder"` in `opens` as well, `client.mjs` exports `openFolder(atf, root, dir)`: a
+folder of the project (a task's directory, relative to the project folder) to show. The
+names in a plan's Task directories are then links to it (the first workspace that opens
+folders; Files unfolds and selects it in its tree).
 
 ## Settings of its own
 

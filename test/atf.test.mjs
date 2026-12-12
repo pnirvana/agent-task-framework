@@ -5074,6 +5074,111 @@ test('handing a plan\'s own clone over: its branches, stashes, tags kept in the 
   fs.rmSync(remotes, { recursive: true, force: true });
 });
 
+test('atf disk: task directories with their size and whether each can go; removed when nothing would be lost, back with atf workspace', async () => {
+  const g = (cwd, ...args) => execFileSync('git', ['-c', 'user.email=l@x', '-c', 'user.name=l', ...args], { cwd, stdio: 'pipe' }).toString().trim();
+  const remotes = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-origins-'));
+  const shop = path.join(remotes, 'shop.git');
+  g(remotes, 'init', '-q', '--bare', '-b', 'main', shop);
+  const seed = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-seed-'));
+  g(seed, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(seed, 'README'), 'shop');
+  fs.writeFileSync(path.join(seed, '.gitignore'), 'node_modules/\n.env\n');
+  g(seed, 'add', '.');
+  g(seed, 'commit', '-qm', 'seed');
+  g(seed, 'push', '-q', shop, 'main');
+  const a = sandbox();
+  a.env.ATF_REPOS_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-repos-'));
+  a.run(['plan', 'repo', 'add', shop]);
+  const plan = fs.readFileSync(path.join(a.dir, '.atf', 'current'), 'utf8').trim();
+  const link = path.join(a.dir, 'shop');
+  for (const t of ['Merged', 'Not pushed', 'Half done']) a.run(['add', t]);
+  const dir = {};
+  for (const id of ['T1', 'T2', 'T3']) dir[id] = a.run(['workspace', id, '--repo', link]).dir;
+  const commit = (id, file) => {
+    const at = path.join(dir[id], 'shop');
+    fs.writeFileSync(path.join(at, file), id);
+    g(at, 'add', '.');
+    g(at, 'commit', '-qm', id);
+    return at;
+  };
+  // T1: merged into main, done
+  const t1 = commit('T1', 'one.txt');
+  g(t1, 'push', '-q', 'origin', 'HEAD:main');
+  g(t1, 'fetch', '-q', 'origin');
+  a.run(['start', 'T1']);
+  a.run(['done', 'T1', '-m', 'merged']);
+  // T2: committed, not pushed; its build output, a .env, an agent's notes beside the repository
+  const t2 = commit('T2', 'two.txt');
+  fs.mkdirSync(path.join(t2, 'node_modules'));
+  fs.writeFileSync(path.join(t2, 'node_modules', 'x.js'), 'x'.repeat(4000));
+  fs.writeFileSync(path.join(t2, '.env'), 'TOKEN=1');
+  fs.writeFileSync(path.join(dir.T2, 'notes.md'), 'what I found');
+  // T3: changes not committed
+  fs.writeFileSync(path.join(dir.T3, 'shop', 'README'), 'half');
+  const d = a.run(['disk']);
+  const row = (id) => d.plans[0].dirs.find((x) => x.task === id);
+  assert.equal(d.plans[0].dirs[0].task, 'T1', 'a finished task whose work is merged first');
+  assert.deepEqual([row('T1').canGo, row('T1').repos[0].state], [true, 'merged']);
+  assert.deepEqual([row('T2').canGo, row('T2').repos[0].state], [true, 'local']);
+  assert.deepEqual(row('T2').kept.map((k) => k.path).sort(), ['notes.md', path.join('shop', '.env')], 'build output is rebuilt; the rest kept aside');
+  assert.equal(row('T3').canGo, false);
+  assert.match(row('T3').holds[0], /changes not committed/);
+  assert.ok(row('T2').size > 0);
+  // something working in T2's directory keeps it
+  const sleeper = spawn('sleep', ['30'], { cwd: dir.T2, stdio: 'ignore' });
+  try {
+    const busy = a.runFail(['disk', 'remove', 'T2', '--yes']);
+    assert.match(busy.dirs[0].holds.join(), /in use: sleep/);
+    assert.ok(fs.existsSync(dir.T2));
+  } finally {
+    sleeper.kill();
+  }
+  // without --yes: what it would do
+  const dry = a.run(['disk', 'remove', '--can-go']);
+  assert.deepEqual(dry.dirs.map((x) => x.task).sort(), ['T1', 'T2']);
+  assert.ok(fs.existsSync(dir.T1));
+  const done = a.run(['disk', 'remove', '--can-go', '--yes']);
+  assert.ok(done.freed > 0);
+  assert.ok(!fs.existsSync(dir.T1) && !fs.existsSync(dir.T2) && fs.existsSync(dir.T3), 'T3 stays');
+  assert.equal(fs.readFileSync(path.join(a.dir, '.atf', 'kept', path.basename(dir.T2), 'shop', '.env'), 'utf8'), 'TOKEN=1');
+  assert.equal(fs.readFileSync(path.join(a.dir, '.atf', 'kept', path.basename(dir.T2), 'notes.md'), 'utf8'), 'what I found');
+  // back when someone starts on it: its branch was kept
+  a.run(['workspace', 'T2']);
+  assert.equal(fs.readFileSync(path.join(dir.T2, 'shop', 'two.txt'), 'utf8'), 'T2');
+  // every plan here, and the shared clones
+  const all = a.run(['disk', '--all']);
+  assert.equal(all.shared.length, 1);
+  assert.equal(all.shared[0].worktrees.length, 2, 'T2 and T3');
+  assert.match(execFileSync('node', [ATF, 'disk', '--all'], { cwd: a.dir, env: a.env }).toString(), /shared clones/);
+  // atf-web: the plan's task directories with their disk; one removed with its button
+  const sock = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'atfw-')), 'sd.sock');
+  const saved = { ...process.env };
+  Object.assign(process.env, a.env, { ATF_SESSIOND_SOCKET: sock, ATF_SESSIONS_STATE_DIR: path.join(a.dir, 'sessions-state'), ATF_ACTOR: '', ATF_ROLE: '' });
+  delete process.env.HERDR_ENV;
+  const { startWebServer } = await import('../adapters/web/server.mjs');
+  const { call } = await import('../src/sessions.mjs');
+  const w = await startWebServer({ port: 0, token: 'tok', supervise: false, pollMs: 150 });
+  const H = { cookie: 'atf_token=tok' };
+  const qs = `root=${encodeURIComponent(fs.realpathSync(path.join(a.dir, '.atf')))}&plan=${plan}`;
+  try {
+    const wd = await (await fetch(`http://127.0.0.1:${w.port}/api/disk?${qs}`, { headers: H })).json();
+    assert.deepEqual(wd.dirs.map((x) => [x.task, x.here, x.canGo]), [['T2', true, true], ['T3', true, false], ['T1', false, false]]);
+    const r = await fetch(`http://127.0.0.1:${w.port}/api/disk/remove`, { method: 'POST', headers: { ...H, 'content-type': 'application/json' }, body: JSON.stringify({ root: fs.realpathSync(path.join(a.dir, '.atf')), plan, tasks: ['T2', 'T3'] }) });
+    const rr = await r.json();
+    assert.equal(r.status, 409, 'not all of them');
+    assert.deepEqual(rr.dirs.map((x) => [x.task, x.removed]), [['T2', true], ['T3', false]]);
+    assert.match(rr.dirs[1].error, /T3-half-done stays: shop: changes not committed/);
+    assert.ok(!fs.existsSync(dir.T2) && fs.existsSync(dir.T3));
+  } finally {
+    await w.close();
+    try {
+      call({ op: 'shutdown' });
+    } catch {}
+    process.env = saved;
+  }
+  fs.rmSync(remotes, { recursive: true, force: true });
+});
+
 test('atf spawn: an agent starts in its task\'s directory (its parent\'s for a subtask), else the project folder', async () => {
   const { dir, run } = sandbox();
   const root = path.join(dir, '.atf');
