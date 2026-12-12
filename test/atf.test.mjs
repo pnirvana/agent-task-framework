@@ -5119,7 +5119,7 @@ test('atf disk: task directories with their size and whether each can go; remove
   const row = (id) => d.plans[0].dirs.find((x) => x.task === id);
   assert.equal(d.plans[0].dirs[0].task, 'T1', 'a finished task whose work is merged first');
   assert.deepEqual([row('T1').canGo, row('T1').repos[0].state], [true, 'merged']);
-  assert.deepEqual([row('T2').canGo, row('T2').repos[0].state], [true, 'local']);
+  assert.deepEqual([row('T2').canGo, row('T2').finished, row('T2').holds, row('T2').repos[0].state], [false, false, [], 'local'], 'nothing would be lost, but T2 is open: its agent works there');
   assert.deepEqual(row('T2').kept.map((k) => k.path).sort(), ['notes.md', path.join('shop', '.env')], 'build output is rebuilt; the rest kept aside');
   assert.equal(row('T3').canGo, false);
   assert.match(row('T3').holds[0], /changes not committed/);
@@ -5127,7 +5127,7 @@ test('atf disk: task directories with their size and whether each can go; remove
   // something working in T2's directory keeps it
   const sleeper = spawn('sleep', ['30'], { cwd: dir.T2, stdio: 'ignore' });
   try {
-    const busy = a.runFail(['disk', 'remove', 'T2', '--yes']);
+    const busy = a.runFail(['disk', 'remove', 'T2', '--open', '--yes']);
     assert.match(busy.dirs[0].holds.join(), /in use: sleep/);
     assert.ok(fs.existsSync(dir.T2));
   } finally {
@@ -5135,11 +5135,17 @@ test('atf disk: task directories with their size and whether each can go; remove
   }
   // without --yes: what it would do
   const dry = a.run(['disk', 'remove', '--can-go']);
-  assert.deepEqual(dry.dirs.map((x) => x.task).sort(), ['T1', 'T2']);
+  assert.deepEqual(dry.dirs.map((x) => x.task), ['T1'], 'finished tasks only');
   assert.ok(fs.existsSync(dir.T1));
   const done = a.run(['disk', 'remove', '--can-go', '--yes']);
   assert.ok(done.freed > 0);
-  assert.ok(!fs.existsSync(dir.T1) && !fs.existsSync(dir.T2) && fs.existsSync(dir.T3), 'T3 stays');
+  assert.ok(!fs.existsSync(dir.T1) && fs.existsSync(dir.T2) && fs.existsSync(dir.T3), 'the open ones stay');
+  // an open task's directory by name: refused, unless asked for with --open
+  assert.match(execFileSync('node', [ATF, 'disk', 'remove', 'T2'], { cwd: a.dir, env: a.env }).toString(), /open \(todo\): its agent works here; atf disk remove T2 --open/);
+  assert.equal(a.runFail(['disk', 'remove', 'T2', '--yes']).dirs[0].finished, false);
+  assert.ok(fs.existsSync(dir.T2));
+  a.run(['disk', 'remove', 'T2', '--open', '--yes']);
+  assert.ok(!fs.existsSync(dir.T2) && fs.existsSync(dir.T3), 'T3 stays: changes not committed');
   assert.equal(fs.readFileSync(path.join(a.dir, '.atf', 'kept', path.basename(dir.T2), 'shop', '.env'), 'utf8'), 'TOKEN=1');
   assert.equal(fs.readFileSync(path.join(a.dir, '.atf', 'kept', path.basename(dir.T2), 'notes.md'), 'utf8'), 'what I found');
   // back when someone starts on it: its branch was kept
@@ -5162,12 +5168,15 @@ test('atf disk: task directories with their size and whether each can go; remove
   const qs = `root=${encodeURIComponent(fs.realpathSync(path.join(a.dir, '.atf')))}&plan=${plan}`;
   try {
     const wd = await (await fetch(`http://127.0.0.1:${w.port}/api/disk?${qs}`, { headers: H })).json();
-    assert.deepEqual(wd.dirs.map((x) => [x.task, x.here, x.canGo]), [['T2', true, true], ['T3', true, false], ['T1', false, false]]);
+    assert.deepEqual(wd.dirs.map((x) => [x.task, x.here, x.canGo]), [['T2', true, false], ['T3', true, false], ['T1', false, false]], 'open tasks: no Remove');
+    // T2 finished: its Remove
+    a.run(['start', 'T2']);
+    a.run(['done', 'T2', '-m', 'done']);
     const r = await fetch(`http://127.0.0.1:${w.port}/api/disk/remove`, { method: 'POST', headers: { ...H, 'content-type': 'application/json' }, body: JSON.stringify({ root: fs.realpathSync(path.join(a.dir, '.atf')), plan, tasks: ['T2', 'T3'] }) });
     const rr = await r.json();
     assert.equal(r.status, 409, 'not all of them');
     assert.deepEqual(rr.dirs.map((x) => [x.task, x.removed]), [['T2', true], ['T3', false]]);
-    assert.match(rr.dirs[1].error, /T3-half-done stays: shop: changes not committed/);
+    assert.match(rr.dirs[1].error, /T3-half-done stays: shop: changes not committed \(1: README\)/, 'what would be lost first; the file named whole');
     assert.ok(!fs.existsSync(dir.T2) && fs.existsSync(dir.T3));
   } finally {
     await w.close();

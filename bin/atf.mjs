@@ -148,12 +148,13 @@ Setup / plans
                                         (size, whether each can go: merged, pushed, or what holds
                                         it), its own clones; --all (or no plan): every plan here
                                         and the shared clones
-  atf disk remove <task>… | --can-go [--yes]
-                                        remove task directories (without --yes: what it would
-                                        do). Their branches stay in the clones; changes not
-                                        committed or a process working there keep one; ignored
-                                        files that are not build output go to .atf/kept. Comes
-                                        back with atf workspace <task>
+  atf disk remove <task>… [--open] | --can-go [--yes]
+                                        remove finished tasks' directories (without --yes: what
+                                        it would do; --open: an open task's too, named). Their
+                                        branches stay in the clones; changes not committed or a
+                                        process working there keep one; ignored files that are
+                                        not build output go to .atf/kept. Comes back with
+                                        atf workspace <task>
   atf plan share [--to postgres|dir:<path>]  share this plan with your team ([team] in your
                                         config): its log is the shared plan's beginning
   atf plan join <id> [--dir <folder>] [--from postgres|dir:<path>]
@@ -1769,16 +1770,16 @@ const commands = {
     // what it would do)
     const [what = 'list', ...rest] = pos;
     const cwds = processCwds();
-    const stateOf = (x) => (!x.here ? dim('not on this devpod') : x.canGo ? green(`can go${x.repos.length ? ` (${[...new Set(x.repos.map((r) => ({ merged: 'merged', pushed: 'pushed', local: 'committed, not pushed: kept on its branch' })[r.state]))].join(', ')})` : ''}`) : red(`stays: ${x.holds.join('; ')}`));
+    const stateOf = (x) => (!x.here ? dim('not on this devpod') : !x.finished && !x.canGo ? dim(`open (${x.status}): its agent works here${x.holds.length ? ` (${x.holds.join('; ')})` : `; atf disk remove ${x.task} --open, or put the plan away`}`) : x.canGo ? green(`can go${x.repos.length ? ` (${[...new Set(x.repos.map((r) => ({ merged: 'merged', pushed: 'pushed', local: 'committed, not pushed: kept on its branch' })[r.state]))].join(', ')})` : ''}`) : red(`stays: ${x.holds.join('; ')}`));
     const rowOf = (x) => `  ${bold(x.task)} ${x.name} ${dim(`· ${x.status} · ${x.here ? humanSize(x.size) : '-'}`)} · ${stateOf(x)}${x.kept.length ? dim(` · kept aside when removed: ${x.kept.map((k) => k.path).join(', ')}`) : ''}`;
     if (what === 'remove') {
       const { root, planId } = ctx();
       const st = loadPlan(root, planId);
-      const all = planDisk(root, st, { cwds }).filter((x) => x.here);
+      const all = planDisk(root, st, { cwds, open: !!FLAGS.open }).filter((x) => x.here);
       const ids = rest.map((p) => canonItem(st, p) ?? die(`unknown task: ${p}`));
       // a task's parts work in its directory: the directory is the unit, named by its task
       const targets = FLAGS['can-go'] ? all.filter((x) => x.canGo) : ids.map((id) => all.find((x) => x.task === id) ?? die(`${id} has no task directory on this devpod`));
-      if (!targets.length) return out({ ok: true, dirs: [] }, dim(FLAGS['can-go'] ? 'no task directories that can go' : 'atf disk remove <task>… | --can-go [--yes]'));
+      if (!targets.length) return out({ ok: true, dirs: [] }, dim(FLAGS['can-go'] ? 'no task directories that can go (finished tasks; an open one: by name, with --open)' : 'atf disk remove <task>… [--open] | --can-go [--yes]'));
       const res = [];
       for (const x of targets) {
         if (!FLAGS.yes || !x.canGo) {

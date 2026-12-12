@@ -92,7 +92,7 @@ export function checkTaskDir(dir, { cwds = processCwds() } = {}) {
       const state = ahead === 0 ? 'merged' : unpushed ? 'local' : 'pushed';
       const repo = { name: e.name, branch, head, dirty: dirty.length, lost, unpushed, ahead, state };
       r.repos.push(repo);
-      if (dirty.length) r.holds.push(`${e.name}: changes not committed (${dirty.length}: ${dirty.slice(0, 3).map((l) => l.slice(3)).join(', ')}${dirty.length > 3 ? ', …' : ''})`);
+      if (dirty.length) r.holds.push(`${e.name}: changes not committed (${dirty.length}: ${dirty.slice(0, 3).map((l) => l.replace(/^\s*\S{1,2}\s+/, '')).join(', ')}${dirty.length > 3 ? ', …' : ''})`);
       if (lost) r.holds.push(`${e.name}: ${lost} commit${lost > 1 ? 's' : ''} on no branch (a detached HEAD): make a branch of ${head.slice(0, 8)} first`);
       for (const p of (tryGit(at, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory']) ?? '').split('\n').filter(Boolean)) {
         const rel = p.replace(/\/$/, '');
@@ -110,6 +110,7 @@ export function checkTaskDir(dir, { cwds = processCwds() } = {}) {
  * clone (the branch stays there), then the directory. {..., removed: true, freed, keptAt}.
  */
 export function removeTaskDir(dir, { projDir = path.dirname(dir), cwds = processCwds() } = {}) {
+  // (whether its task is finished: planDisk's, the callers'; this checks only what would be lost)
   const r = checkTaskDir(dir, { cwds });
   if (!r.here) return { ...r, removed: false, freed: 0 };
   if (!r.canGo) throw new Error(`${path.basename(dir)} stays: ${r.holds.join('; ')}`);
@@ -132,16 +133,22 @@ export function removeTaskDir(dir, { projDir = path.dirname(dir), cwds = process
 
 /**
  * A plan's disk: its task directories, finished ones whose work is merged first:
- * [{task, title, status, name, branch, ...checkTaskDir}]. Directories of tasks on another
- * devpod (here: false) included, size 0.
+ * [{task, title, status, name, branch, finished, ...checkTaskDir}]. Directories of tasks on
+ * another devpod (here: false) included, size 0. Only a finished task's directory can go
+ * (done, cancelled, failed): an open task's is where its agent works, or will (one starting
+ * later, a person back after lunch); `open: true` lets an open one go too (asked for by name).
+ * Freeing a whole plan, open tasks included, is putting it away.
  */
-export function planDisk(root, plan, { cwds = processCwds() } = {}) {
+export function planDisk(root, plan, { cwds = processCwds(), open = false } = {}) {
   const out = [];
   for (const id of plan.order ?? Object.keys(plan.tasks)) {
     const t = plan.tasks[id];
     if (!t?.workspace) continue;
     const dir = workspaceDir(root, t.workspace);
-    out.push({ task: id, title: t.title, status: t.status, name: t.workspace.name, branch: t.workspace.branch, ...checkTaskDir(dir, { cwds }) });
+    const x = { task: id, title: t.title, status: t.status, name: t.workspace.name, branch: t.workspace.branch, finished: TERMINAL.has(t.status), ...checkTaskDir(dir, { cwds }) };
+    // nothing would be lost (checkTaskDir), and the task is finished (or asked for)
+    x.canGo = x.canGo && (x.finished || open);
+    out.push(x);
   }
   const rank = (x) => (!x.here ? 3 : TERMINAL.has(x.status) && x.repos.every((r) => r.state === 'merged') ? 0 : TERMINAL.has(x.status) ? 1 : 2);
   return out.sort((a, b) => rank(a) - rank(b) || b.size - a.size);

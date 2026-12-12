@@ -532,8 +532,11 @@ worktrees of it, or a branch differing from the shared clone's of the same name.
 view (2026-12-12, src/disk.mjs): `atf disk` (the plan's task directories, each with its size
 and whether it can go: merged, pushed, or committed and kept on its branch; its own clones),
 `--all` (every plan here, the shared clones with their task directories and last fetch);
-`atf disk remove <task>… | --can-go [--yes]`; atf-web's Task directories show the size with
-a Remove button per directory and one for all that can go. A directory stays with changes not
+`atf disk remove <task>… [--open] | --can-go [--yes]`; atf-web's Task directories show the
+size with a Remove button per directory and one for all that can go. Only finished tasks'
+directories (done, cancelled, failed): an open task's is where its agent works, or will (a
+process working there now is all the check would see); the CLI takes one by name with
+`--open`, and freeing a whole plan, open tasks included, is Put away. A directory stays with changes not
 committed, commits on no branch, or a process working in it (any process's working
 directory, lsof or /proc: sessions, agents in any harness, a terminal); ignored files that
 are not build output and files beside the repositories go to `.atf/kept/<directory>`.

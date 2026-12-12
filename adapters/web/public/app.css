@@ -960,5 +960,14 @@ body.solo #top .brand::after { content: ' · ' attr(data-solo); color: var(--fg-
 .diskcell { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .diskcell .btn { padding: 0 8px; font-size: 11px; line-height: 18px; }
 /* a task directory's name: opens it in Files */
-.dirlink { cursor: pointer; }
-.dirlink:hover { text-decoration: underline; }
+.withdir { white-space: nowrap; }
+.diropen { display: inline-flex; align-items: center; margin-left: 5px; padding: 1px 2px; border: 1px solid transparent; border-radius: 3px; background: none; color: inherit; opacity: .55; cursor: pointer; vertical-align: -2px; }
+.diropen:hover { opacity: 1; color: var(--accent); border-color: currentColor; }
+/* the size in a column of its own, the Remove button's place kept */
+.diskcell .dsize { min-width: 64px; text-align: right; }
+.diskcell .dbtn { min-width: 62px; text-align: right; }
+/* a task directory's checkouts, one per line under it (pages.js, Task directories) */
+.rows .r.wsdir { align-items: start; }
+.rows .r.wsdir .m { white-space: normal; }
+.wsrepos { display: block; margin: 2px 0 0 2px; }
+.wsrepo { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.5; color: var(--fg-dim); }

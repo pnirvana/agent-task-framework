@@ -310,7 +310,7 @@ export function handOverReport(clone, { projDir = null } = {}) {
   if (projDir && (path.resolve(projDir) === at || path.resolve(projDir).startsWith(at + path.sep))) r.blockers.push('the plan lives in this clone');
   r.current = tryGit(at, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
   r.dirty = (tryGit(at, ['status', '--porcelain']) ?? '').split('\n').filter(Boolean);
-  if (r.dirty.length) r.blockers.push(`changes not committed (${r.dirty.length}: ${r.dirty.slice(0, 3).map((l) => l.slice(3)).join(', ')}${r.dirty.length > 3 ? ', …' : ''}): commit or stash them first`);
+  if (r.dirty.length) r.blockers.push(`changes not committed (${r.dirty.length}: ${r.dirty.slice(0, 3).map((l) => l.replace(/^\s*\S{1,2}\s+/, '')).join(', ')}${r.dirty.length > 3 ? ', …' : ''}): commit or stash them first`);
   r.worktrees = (tryGit(at, ['worktree', 'list', '--porcelain']) ?? '')
     .split('\n')
     .filter((l) => l.startsWith('worktree '))

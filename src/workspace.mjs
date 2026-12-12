@@ -270,7 +270,11 @@ export function repositoriesOf(plan, root = null) {
     if (had) {
       if (how === 'changed') had.how = 'changed';
       had.branch ??= branch;
-    } else e.tasks.push({ task: t.id, title: t.title, status: t.status, person: t.holder ?? t.workspace?.person ?? t.owner_person ?? null, branch, how });
+    } else e.tasks.push({ task: t.id, title: t.title, status: t.status, person: t.holder ?? t.workspace?.person ?? t.owner_person ?? null, branch, how, dir: null });
+    // its worktree of it, in its task directory (relative to the project folder)
+    const wr = t.workspace?.repos?.find((r) => keyOf(r) === e.key);
+    const it = e.tasks.find((x) => x.task === t.id);
+    if (wr && !it.dir) it.dir = `${t.workspace.name}/${wr.name}`;
     if (how === 'changed') e.changed = true;
   };
   for (const id of plan.order) {
@@ -292,11 +296,21 @@ export function repositoriesOf(plan, root = null) {
     const e = entry({ url: r.url });
     e.registered = true;
     e.why = r.why ?? null;
+    e.link = r.name ?? null;
   }
   const projDir = root ? path.dirname(root) : null;
   const here = projDir ? localRepos(projDir) : null;
+  const taskDirs = new Set(Object.values(plan.tasks).map((t) => t.workspace?.name).filter(Boolean));
+  /** Where a repository is in the project folder (relative): its link (atf plan repo), a clone of its own, its path. */
+  const atOf = (e) => {
+    if (!projDir) return null;
+    if (e.link && fs.existsSync(path.join(projDir, e.link))) return e.link;
+    if (!e.url) return e.path && fs.existsSync(path.resolve(projDir, e.path)) ? e.path : null;
+    const own = findClone(projDir, e.url).find((d) => fs.statSync(path.join(d, '.git')).isDirectory() && !taskDirs.has(path.relative(projDir, d).split(path.sep)[0]));
+    return own ? path.relative(projDir, own) : null;
+  };
   return [...repos.values()]
-    .map((e) => ({ ...e, here: !here ? null : e.url ? here.has(e.key) || !!sharedClone(e.url) : fs.existsSync(path.resolve(projDir, e.path ?? '.')) }))
+    .map((e) => ({ ...e, at: atOf(e), tasks: e.tasks.map((x) => ({ ...x, dir: x.dir && projDir && fs.existsSync(path.join(projDir, x.dir)) ? x.dir : null })), here: !here ? null : e.url ? here.has(e.key) || !!sharedClone(e.url) : fs.existsSync(path.resolve(projDir, e.path ?? '.')) }))
     .sort((a, b) => b.changed - a.changed || b.tasks.length - a.tasks.length || a.name.localeCompare(b.name));
 }
 

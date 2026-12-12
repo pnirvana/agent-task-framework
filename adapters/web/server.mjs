@@ -1429,13 +1429,14 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         return json(res, 200, { dirs: planDisk(root, plan(root, q.plan)).map(({ dir, ...x }) => x) });
       }
       case 'POST /api/disk/remove': {
-        // task directories removed, only what can be rebuilt; {tasks: [...]} or {canGo: true}
+        // finished tasks' directories removed, only what can be rebuilt; {tasks: [...]} or {canGo: true}
         const b = await readBody(req);
         const root = known(b.root, b.plan);
         const cwds = processCwds();
         const all = planDisk(root, plan(root, b.plan), { cwds }).filter((x) => x.here);
-        const targets = b.canGo ? all.filter((x) => x.canGo) : all.filter((x) => (b.tasks ?? []).includes(x.task));
+        const targets = all.filter((x) => (b.canGo ? x.canGo : (b.tasks ?? []).includes(x.task)));
         const done = targets.map((x) => {
+          if (!x.canGo && !x.holds.length) return { task: x.task, removed: false, error: `${x.task} is open (${x.status}): its directory goes when it is finished, or with the plan put away` };
           try {
             const r = removeTaskDir(x.dir, { projDir: path.dirname(root), cwds });
             return { task: x.task, removed: true, freed: r.freed, keptAt: r.keptAt };

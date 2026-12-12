@@ -167,8 +167,9 @@ used in five plans is on disk once. A plan's older clones are given over with
 `atf plan repo hand-over --all` (first what it would do; `--yes` to do it): their branches,
 unpushed ones too, stashes and tags go into the shared clone, and the disk is freed.
 `atf disk` shows what a plan takes (`--all`: every plan and the shared clones) and
-`atf disk remove --can-go` removes task directories whose work is committed (their branches
-stay; one comes back with `atf workspace <task>`); atf-web has a Remove button for each.
+`atf disk remove --can-go` removes finished tasks' directories whose work is committed
+(their branches stay; one comes back with `atf workspace <task>`); atf-web has a Remove
+button for each.
 
 Reviewing a task in `review`:
 
