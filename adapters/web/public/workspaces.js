@@ -69,7 +69,7 @@ export function createWorkspaces(ctx) {
     tabs.replaceChildren(
       ...list.map((w, i) => {
         const b = mounted.get(w.name)?.badge;
-        return h('button', { role: 'tab', 'aria-selected': String(w.name === cur), title: `${w.title}${i < 9 ? ` (ctrl+alt+${i + 1})` : ''}${w.source && !w.builtin ? ` · ${w.source}` : ''}`, onclick: () => switchTo(w.name) }, h('span', {}, w.icon || '▣'), w.title, b ? h('span', { class: 'badge' }, String(b)) : '');
+        return h('button', { role: 'tab', 'aria-selected': String(w.name === cur), title: `${w.title}${i < 9 ? ` (ctrl+alt+${i + 1})` : ''}${w.source && !w.builtin ? ` · ${w.source}` : ''}`, onclick: () => switchTo(w.name) }, h('span', {}, w.icon || '▣'), h('span', { class: 't' }, w.title), b ? h('span', { class: 'badge' }, String(b)) : '');
       }),
     );
   }
