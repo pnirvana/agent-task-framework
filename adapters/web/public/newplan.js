@@ -157,15 +157,18 @@ function joinPage(v, tabs, whereSection) {
   if (!s.ok) return [...out, h('p', { class: 'meta err' }, s.message, ' ', h('a', { onclick: () => ((rt.shared = null), redraw(v)) }, 'try again'))];
   const again = h('a', { onclick: () => ((rt.shared = null), redraw(v)) }, 'refresh');
   if (!s.plans.length) return [...out, h('p', { class: 'meta' }, `Nobody on your team has shared a plan yet (${s.source ?? 'the team’s server'}). `, again)];
+  // an invite's plan (Needs you › Join…) picked; plans you are invited to first, said so
+  if (v.join && !f.join && s.plans.some((x) => x.plan === v.join && !x.here)) f.join = v.join;
+  const inv = new Map((ctx.invites?.() ?? []).map((x) => [x.plan, x]));
   const q = (rt.joinFilter ?? '').trim().toLowerCase();
-  const shown = s.plans.filter((p) => !q || `${p.title} ${p.plan} ${p.by ?? ''}`.toLowerCase().includes(q));
+  const shown = s.plans.filter((p) => !q || `${p.title} ${p.plan} ${p.by ?? ''}`.toLowerCase().includes(q)).sort((a, b) => !!inv.get(b.plan) - !!inv.get(a.plan));
   const pick = (p) => ((f.join = p.plan), (f.title = p.title), f.named || (f.name = ''), redraw(v));
   const row = (p) => {
     const sm = p.summary;
     return h(
       'tr',
       { class: `${f.join === p.plan ? 'on' : ''}${p.here ? ' here' : ''}`, onclick: () => !p.here && pick(p) },
-      h('td', {}, h('b', {}, p.title), h('div', { class: 'dim mono' }, p.plan)),
+      h('td', {}, h('b', {}, p.title), inv.get(p.plan) && !p.here ? h('span', { class: 'chip c-yellow', title: inv.get(p.plan).note ?? '' }, ` invited${inv.get(p.plan).by ? ` by ${inv.get(p.plan).by.split('@')[0]}` : ''}`) : '', h('div', { class: 'dim mono' }, p.plan)),
       h('td', {}, p.by ?? '?'),
       h('td', {}, short(p.at)),
       h('td', { class: 'num' }, sm ? String(sm.people.length) : ''),
@@ -187,6 +190,8 @@ function joinPage(v, tabs, whereSection) {
     ),
   );
   const p = s.plans.find((x) => x.plan === f.join && !x.here);
+  // picked by an invite (not by a click): its title, and the folder named after it, as a click does
+  if (p && f.title !== p.title) ((f.title = p.title), f.named || (f.name = slug(p.title)));
   if (!p) return [...out, h('p', { class: 'meta' }, 'Pick a plan to see what it is and where it would live here.')];
   out.push(preview(p), whereSection('Where it lives here'));
   out.push(h('div', { class: 'savebar' }, h('span', {}), h('button', { class: 'btn primary', onclick: () => joinIt(v) }, `Join ${p.title}`)));
@@ -222,6 +227,7 @@ async function joinIt(v) {
     const r = await api('join', { plan: f.join, where });
     if (!r.ok) return toast(r.message || 'it did not work', true);
     toast(`joined ${r.title}: ${r.events} events, in ${r.dir}`);
+    ctx.invitesNow?.(); // taken up: gone from Needs you
     // its plan page, once the cockpit has it (the server's next look at the projects)
     for (let i = 0; i < 20; i++) {
       await ctx.load();

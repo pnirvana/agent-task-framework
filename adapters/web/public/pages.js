@@ -423,6 +423,8 @@ function teamSections(p, tab = null) {
           : h('p', { class: 'meta' }, `synced up to #${s.synced}${s.syncedAt ? ` ${ago(s.syncedAt)} ago` : ''}${s.pending ? ` · ${s.pending} to push` : ''}`),
         p.away ? h('p', { class: 'dim' }, 'Not synced while put away: Continue syncs it.') : s.running || s.off ? '' : h('p', { class: 'c-yellow' }, 'The sync process does not run: what you write stays here, what others write does not come in (atf sync, or restart atf-web).'),
         Object.keys(tm.names ?? {}).length > 1 ? h('p', { class: 'meta' }, `people: ${Object.keys(tm.names).map((e) => (e === tm.me ? `${tm.names[e]} (you)` : tm.names[e])).join(', ')}`) : '',
+        invitesRows(p, tab),
+        p.away || !tab?.rt ? '' : inviteView(p, tab),
       ),
     );
   else if (!ctx.teamOn()) {
@@ -698,6 +700,69 @@ function handOverView(p, tab) {
     h('div', { class: 'toolbar' },
       blocked ? btn({ label: 'Check again', run: () => askHandOver(p, tab, ho.at) }) : btn({ label: ho.working ? 'Handing over…' : `Hand over (${size(r.size)} freed)`, primary: true, run: ho.working ? () => {} : go }),
       cancel));
+}
+/** Who was invited to the shared plan (src/invite.mjs): joined, or not yet (Withdraw). */
+function invitesRows(p, tab) {
+  const all = p.team?.invites ?? [];
+  if (!all.length) return '';
+  const withdraw = (x) =>
+    api('invite', { root: p.root, plan: p.id, email: x.email, withdraw: true })
+      .then(must)
+      .then(() => toast(`the invite of ${x.email} is withdrawn`))
+      .catch((e) => toast(e.message, true))
+      .finally(() => ctx.refreshTab(tab));
+  return h('div', { class: 'rows invites' }, h('div', { class: 'meta' }, 'Invited'),
+    all.map((x) =>
+      h('div', { class: 'r' },
+        h('span', {}, x.email),
+        x.joined ? h('span', { class: 'c-green' }, `joined ${ago(x.joined)} ago`) : h('span', { class: 'c-yellow' }, 'not joined yet'),
+        h('span', { class: 'dim' }, `invited ${ago(x.ts)} ago${x.by ? ` by ${ctx.whoOf(p, x.by)}` : ''}${x.note ? ` · “${x.note}”` : ''}`),
+        x.joined || p.away ? '' : h('a', { class: 'dim', title: 'take the invite back: it leaves their invites', onclick: () => withdraw(x) }, 'Withdraw'))));
+}
+/**
+ * Invite someone to the shared plan (/api/invite, src/invite.mjs): by their email, a line for
+ * them. Nothing is sent: their atf-web shows it (Needs you, Join a shared plan); you tell them.
+ */
+function inviteView(p, tab) {
+  const rt = tab.rt;
+  if (!rt.invite) return h('div', { class: 'toolbar' }, btn({ label: 'Invite…', tip: 'ask someone on your team to join this plan: their atf-web shows it', run: () => ((rt.invite = { email: '', note: '' }), ctx.refreshTab(tab), setTimeout(() => document.querySelector('.invite-email')?.focus(), 0)) }));
+  const send = () => {
+    if (!rt.invite || rt.invite.working) return;
+    document.activeElement?.blur?.(); // the field let go first: the page waits with redrawing while a field there is typed in
+    if (!rt.invite.email.trim()) return toast('their email, as their ATF knows them (git user.email)', true);
+    rt.invite.working = true;
+    ctx.refreshTab(tab);
+    api('invite', { root: p.root, plan: p.id, email: rt.invite.email.trim(), note: rt.invite.note.trim() || null })
+      .then(must)
+      .then((r) => ((rt.invite = null), toast(`${r.email} ${r.again ? 'invited again' : 'invited'}: their atf-web shows it; tell them`)))
+      .catch((e) => (rt.invite && (rt.invite.working = false), toast(e.message, true)))
+      .finally(() => ctx.refreshTab(tab));
+  };
+  const keys = (e) => {
+    if (e.key === 'Enter' && (e.target.tagName === 'INPUT' || e.ctrlKey || e.metaKey)) (e.preventDefault(), send());
+    if (e.key === 'Escape') (e.preventDefault(), e.stopPropagation(), e.target.blur(), (rt.invite = null), ctx.refreshTab(tab));
+  };
+  // the team's people as you type (/api/people), less those on the plan or invited already
+  const taken = new Set([...Object.keys(p.team?.names ?? {}), ...(p.team?.invites ?? []).filter((x) => !x.joined).map((x) => x.email)].map((e) => e.toLowerCase()));
+  const listId = `invite-people-${p.id}`;
+  const options = () => (rt.invite?.people ?? []).filter((x) => !taken.has(x.email)).map((x) => h('option', { value: x.email, label: x.name ? `${x.name} <${x.email}>` : x.email }, x.name ?? ''));
+  if (!rt.invite.people) {
+    rt.invite.people = [];
+    // filled in place: the page does not redraw while the field is typed in
+    api('people')
+      .then((r) => rt.invite && ((rt.invite.people = r.people ?? []), document.getElementById(listId)?.replaceChildren(...options())))
+      .catch(() => {});
+  }
+  const people = h('datalist', { id: listId }, options());
+  const email = h('input', { class: 'field invite-email', type: 'email', list: listId, placeholder: 'their name or email', spellcheck: 'false', autocomplete: 'off', oninput: (e) => (rt.invite.email = e.target.value), onkeydown: keys });
+  email.value = rt.invite.email;
+  const note = h('textarea', { class: 'addrepo', rows: 2, placeholder: 'a line for them (optional): why, what you would like them to look at', oninput: (e) => (rt.invite.note = e.target.value), onkeydown: keys });
+  note.value = rt.invite.note;
+  return h('div', { class: 'icompose' }, email, people, note,
+    h('div', { class: 'row' },
+      h('button', { class: `btn primary${rt.invite.working ? ' working' : ''}`, disabled: rt.invite.working ? true : null, onclick: send }, rt.invite.working ? 'Inviting…' : 'Invite'),
+      h('button', { class: 'btn', onclick: () => ((rt.invite = null), ctx.refreshTab(tab)) }, 'Cancel'),
+      h('span', { class: 'hint' }, 'nothing is sent: their atf-web shows it, you tell them · ⏎ invites · esc cancels')));
 }
 /** Add a repository the plan uses (/api/repos/add, src/planrepos.mjs): its URL or a clone of it, why on the next line. */
 function addRepoView(p, tab) {

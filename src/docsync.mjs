@@ -42,6 +42,17 @@ const writeState = (root, plan, s) => {
   fs.renameSync(f + '.' + process.pid, f);
 };
 
+/**
+ * A new remote for the plan (src/share.mjs: a backed-up private plan shared): nothing is
+ * there yet, so nothing counts as synced. What was synced to its backup is forgotten (every
+ * document and recorded file goes up again); what its person decided (held, shared anyway) stays.
+ */
+export function syncFromScratch(root, plan) {
+  const s = readState(root, plan);
+  writeState(root, plan, { ...s, files: {}, uploaded: new Set() });
+  fs.rmSync(path.join(planDir(root, plan), 'sync.json'), { force: true });
+}
+
 /** What this devpod holds back from a shared plan (not shared: a secret, no gitleaks): a list. */
 export function heldOf(root, plan) {
   return Object.values(readState(root, plan).held).sort((a, b) => (a.ts || '').localeCompare(b.ts || ''));

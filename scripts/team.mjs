@@ -54,7 +54,7 @@ export async function setupTeam({ dir, people, logins = true, config = () => '' 
     fs.writeFileSync(path.join(home, '.gitconfig'), `[user]\n\temail = ${p}@example.test\n\tname = ${Cap(p)}\n[init]\n\tdefaultBranch = main\n`);
     const cfg = path.join(home, '.config', 'atf', 'config.toml');
     if (!fs.existsSync(cfg))
-      fs.writeFileSync(cfg, `# ${Cap(p)}'s devpod (scripts/team.mjs)\n[team]\nhost = "127.0.0.1"\nport = ${pg.port}\ndatabase = "postgres"\nuser = "${roleOf(p)}"\nssl = "require"\ntoken_command = "echo ${pw(p)}"\n\n[web]\nprojects_dir = "~/projects"\n${config(p, home)}`);
+      fs.writeFileSync(cfg, `# ${Cap(p)}'s devpod (scripts/team.mjs)\n[team]\nenabled = true\nhost = "127.0.0.1"\nport = ${pg.port}\ndatabase = "postgres"\nuser = "${roleOf(p)}"\nssl = "require"\ntoken_command = "echo ${pw(p)}"\n\n[web]\nprojects_dir = "~/projects"\n${config(p, home)}`);
     if (logins)
       for (const l of LOGINS) {
         const from = path.join(os.homedir(), l);

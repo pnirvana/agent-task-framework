@@ -97,6 +97,49 @@ export function postgresRemote(cfg, conn) {
         )
       ).rows.map((r) => ({ plan: r.plan, title: r.title ?? r.plan, by: r.by, at: r.at, events: Number(r.events) }));
     },
+    /**
+     * The team's people, to invite (src/invite.mjs): atf_people, and everyone who wrote to a
+     * shared plan (a login that is an email is not in atf_people), the latest name they gave.
+     * [{email, name}]
+     */
+    async listPeople() {
+      const c = await conn();
+      const listed = (await c.query('select lower(email) as email, name from atf_people')).rows;
+      const wrote = (
+        await c.query(
+          `select distinct on (lower(ev->'actor'->>'person')) lower(ev->'actor'->>'person') as email, ev->'actor'->>'name' as name
+             from atf_events where ev->'actor'->>'person' like '%@%'
+            order by lower(ev->'actor'->>'person'), at desc`,
+        )
+      ).rows;
+      return mergePeople(listed, wrote);
+    },
+    /**
+     * The plan's copy here removed (atf plan share --again): yours only, nobody else wrote
+     * to it (atf_unshare says who did). Returns how many events went.
+     */
+    async dropPlan(plan) {
+      const c = await conn();
+      try {
+        return Number((await c.query('select atf_unshare($1) as n', [plan])).rows[0].n);
+      } catch (e) {
+        if (e.code === '42883') throw new Error('the team\'s server does not have atf_unshare yet: run atf team setup\'s output there again');
+        throw e;
+      }
+    },
+    /** The plan.invited events to `email` (src/invite.mjs folds them): [{plan, title, ev}]. */
+    async listInvites(email) {
+      const c = await conn();
+      return (
+        await c.query(
+          `select e.plan, e.ev, f.ev->'data'->>'title' as title
+             from atf_events e left join atf_events f on f.plan = e.plan and f.seq = 1
+            where e.ev->>'type' = 'plan.invited' and lower(e.ev->'data'->>'email') = $1
+            order by e.plan, e.seq`,
+          [email],
+        )
+      ).rows.map((r) => ({ plan: r.plan, title: r.title ?? r.plan, ev: r.ev }));
+    },
     /** Content by its sha256: stored once (a document version, a recorded file). */
     async putBlob(sha, buf) {
       const c = await conn();
@@ -107,6 +150,19 @@ export function postgresRemote(cfg, conn) {
       return (await c.query('select data from atf_blobs where sha = $1', [sha])).rows[0]?.data ?? null;
     },
   };
+}
+
+/** People from several lists, one each by email: the first name given wins, then any. */
+export function mergePeople(...lists) {
+  const m = new Map();
+  for (const l of lists)
+    for (const x of l) {
+      const e = String(x.email ?? '').toLowerCase();
+      if (!e.includes('@')) continue;
+      const had = m.get(e);
+      m.set(e, { email: e, name: had?.name || x.name || null });
+    }
+  return [...m.values()].sort((a, b) => (a.name ?? a.email).localeCompare(b.name ?? b.email));
 }
 
 /** For a one-off sync (`atf plan sync`): the remote and close(). */

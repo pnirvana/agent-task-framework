@@ -38,6 +38,11 @@
 //   GET  /api/backup        backing up your private plans (src/backup.mjs): on, where, the key
 //   POST /api/backup        {action: on {passphrase, again} | off | passphrase {current, next,
 //                           again} | plan {root, plan, off}}: the person's own (atf-web is theirs)
+//   GET  /api/invites       the shared plans you are invited to, not joined (src/invite.mjs;
+//                           asked of the team's server at most once a minute; fresh=1: now)
+//   POST /api/invite        {root, plan, email, note} | {…, withdraw: true}: yours to do
+//   GET  /api/people        the team's people, to invite: [{email, name}] (the server's, kept
+//                           five minutes; unreachable: those on your shared plans here)
 //   GET  /api/leave         {root, plan}: what leaving the shared plan would do (src/leave.mjs)
 //   POST /api/leave         {root, plan, settle: {tasks, questions}}: left, synced, removed here
 //   GET  /api/handover      {root, plan, at}: what handing the plan's own clone over would do
@@ -80,6 +85,8 @@ import { attentionOf, liveAgent } from '../../src/attention.mjs';
 import { humanAction, humanActor, ACTIONS, saveCoordinatorHarness } from '../../src/actions.mjs';
 import { addPlanRepo, ownClonesOf, takeInFoundQuietly } from '../../src/planrepos.mjs';
 import { leavePlan, leaveReport } from '../../src/leave.mjs';
+import { invite, invitesFor, withdrawInvite } from '../../src/invite.mjs';
+import { mergePeople } from '../../src/remotes/postgres.mjs';
 import { answersOf, backupOn, backupSettings, backupStatus, backupTarget, keyPerson, newPassphrase, planBackupState, setBackupSettings, setLeftOut, turnOn } from '../../src/backup.mjs';
 import { handOver, handOverReport } from '../../src/repos.mjs';
 import { AGENT_KINDS, modelMenu, launcherConfig, launchNewCoordinator, coordinatorName, coordinatorFor } from '../../src/launch.mjs';
@@ -344,6 +351,8 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
   // the background for what is looked at
   enableAutoRefresh();
   await loadLiveKinds().catch((e) => log(`live plugins: ${e.message}`));
+  let invitesCache = null; // GET /api/invites: {at, ok, message, list}, asked of the server once a minute
+  let peopleCache = null; // GET /api/people: {at, list}, asked of the server every five minutes
   // ---------- sessions: one connection, a current list ----------
   let sessions = [];
   // the supervisor's backend looks at that list (a second old at most): no process started
@@ -573,7 +582,9 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     // where its tasks worked (docs/team-plans.md, Repositories), whether each is on this devpod
     const repositories = repositoriesOf(st, root).map(({ key, ...r }) => r);
     // who left it (src/leave.mjs): still named in its log, not offered as someone to give to
-    return { me: me?.email ?? null, names, show: showPersons(st, me), shared, workspaces: ws.list, sameRepo: ws.shared, persons, repositories, left: Object.keys(st.left ?? {}) };
+    // who was invited (src/invite.mjs): [{email, by, ts, note, joined}]
+    const invites = shared ? Object.entries(st.invites ?? {}).map(([email, x]) => ({ email, ...x })) : [];
+    return { me: me?.email ?? null, names, show: showPersons(st, me), shared, workspaces: ws.list, sameRepo: ws.shared, persons, repositories, left: Object.keys(st.left ?? {}), invites };
   }
 
   /** `only`: the keys of the plans to send (the others the page has: {key, same: true}). */
@@ -1539,6 +1550,62 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
             await target.close();
           }
           return json(res, 400, { ok: false, message: `no such action: ${b.action}` });
+        } catch (e) {
+          return json(res, 409, { ok: false, message: e.message });
+        }
+      }
+      case 'GET /api/invites': {
+        if (!teamEnabled()) return json(res, 200, { ok: true, invites: [] });
+        const me = currentPerson(process.cwd())?.email ?? null;
+        if (!me) return json(res, 200, { ok: false, message: 'ATF does not know who you are (git user.email)', invites: [] });
+        if (q.fresh || !invitesCache || Date.now() - invitesCache.at > 60_000) {
+          try {
+            const { remote, close } = await openRemote(await remoteFromArg());
+            try {
+              invitesCache = { at: Date.now(), ok: true, list: await invitesFor(remote, me) };
+            } finally {
+              await close();
+            }
+          } catch (e) {
+            invitesCache = { at: Date.now(), ok: false, message: e.message, list: invitesCache?.list ?? [] };
+          }
+        }
+        // joined already (its taking up not pushed yet): not shown
+        const here = new Set(roots().flatMap((r) => listPlanIds(r)));
+        return json(res, 200, { ok: invitesCache.ok, message: invitesCache.message ?? null, invites: invitesCache.list.filter((x) => !here.has(x.plan)) });
+      }
+      case 'GET /api/people': {
+        if (!teamEnabled()) return json(res, 200, { ok: true, people: [] });
+        // on your shared plans here: always (the server may not be reachable)
+        const here = [];
+        for (const r of roots())
+          for (const id of listPlanIds(r)) {
+            if (!isShared(r, id)) continue;
+            for (const [email, name] of Object.entries(plan(r, id).names ?? {})) here.push({ email, name });
+          }
+        if (!peopleCache || Date.now() - peopleCache.at > 300_000) {
+          try {
+            const { remote, close } = await openRemote(await remoteFromArg());
+            try {
+              peopleCache = { at: Date.now(), list: remote.listPeople ? await remote.listPeople() : [] };
+            } finally {
+              await close();
+            }
+          } catch {
+            peopleCache = { at: Date.now() - 240_000, list: peopleCache?.list ?? [] }; // again in a minute
+          }
+        }
+        const me = currentPerson(process.cwd())?.email?.toLowerCase() ?? null;
+        return json(res, 200, { ok: true, people: mergePeople(peopleCache.list, here).filter((x) => x.email !== me) });
+      }
+      case 'POST /api/invite': {
+        // the person's own act (atf-web is theirs): someone asked to join, or the invite taken back
+        const b = await readBody(req);
+        const root = known(b.root, b.plan);
+        try {
+          const r = b.withdraw ? withdrawInvite(root, b.plan, { email: b.email, actor: humanActor() }) : invite(root, b.plan, { email: b.email, note: b.note ?? null, actor: humanActor(), me: currentPerson(root)?.email ?? null });
+          poll().catch(() => {});
+          return json(res, 200, { ok: true, ...r });
         } catch (e) {
           return json(res, 409, { ok: false, message: e.message });
         }

@@ -1017,6 +1017,13 @@ body.solo #top .brand::after { content: ' · ' attr(data-solo); color: var(--fg-
 mark.find { background: color-mix(in srgb, var(--yellow, #eed49f) 35%, transparent); color: inherit; border-radius: 2px; }
 .vbody .found { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; transition: outline-color 0.6s; }
 
+/* invites to shared plans (src/invite.mjs): Needs you above the plans; on a plan's page */
+.pgrp.invites .invite-card { padding: 6px 10px; display: block; line-height: 1.5; }
+.pgrp.invites .invite-card + .invite-card { border-top: 1px solid var(--line, var(--surface1)); }
+.pgrp.invites .invite-card .acts { display: flex; gap: 6px; margin-top: 3px; }
+.icompose input.invite-email { width: 100%; background: none; border: 0; border-bottom: 1px solid var(--line, var(--surface1)); padding: 6px 10px; outline: none; font: 13px/1.5 var(--ui); color: inherit; }
+.rows.invites .r { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+
 /* ---------- installed as an app, its title bar given to the page (window controls overlay):
    the top bar sits in it, beside the window's own buttons, and moves the window ---------- */
 @media (display-mode: window-controls-overlay) {

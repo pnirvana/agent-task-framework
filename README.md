@@ -174,7 +174,8 @@ and atf-web offers to hand it over; atf-web's Repositories also adds one (Add a
 repository…). Closing a plan offers to remove its task directories (open tasks' too; atf-web: on its
 page); reopening it makes the open tasks' directories again. A shared plan can be muted in atf-web (Mute on its page): off your Needs you and notifications
 but what is addressed to you by name. `atf plan leave` leaves a shared plan (what is yours given to someone or to nobody first;
-atf-web: Leave…), `atf plan join` brings you back. `atf plan away` puts a plan away on this devpod (its task directories,
+atf-web: Leave…), `atf plan join` brings you back. `atf plan invite <email>` asks a teammate to join a shared plan
+(atf-web: Invite… on its page; nothing is sent: their atf-web shows it in Needs you, `atf invites` lists theirs). `atf plan away` puts a plan away on this devpod (its task directories,
 and a shared plan's documents, freed; first what it would do; read-only meanwhile) and
 `atf plan continue` brings it back, its open tasks' directories made again (a `.env` set
 aside moved back); atf-web lists those under Plans › Put away.

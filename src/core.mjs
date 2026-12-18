@@ -191,6 +191,7 @@ function emptyPlan() {
     order: [],
     actors: {},
     left: {}, // people who left the shared plan (src/leave.mjs): {email: {ts, seq}}; joining again removes them
+    invites: {}, // people invited to the shared plan (src/invite.mjs): {email: {ts, seq, by, note, joined}}
     repos: {}, // the repositories the plan uses, by URL (plan.repo; src/repos.mjs): {key: {url, name, why, by, person, ts}}
     names: {}, // the name each person chose, the latest they wrote (actor.name; src/person.mjs)
     reviews: [], // submitted batch reviews: [{seq, ts, actor, summary, items}]
@@ -318,6 +319,15 @@ function foldInto(plan, events) {
           if (!who) break;
           if (d.back) delete plan.left[who];
           else plan.left[who] = { ts: ev.ts, seq: ev.seq };
+          break;
+        }
+        case 'plan.invited': {
+          // someone asked to join the shared plan (src/invite.mjs); joined: taken up; withdrawn: taken back
+          const who = typeof d.email === 'string' ? d.email.toLowerCase() : null;
+          if (!who) break;
+          if (d.withdrawn) delete plan.invites[who];
+          else if (d.joined) plan.invites[who] && (plan.invites[who].joined = ev.ts);
+          else plan.invites[who] = { ts: ev.ts, seq: ev.seq, by: ev.actor?.person ?? null, note: d.note ?? null, joined: null };
           break;
         }
         case 'plan.shared':

@@ -262,7 +262,7 @@ function createdTwice(all, mine) {
 }
 
 /** Wait cursors past `seq` go back to it: events after it may have been numbered anew. */
-function moveCursorsBack(root, plan, seq) {
+export function moveCursorsBack(root, plan, seq) {
   const dir = path.join(planDir(root, plan), 'cursors');
   let names = [];
   try {

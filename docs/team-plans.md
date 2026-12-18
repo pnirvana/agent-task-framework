@@ -381,6 +381,37 @@ event's person is you); Needs you, your tasks and notifications show a `human` i
 to its person, and the views name them. Live output, terminals and sessions stay local. The local plan
 is the synced copy from then on; the coordinator carries on. Sharing is not undone.
 
+**A backed-up plan shared** (fixed 2026-12-18): backing up syncs through the same `sync.json`
+and `docsync.json` as sharing, so sharing starts them anew (`syncFromScratch`): the team's
+server has none of the plan, all of it goes. Before the fix only what came after the backup
+went, and the team's copy lacked the plan's beginning and earlier documents. `atf plan share
+--again` repairs such a copy: first what it found (how many of the events here are there,
+whether from `plan.created`), with `--yes` the copy removed there (`atf_unshare`: only its
+person's, refused when someone else wrote to it, since pushed again their events would
+become yours; refused too while the server has events this devpod has not) and the whole
+log pushed again, its documents too, the log put back in the order it was written if the
+faulty sync had shuffled it. Whoever joined the incomplete copy: `atf plan join <id> --again`
+(their copy put aside in `.atf/kept`, unless it has events the team's has not). The server
+needs `atf team setup`'s output run again for `atf_unshare`.
+
+**Inviting someone** (src/invite.mjs; decided 2026-12-17: nothing is sent, ATF shows it). A
+person on a shared plan invites a teammate by their email (`atf plan invite <email> [-m
+"…"]`, or Invite… on the plan's page, in its Shared section, whose email field suggests the
+team's people: `atf_people` and whoever wrote to a shared plan, by name and email, less
+those on the plan or invited; the remote's `listPeople`, else the people on your shared
+plans here): `plan.invited` {email, note} in
+the plan's log, pushed as anything else. The people on the plan see who was invited, by
+whom, and whether they joined (`atf plan invite` alone lists it; the page too, with
+Withdraw: `atf plan invite --withdraw <email>`, {withdrawn: true}). The invited person's
+devpod finds it on the team's server by their email (the remote's `listInvites`: the
+`plan.invited` events to it, the last per plan, open ones; atf-web asks at most once a
+minute): `atf invites`, and in atf-web Needs you, above the plans ("lea invites you to join
+Late fees", the note; Join… opens Join a shared plan with it picked and marked "invited by
+lea"; Not now hides it here until invited again). Joining takes it up (`plan.invited`
+{joined: true}). Refused: a plan not shared, yourself, someone on it already, an agent or
+coordinator (the person's own decision). Anyone on the team can read the log, so an invite
+is no secret and no permission: every teammate can join any shared plan, invited or not.
+
 ### Backing up a private plan
 
 A devpod leaves nothing that cannot be recovered when the day ends: what matters is pushed,

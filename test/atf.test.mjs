@@ -4849,6 +4849,30 @@ test('Postgres: each devpod\'s sync process pushes writes at once and gets other
     B(['note', 'T1', '-m', 'from greg']);
     assert.ok(await until(() => log(rootA).some((e) => e.data?.message === 'from greg')), 'Lea sees Greg\'s note');
     assert.equal(log(rootA).at(-1).actor.person, 'greg@example.test', 'stamped by the database');
+    // an invite (src/invite.mjs): pushed with the rest, found on the server by the invited email
+    {
+      const { invite, invitesFor } = await import('../src/invite.mjs');
+      const { postgresOnce } = await import('../src/remotes/postgres.mjs');
+      const { resolveActor } = await import('../src/store.mjs');
+      invite(rootA, plan, { email: 'Mia@example.test', note: 'join us', actor: resolveActor({ id: 'human', role: 'human' }) });
+      const o = postgresOnce(remote('greg', `cat ${JSON.stringify(tokenFile)}`));
+      try {
+        let got = [];
+        for (const t0 = Date.now(); Date.now() - t0 < 15_000 && !got.length; await new Promise((r) => setTimeout(r, 200))) got = await invitesFor(o.remote, 'mia@example.test');
+        assert.deepEqual(got.map((x) => [x.plan, x.note, x.by]), [[plan, 'join us', 'lead@example.test']]);
+        assert.deepEqual(await invitesFor(o.remote, 'greg@example.test'), []);
+        // atf_unshare (atf plan share --again): never a plan someone else wrote to; one only yours, removed
+        await assert.rejects(o.remote.dropPlan(plan), /others wrote to .*lead@example\.test/);
+        await o.remote.push('greg-only', [{ id: 'e1', type: 'plan.created', ts: new Date().toISOString(), data: { title: 'Mine' } }], 0);
+        assert.equal(await o.remote.dropPlan('greg-only'), 1);
+        assert.deepEqual(await o.remote.pull('greg-only', 0), []);
+        // the people to invite (/api/people): atf_people, and whoever wrote, by email
+        const ppl = await o.remote.listPeople();
+        assert.deepEqual(ppl.filter((x) => ['lead@example.test', 'greg@example.test'].includes(x.email)).map((x) => [x.email, x.name]), [['greg@example.test', 'Greg'], ['lead@example.test', 'Lea']]);
+      } finally {
+        await o.close();
+      }
+    }
     // Greg's token changes; his connection drops: a new one with a new token
     pg.psql(`alter role greg password 'tok-2'; select pg_terminate_backend(pid) from pg_stat_activity where usename = 'greg';`);
     fs.writeFileSync(tokenFile, 'tok-2');
@@ -5048,6 +5072,104 @@ test('backing up a private plan: its log and documents synced encrypted, as a sh
   target.close();
   fs.rmSync(a.dir, { recursive: true, force: true });
   fs.rmSync(b.dir, { recursive: true, force: true });
+});
+
+test('sharing a backed-up private plan: its whole log and every document go to the team, not only what came after the backup; its backup stops', async () => {
+  const a = sandbox(); // Lea
+  const b = sandbox(); // Greg
+  for (const [x, email] of [[a, 'lea@example.test'], [b, 'greg@example.test']]) {
+    execFileSync('git', ['init', '-q'], { cwd: x.dir });
+    execFileSync('git', ['config', 'user.email', email], { cwd: x.dir });
+  }
+  const backups = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-backups-'));
+  const team = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-remote-'));
+  const rootA = path.join(a.dir, '.atf');
+  const plan = fs.readFileSync(path.join(rootA, 'current'), 'utf8').trim();
+  const human = { ...a.env, ATF_ROLE: 'human', ATF_ACTOR: 'human' };
+  const atf = (args, input = '') => JSON.parse(spawnSync('node', [ATF, ...args, '--json'], { cwd: a.dir, env: human, input }).stdout.toString() || '{}');
+  // a private plan, backed up: its log and a document
+  a.run(['add', 'Fee rules']);
+  a.run(['add', 'Reminder emails']);
+  const docs = path.join(rootA, 'plans', plan, 'docs');
+  fs.mkdirSync(docs, { recursive: true });
+  fs.writeFileSync(path.join(docs, 'design.md'), '# Late fees\nAfter 30 days.\n');
+  assert.ok(atf(['backup', 'on', '--to', `dir:${backups}`], 'correct horse battery\ncorrect horse battery\n').ok);
+  assert.ok(atf(['backup', 'now']).plans[0].pushed > 0, 'backed up');
+  a.run(['add', 'After the backup']);
+  // shared: everything goes to the team, from its first event
+  a.run(['plan', 'share', '--to', `dir:${team}`]);
+  const local = fs.readFileSync(path.join(rootA, 'plans', plan, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const shared = fs.readFileSync(path.join(team, plan, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(shared[0].type, 'plan.created', 'the shared log begins with the plan');
+  assert.deepEqual(shared.map((e) => e.id), local.map((e) => e.id), 'every event, once');
+  assert.ok(shared.some((e) => e.type === 'plan.doc_saved' && e.data.path === 'design.md'), 'the document saved to the team');
+  assert.ok(fs.readdirSync(path.join(team, 'blobs')).length > 0, 'its content there');
+  // its backup stops: shared, the team's server holds it
+  assert.equal(atf(['backup', 'status']).plans.find((x) => x.plan === plan)?.backedUp ?? false, false);
+  // Greg joins it: the whole plan, the document
+  const greg = path.join(b.dir, 'work', 'fees');
+  execFileSync('node', [ATF, 'plan', 'join', plan, '--from', `dir:${team}`, '--dir', greg], { cwd: b.dir, env: b.env });
+  const st = (await import('../src/store.mjs')).loadPlan(path.join(greg, '.atf'), plan);
+  assert.deepEqual(st.order.map((id) => st.tasks[id].title), ['Fee rules', 'Reminder emails', 'After the backup']);
+  assert.equal(fs.readFileSync(path.join(greg, '.atf', 'plans', plan, 'docs', 'design.md'), 'utf8'), '# Late fees\nAfter 30 days.\n');
+});
+
+test('atf plan share --again: a team copy left incomplete by the old share of a backed-up plan, removed and pushed again in full; whoever joined it joins again', async () => {
+  const a = sandbox(); // Lea
+  const b = sandbox(); // Greg
+  for (const [x, email] of [[a, 'lea@example.test'], [b, 'greg@example.test']]) {
+    execFileSync('git', ['init', '-q'], { cwd: x.dir });
+    execFileSync('git', ['config', 'user.email', email], { cwd: x.dir });
+  }
+  const backups = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-backups-'));
+  const team = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-remote-'));
+  const rootA = path.join(a.dir, '.atf');
+  const plan = fs.readFileSync(path.join(rootA, 'current'), 'utf8').trim();
+  const human = { ATF_ROLE: 'human', ATF_ACTOR: 'human' };
+  const run = (x, args, { input = '', cwd = x.dir } = {}) => JSON.parse(spawnSync('node', [ATF, ...args, '--json'], { cwd, env: { ...x.env, ...human }, input }).stdout.toString() || '{}');
+  a.run(['add', 'Fee rules']);
+  a.run(['add', 'Reminder emails']);
+  const docs = path.join(rootA, 'plans', plan, 'docs');
+  fs.mkdirSync(docs, { recursive: true });
+  fs.writeFileSync(path.join(docs, 'design.md'), '# Late fees\n');
+  assert.ok(run(a, ['backup', 'on', '--to', `dir:${backups}`], { input: 'correct horse battery\ncorrect horse battery\n' }).ok);
+  assert.ok(run(a, ['backup', 'now']).plans[0].ok);
+  a.run(['add', 'After the backup']);
+  // shared the old way: the backup's sync state kept, so only what came after it went
+  const { setRemote } = await import('../src/sync.mjs');
+  setRemote(rootA, plan, { kind: 'dir', path: team });
+  a.run(['plan', 'sync']);
+  const teamLog = () => fs.readFileSync(path.join(team, plan, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.notEqual(teamLog()[0].type, 'plan.created', 'the incomplete copy, as the bug left it');
+  // Greg joined that copy
+  const greg = path.join(b.dir, 'work', 'fees');
+  execFileSync('node', [ATF, 'plan', 'join', plan, '--from', `dir:${team}`, '--dir', greg], { cwd: b.dir, env: b.env });
+  // what it found, nothing done; an agent does not do it
+  const dry = run(a, ['plan', 'share', '--again']);
+  assert.deepEqual([dry.dry, dry.complete, dry.startsRight, dry.missing > 0], [true, false, false, true]);
+  assert.notEqual(teamLog()[0].type, 'plan.created', 'nothing done without --yes');
+  assert.match(spawnSync('node', [ATF, 'plan', 'share', '--again', '--yes'], { cwd: a.dir, env: { ...a.env, ATF_ACTOR: 'lead', ATF_ROLE: 'coordinator' } }).stderr.toString(), /your person's own decision/);
+  // shared again: the whole plan, from its beginning, its document
+  const again = run(a, ['plan', 'share', '--again', '--yes']);
+  assert.ok(again.ok, again.error);
+  const local = fs.readFileSync(path.join(rootA, 'plans', plan, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(teamLog()[0].type, 'plan.created');
+  assert.deepEqual(teamLog().map((e) => e.id), local.map((e) => e.id));
+  assert.ok(teamLog().some((e) => e.type === 'plan.doc_saved' && e.data.path === 'design.md'));
+  assert.equal(run(a, ['plan', 'share', '--again']).complete, true, 'complete now: nothing to do');
+  // Greg joins again: his copy put aside, the whole plan
+  const j = run(b, ['plan', 'join', plan, '--from', `dir:${team}`, '--again'], { cwd: greg });
+  assert.ok(j.ok, j.error);
+  const st = (await import('../src/store.mjs')).loadPlan(path.join(greg, '.atf'), plan);
+  assert.deepEqual(st.order.map((id) => st.tasks[id].title), ['Fee rules', 'Reminder emails', 'After the backup']);
+  assert.ok(fs.readdirSync(path.join(greg, '.atf', 'kept')).some((n) => n.startsWith(plan)), 'his old copy kept aside');
+  // someone else wrote to it: not removed (pushed again, their events would become Lea's)
+  execFileSync('node', [ATF, 'note', 'T1', '-m', 'from greg', '--plan', plan], { cwd: greg, env: { ...b.env, ...human } });
+  execFileSync('node', [ATF, 'plan', 'sync', '--plan', plan], { cwd: greg, env: { ...b.env, ...human } });
+  a.run(['plan', 'sync']);
+  const { dirRemote } = await import('../src/remotes/dir.mjs');
+  assert.throws(() => dirRemote({ path: team }).dropPlan(plan, 'lea@example.test'), /others wrote to .*greg@example\.test/);
+  assert.match(run(a, ['plan', 'share', '--again', '--yes']).error ?? '', /complete|others wrote/);
 });
 
 test('restoring backed-up plans on a new devpod: listed by title after the passphrase, brought back with log and documents, backed up on from there', async () => {
@@ -5759,6 +5881,62 @@ test('leaving a shared plan: what is yours settled first (given, redirected, or 
   a.run(['plan', 'new', 'Solo']);
   assert.match(a.runFail(['plan', 'leave']).error, /not shared: a plan of your own is closed, not left/);
   fs.rmSync(remoteDir, { recursive: true, force: true });
+});
+
+test('inviting someone to a shared plan: in its log, found by their email on the team\'s server, taken up by joining, withdrawn', async () => {
+  const a = sandbox(); // Lea (lead@example.test)
+  const b = sandbox(); // Greg
+  execFileSync('git', ['init', '-q'], { cwd: b.dir });
+  execFileSync('git', ['config', 'user.email', 'greg@example.test'], { cwd: b.dir });
+  const remoteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-remote-'));
+  const from = `dir:${remoteDir}`;
+  const rootA = path.join(a.dir, '.atf');
+  const plan = fs.readFileSync(path.join(rootA, 'current'), 'utf8').trim();
+  const human = { ATF_ACTOR: 'human', ATF_ROLE: '' };
+  const run = (x, args, env = human, cwd = x.dir) => {
+    try {
+      return JSON.parse(execFileSync('node', [ATF, ...args, '--json'], { cwd, env: { ...x.env, ...env }, stdio: 'pipe' }).toString());
+    } catch (e) {
+      return JSON.parse(e.stdout.toString() || '{}');
+    }
+  };
+  // a private plan: share it first
+  assert.match(run(a, ['plan', 'invite', 'greg@example.test']).error, /is not shared: share it first/);
+  a.run(['plan', 'share', '--to', from]);
+  assert.match(run(a, ['plan', 'invite', 'greg']).error, /an email address/);
+  assert.match(run(a, ['plan', 'invite', 'greg@example.test'], { ATF_ACTOR: 'lead', ATF_ROLE: 'coordinator' }).error, /your person's own decision/);
+  const inv = run(a, ['plan', 'invite', 'Greg@Example.test', '-m', 'the fee rules need you']);
+  assert.deepEqual([inv.ok, inv.email, inv.again], [true, 'greg@example.test', false]);
+  run(a, ['plan', 'invite', 'mia@example.test']);
+  a.run(['plan', 'sync']);
+  const listed = run(a, ['plan', 'invite']);
+  assert.deepEqual(listed.invites.map((x) => [x.email, x.note, !!x.joined]), [['greg@example.test', 'the fee rules need you', false], ['mia@example.test', null, false]]);
+  // Greg finds it on the server by his email, nothing of the plan on his devpod yet
+  const mine = run(b, ['invites', '--from', from]);
+  assert.deepEqual(mine.invites.map((x) => [x.plan, x.note]), [[plan, 'the fee rules need you']]);
+  // the people to invite, from the folder's logs: whoever wrote to a shared plan
+  const { dirRemote } = await import('../src/remotes/dir.mjs');
+  assert.ok(dirRemote({ path: remoteDir }).listPeople().some((x) => x.email === 'lead@example.test'));
+  assert.ok(mine.invites[0].title);
+  // joining takes it up: gone from his invites, Lea sees him joined
+  const greg = path.join(b.dir, 'work', 'fees');
+  const j = JSON.parse(execFileSync('node', [ATF, 'plan', 'join', plan, '--from', from, '--dir', greg, '--json'], { cwd: b.dir, env: b.env }).toString());
+  assert.equal(j.invited, true);
+  assert.deepEqual(run(b, ['invites', '--from', from]).invites, [], 'joined: here already');
+  execFileSync('node', [ATF, 'plan', 'sync'], { cwd: greg, env: { ...b.env, ...human } });
+  a.run(['plan', 'sync']);
+  const { loadPlan } = await import('../src/store.mjs');
+  assert.ok(loadPlan(rootA, plan).invites['greg@example.test'].joined, 'Lea sees Greg joined');
+  assert.match(run(a, ['plan', 'invite', 'greg@example.test']).error, /joined|on .* already/);
+  // withdrawn: gone from Mia's invites
+  const mia = sandbox();
+  execFileSync('git', ['init', '-q'], { cwd: mia.dir });
+  execFileSync('git', ['config', 'user.email', 'mia@example.test'], { cwd: mia.dir });
+  assert.equal(run(mia, ['invites', '--from', from]).invites.length, 1);
+  assert.equal(run(a, ['plan', 'invite', '--withdraw', 'mia@example.test']).withdrawn, true);
+  a.run(['plan', 'sync']);
+  assert.deepEqual(run(mia, ['invites', '--from', from]).invites, []);
+  assert.match(run(a, ['plan', 'invite', '--withdraw', 'mia@example.test']).error, /is not invited/);
 });
 
 test('putting a plan away: its task directories go, a shared plan\'s documents too; read-only meanwhile, its log kept to look at; continue syncs it; refused while something would be lost', async () => {

@@ -253,15 +253,57 @@ function resetLayout() {
   location.reload();
 }
 /** New plan (in the details): where it goes, how it starts. */
-function openNewPlan(how = null) {
-  drawer.open({ key: 'newplan', kind: 'newplan', ...(how ? { how } : {}) });
-  // open already (what you typed kept): the start asked for, chosen
+function openNewPlan(how = null, join = null) {
+  drawer.open({ key: 'newplan', kind: 'newplan', ...(how ? { how } : {}), ...(join ? { join } : {}) });
+  // open already (what you typed kept): the start asked for, chosen; an invite's plan picked
   const v = drawer.current();
-  if (how && v?.kind === 'newplan' && v.rt?.f && v.rt.f.how !== how) {
-    v.rt.f.how = how;
+  if (v?.kind !== 'newplan') return;
+  if (join) v.join = join;
+  if (v.rt?.f && ((how && v.rt.f.how !== how) || (join && v.rt.f.join !== join))) {
+    if (how) v.rt.f.how = how;
+    if (join) v.rt.f.join = join;
     v.rt.stale = true;
     drawer.refresh((x) => x.key === v.key);
   }
+}
+// ---------------------------------------------------------------- invites
+// The shared plans you are invited to (src/invite.mjs, GET /api/invites): asked of the team's
+// server once a minute (the server keeps it a minute too), in Needs you above the plans;
+// Not now hides one here (until it is asked again: a new invite).
+S.invites = [];
+S.notNowInvites = new Set(store.get('notNowInvites', []));
+const inviteKey = (x) => `${x.plan}@${x.at}`;
+const invitesShown = () => (teamOn() ? S.invites.filter((x) => !S.notNowInvites.has(inviteKey(x))) : []);
+async function loadInvites(fresh = false) {
+  if (!teamOn()) return;
+  const r = await api(`invites${fresh ? '?fresh=1' : ''}`).catch(() => null);
+  if (!r) return;
+  const before = JSON.stringify(S.invites);
+  S.invites = r.invites ?? [];
+  if (JSON.stringify(S.invites) !== before) (renderNeeds(), renderRail(), renderSummary());
+}
+setInterval(() => loadInvites(), 60_000);
+setTimeout(() => loadInvites(), 1500);
+function notNowInvite(x) {
+  S.notNowInvites.add(inviteKey(x));
+  store.set('notNowInvites', [...S.notNowInvites].slice(-50));
+  renderNeeds();
+  renderRail();
+  renderSummary();
+}
+/** Needs you, above the plans: "Lea invites you to join Late fees", Join… / Not now. */
+function invitesSection() {
+  const xs = invitesShown();
+  if (!xs.length) return null;
+  return h('section', { class: 'pgrp invites' },
+    h('div', { class: 'grp-h' }, h('span', { class: 'tt' }, 'Invited'), h('span', { class: 'n c-red' }, String(xs.length))),
+    h('div', { class: 'grp-body' }, xs.map((x) =>
+      h('div', { class: 'invite-card' },
+        h('div', {}, h('b', {}, x.by ? (x.by.split('@')[0]) : 'Someone'), ' invites you to join ', h('b', {}, x.title), h('span', { class: 'dim' }, ` · ${ago(x.at)} ago`)),
+        x.note ? h('div', { class: 'dim' }, `“${x.note}”`) : '',
+        h('div', { class: 'acts' },
+          h('button', { class: 'btn primary', onclick: () => openNewPlan('join', x.plan) }, 'Join…'),
+          h('button', { class: 'btn', title: 'hide it here (it shows again if you are invited again)', onclick: () => notNowInvite(x) }, 'Not now'))))));
 }
 /**
  * Who `id` is, as you read it: `human` is the writer's person (docs/team-plans.md): you, or
@@ -1699,7 +1741,7 @@ function renderSummary() {
   const fp = S.focus ? all.find((p) => p.id === S.focus) ?? null : null;
   const vis = all.filter(inFocus);
   // focused on a task you coordinate: what is its, here; the rest of the plan's, elsewhere
-  const here = vis.reduce((a, p) => a + needsShown(p).length, 0);
+  const here = vis.reduce((a, p) => a + needsShown(p).length, 0) + (S.focus ? 0 : invitesShown().length); // invites to shared plans too
   const others = all.filter((p) => (!inFocus(p) && needsOf(p)) || (inFocus(p) && needsShown(p).length < needsOf(p)));
   const outside = (p) => needsOf(p) - (inFocus(p) ? needsShown(p).length : 0);
   const running = vis.reduce((a, p) => a + workOf(p).length, 0);
@@ -2128,6 +2170,9 @@ function renderNeeds() {
   const kids = [];
   const plans = planOrder({ withHidden: true }); // a hidden plan: what needs you from it still shows
   let n = 0;
+  // invites to shared plans (not in a plan here yet): first, not in a plan's focus
+  const inv = S.focus ? null : invitesSection();
+  if (inv) (kids.push(inv), (n += invitesShown().length));
   for (const p of plans) {
     const items = [...actOf(p), ...orphansOf(p)].sort((a, b) => RANK[a.kind] - RANK[b.kind] || (a.ts || '').localeCompare(b.ts || ''));
     const fs = focusesOf(p);
@@ -2655,7 +2700,7 @@ function togglePanel(id, show = !shown(id)) {
 }
 function renderRail() {
   const plans = S.ov ? openPlans().filter(inFocus) : [];
-  const needs = plans.reduce((a, p) => a + needsShown(p).length, 0);
+  const needs = plans.reduce((a, p) => a + needsShown(p).length, 0) + (S.focus ? 0 : invitesShown().length);
   const todos = plans.reduce((a, p) => a + p.attention.todos.length, 0);
   const freshTodos = newTodos(plans).length;
   const waiting = plans.some((p) => p.attention.mine.some((it) => it.kind === 'coordinator' || it.kind === 'prompt'));
@@ -3779,6 +3824,8 @@ document.addEventListener('keydown', (e) => {
 // ---------------------------------------------------------------- start
 initNewPlan({
   teamOn,
+  invites: () => S.invites,
+  invitesNow: () => loadInvites(true),
   currentRoot: () => currentPlan()?.root ?? null,
   openPlan: (key) => {
     const p = planByKey(key);
