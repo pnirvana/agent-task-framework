@@ -2029,9 +2029,7 @@ function needPage(v, el) {
     }
   }
   if (it.kind === 'no-coordinator' || it.kind === 'coordinator-question' || it.kind === 'plan-reply') {
-    const leaves = p.st.order.filter((x) => !p.st.tasks[x].children.length);
-    const fin = leaves.filter((x) => ['done', 'cancelled'].includes(p.st.tasks[x].status)).length;
-    out.push(sec('The plan', h('p', {}, `${fin} of ${leaves.length} tasks done`), p.st.checkpoint?.message ? prose(p.st.checkpoint.message) : ''));
+    out.push(sec('The plan', h('p', {}, `${planDone(p.st).replace('/', ' of ')} tasks done`), p.st.checkpoint?.message ? prose(p.st.checkpoint.message) : ''));
   }
   el.replaceChildren(h('div', { class: 'page' }, out));
 }
@@ -2583,15 +2581,13 @@ function renderPlans() {
   for (const p of open) {
     const st = p.st;
     const folded = S.plansFolded.has(p.key);
-    const leaves = st.order.filter((id) => !st.tasks[id].children.length);
-    const fin = leaves.filter((id) => ['done', 'cancelled'].includes(st.tasks[id].status)).length;
     const fold = (e) => {
       e.stopPropagation();
       folded ? S.plansFolded.delete(p.key) : S.plansFolded.add(p.key);
       store.set('plansFolded', [...S.plansFolded]);
       renderPlans();
     };
-    const head = planHead(p, [`${fin}/${leaves.length}`]);
+    const head = planHead(p, [planDone(st)]);
     head.prepend(h('span', { class: 'fold', title: folded ? 'show its tasks' : 'hide its tasks', onclick: fold }, folded ? '▸' : '▾'));
     if (S.focus !== p.id) head.querySelector('.muteb, .focusb')?.before(h('button', { class: 'icon hideb', title: 'hide this plan from your lists (yours only; under Hidden plans, at the end; what needs you from it still shows)', onclick: (e) => (e.stopPropagation(), setHidden(p, true)) }, lineIcon(...EYE, SLASH)));
     kids.push(h('section', { class: 'pgrp', style: `--pc:${colourOf(p)}` }, head, folded ? '' : h('div', { class: 'tree' }, mineTree(p) ?? (st.order.length ? treeRows(p, st.order.map((id) => st.tasks[id])) : h('div', { class: 'empty' }, 'no tasks yet')))));
@@ -2918,8 +2914,6 @@ function renderFlight() {
       kids.push(planLine(p));
       continue;
     }
-    const leaves = st.order.filter((id) => !st.tasks[id].children.length);
-    const fin = leaves.filter((id) => ['done', 'cancelled'].includes(st.tasks[id].status)).length;
     const pct = Math.round((st.progress || 0) * 100);
     const queued = p.attention.queued || [];
     // your coordinator when it runs here (in a shared plan: yours, not the plan's first one's)
@@ -2932,7 +2926,7 @@ function renderFlight() {
       h(
         'section',
         { class: 'pgrp', style: `--pc:${colourOf(p)}` },
-        flightHead(p, [h('span', { class: 'bar', title: `${pct}%` }, h('i', { style: `width:${pct}%` })), `${fin}/${leaves.length} done`]),
+        flightHead(p, [h('span', { class: 'bar', title: `${pct}%` }, h('i', { style: `width:${pct}%` })), `${planDone(st)} done`]),
         h(
           'div',
           { class: 'pfacts' },
@@ -2968,12 +2962,12 @@ function coordFact(p) {
       ? h('span', { class: 'coord' }, h('span', { class: 'dot idle' }), `coordinator ${whoOf(p, c.id)} elsewhere`)
       : h('span', { class: 'coord dim' }, h('span', { class: 'dot off' }), 'no plan coordinator');
 }
+/** A plan's tasks done of those to do (its leaves, cancelled ones not counted: what its progress is over). */
+const planDone = (st) => `${st.counts?.done ?? 0}/${st.total ?? 0}`;
 const planProgress = (p) => {
   const st = p.st;
-  const leaves = st.order.filter((id) => !st.tasks[id].children.length);
-  const fin = leaves.filter((id) => ['done', 'cancelled'].includes(st.tasks[id].status)).length;
   const pct = Math.round((st.progress || 0) * 100);
-  return [h('span', { class: 'bar', title: `${pct}%` }, h('i', { style: `width:${pct}%` })), `${fin}/${leaves.length} done`];
+  return [h('span', { class: 'bar', title: `${pct}%` }, h('i', { style: `width:${pct}%` })), `${planDone(st)} done`];
 };
 /**
  * A plan where you coordinate tasks (Mine): its line (its name, how far it is, its

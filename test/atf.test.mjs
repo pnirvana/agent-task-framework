@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { fold, rollupStatus, findCycles, conflictSaid } from '../src/core.mjs';
+import { fold, rollupStatus, findCycles, conflictSaid, planSummary } from '../src/core.mjs';
 
 const ATF = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'atf.mjs');
 
@@ -78,7 +78,7 @@ test('fold: lifecycle, readiness, rollup', () => {
   assert.equal(s.tasks.T4.ready, true);
   assert.equal(s.tasks.T2.ready, false, 'parents are never ready');
   assert.equal(s.tasks.T2.rollup_status, 'todo');
-  assert.equal(s.total, 5);
+  assert.equal(s.total, 4, 'the tasks to do are the leaves, not a parent');
   assert.equal(s.counts.todo, 3, 'counts are over leaves');
 
   const s2 = fold([
@@ -93,6 +93,8 @@ test('fold: lifecycle, readiness, rollup', () => {
   ]);
   assert.equal(s2.tasks.T2.rollup_status, 'done');
   assert.equal(s2.tasks.T5.ready, true, 'dep on a finished parent is satisfied');
+  assert.deepEqual([s2.counts.done, s2.total, s2.progress], [1, 3, 1 / 3], 'done of the leaves to do: a parent and a cancelled one not counted (as progress)');
+  assert.equal(planSummary(s2).total, s2.total);
   assert.equal(s2.tasks.T3.result, 'ok');
 });
 

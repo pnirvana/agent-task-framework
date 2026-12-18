@@ -677,7 +677,8 @@ export function derive(plan) {
   // finished while one is open, its tasks all done or not
   plan.open_team_questions = plan.open_questions.filter((id) => !plan.fquestions[id].own);
   plan.counts = counts;
-  plan.total = plan.order.length;
+  // the tasks to do: leaves, the cancelled ones not counted (what progress is over); done of these
+  plan.total = leaves;
   plan.progress = leaves ? doneLeaves / leaves : 0;
   const open = (t) => !TERMINAL.has(t.rollup_status ?? t.status);
   // Make sure assignees that never wrote an event (assigned by the coordinator) are listed.
@@ -929,7 +930,7 @@ export function planSummary(plan) {
     status: plan.status,
     progress: plan.progress,
     counts: plan.counts,
-    total: leaves.length,
+    total: plan.total,
     agents: [...owners],
     ready_unowned: leaves.filter((t) => t.ready && !t.owner).length,
     inbox: driverInbox(plan).length,
