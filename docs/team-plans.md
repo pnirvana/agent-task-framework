@@ -381,6 +381,19 @@ event's person is you); Needs you, your tasks and notifications show a `human` i
 to its person, and the views name them. Live output, terminals and sessions stay local. The local plan
 is the synced copy from then on; the coordinator carries on. Sharing is not undone.
 
+**A backed-up plan shared** (fixed 2026-12-18): backing up syncs through the same `sync.json`
+and `docsync.json` as sharing, so sharing starts them anew (`syncFromScratch`): the team's
+server has none of the plan, all of it goes. Before the fix only what came after the backup
+went, and the team's copy lacked the plan's beginning and earlier documents. `atf plan share
+--again` repairs such a copy: first what it found (how many of the events here are there,
+whether from `plan.created`), with `--yes` the copy removed there (`atf_unshare`: only its
+person's, refused when someone else wrote to it, since pushed again their events would
+become yours; refused too while the server has events this devpod has not) and the whole
+log pushed again, its documents too, the log put back in the order it was written if the
+faulty sync had shuffled it. Whoever joined the incomplete copy: `atf plan join <id> --again`
+(their copy put aside in `.atf/kept`, unless it has events the team's has not). The server
+needs `atf team setup`'s output run again for `atf_unshare`.
+
 **Inviting someone** (src/invite.mjs; decided 2026-12-17: nothing is sent, ATF shows it). A
 person on a shared plan invites a teammate by their email (`atf plan invite <email> [-m
 "…"]`, or Invite… on the plan's page, in its Shared section, whose email field suggests the

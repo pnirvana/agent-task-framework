@@ -114,6 +114,19 @@ export function postgresRemote(cfg, conn) {
       ).rows;
       return mergePeople(listed, wrote);
     },
+    /**
+     * The plan's copy here removed (atf plan share --again): yours only, nobody else wrote
+     * to it (atf_unshare says who did). Returns how many events went.
+     */
+    async dropPlan(plan) {
+      const c = await conn();
+      try {
+        return Number((await c.query('select atf_unshare($1) as n', [plan])).rows[0].n);
+      } catch (e) {
+        if (e.code === '42883') throw new Error('the team\'s server does not have atf_unshare yet: run atf team setup\'s output there again');
+        throw e;
+      }
+    },
     /** The plan.invited events to `email` (src/invite.mjs folds them): [{plan, title, ev}]. */
     async listInvites(email) {
       const c = await conn();

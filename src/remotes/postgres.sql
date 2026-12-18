@@ -231,6 +231,29 @@ revoke all on atf_own_keys from public;
 revoke all on function atf_own_key() from public;
 revoke all on function atf_own_set_key(bytea, bytea, jsonb, text, bytea) from public;
 grant execute on function atf_own_key(), atf_own_set_key(bytea, bytea, jsonb, text, bytea) to atf_team;
+-- A shared plan's copy here removed, to be shared again in full (atf plan share --again: a
+-- copy left incomplete). Only its person's, and only while nobody else wrote to it: pushed
+-- again, every event is stamped with who pushes it. Its contents (atf_blobs) stay.
+create or replace function atf_unshare(p_plan text) returns integer
+language plpgsql security definer set search_path = public as $$
+declare
+  who text := atf_person();
+  others text;
+  n integer;
+begin
+  if who is null then
+    raise exception 'ATF does not know who % is: add them to atf_people (role, email, name)', session_user;
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended('atf:' || p_plan, 0));
+  select string_agg(distinct person, ', ') into others from atf_events where plan = p_plan and person is distinct from who;
+  if others is not null then
+    raise exception 'others wrote to % here (%): it is not removed, their events would become yours', p_plan, others;
+  end if;
+  delete from atf_events where plan = p_plan;
+  get diagnostics n = row_count;
+  return n;
+end $$;
+
 -- nobody but the owner makes objects in public (the default from PostgreSQL 15 on): a
 -- function of someone's own there cannot stand in for one these functions use
 revoke create on schema public from public;
@@ -240,6 +263,8 @@ grant select, insert on atf_blobs to atf_team; -- content is addressed by its ha
 revoke all on function atf_push(text, bigint, jsonb) from public;
 revoke all on function atf_push_strict(text, bigint, jsonb) from public;
 grant execute on function atf_push(text, bigint, jsonb), atf_push_strict(text, bigint, jsonb), atf_person() to atf_team;
+revoke all on function atf_unshare(text) from public;
+grant execute on function atf_unshare(text) to atf_team;
 
 -- A person (once each; at work with Azure's Entra functions instead of create role):
 --   select * from pgaadauth_create_principal('greg@example.com', false, false);  -- Azure

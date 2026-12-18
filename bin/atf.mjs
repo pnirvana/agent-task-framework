@@ -83,7 +83,7 @@ import { invite, invitesFor, openInvites, withdrawInvite } from '../src/invite.m
 import { foundRepos, handOver, handOverReport, isRepoLink, linkRepo, ownClones, reposDir, sizeOf, updateReading } from '../src/repos.mjs';
 import { leftOnDisk, planDisk, processCwds, removeTaskDir, sharedDisk } from '../src/disk.mjs';
 import { awayOf, awayPlans, continuePlan, isAway, putAway, putAwayReport } from '../src/away.mjs';
-import { sharePlan, joinPlan, remoteFromArg } from '../src/share.mjs';
+import { sharePlan, shareAgain, joinPlan, remoteFromArg } from '../src/share.mjs';
 import { teamEnabled, TEAM_OFF, teamSettings } from '../src/team.mjs';
 import { backedUp, backedUpPlans, backupOn, backupRemote, backupSettings, backupTarget, fingerprint, keyFile, keyHere, keyPerson, leftOut, restorePlan, newPassphrase, setBackupSettings, setLeftOut, turnOn } from '../src/backup.mjs';
 import { syncShared, recordedBlob, heldOf, shareAnyway } from '../src/docsync.mjs';
@@ -177,9 +177,14 @@ Setup / plans
                                         made again, on their branches
   atf plan share [--to postgres|dir:<path>]  share this plan with your team ([team] in your
                                         config): its log is the shared plan's beginning
-  atf plan join <id> [--dir <folder>] [--from postgres|dir:<path>]
+  atf plan join <id> [--dir <folder>] [--from postgres|dir:<path>] [--again]
                                         take part in a shared plan: where it lives here is
-                                        yours (default: a new project in your projects folder)
+                                        yours (default: a new project in your projects folder);
+                                        --again: your copy here put aside, joined anew (after
+                                        its person shared it again)
+  atf plan share --again [--yes]        the team's copy of this plan incomplete (shared after
+                                        a backup, before ATF fixed that): removed there and
+                                        the whole plan pushed again; first what it found
   atf plan invite [<email> [-m "…"] | --withdraw <email>]
                                         ask someone to join this shared plan (by their email;
                                         nothing is sent: their atf-web and atf invites show
@@ -435,7 +440,7 @@ Text from stdin
 `;
 
 // ---------- args ----------
-const BOOL = new Set(['add', 'json', 'yes', 'can-go', 'to-nobody', 'force', 'follow', 'ready', 'mine', 'help', 'all', 'watch', 'package', 'closed', 'fresh', 'early', 'review', 'new', 'live', 'active', 'no-refresh', 'open', 'patch', 'session', 'team', 'path', 'clear', 'allow-secret']);
+const BOOL = new Set(['add', 'again', 'json', 'yes', 'can-go', 'to-nobody', 'force', 'follow', 'ready', 'mine', 'help', 'all', 'watch', 'package', 'closed', 'fresh', 'early', 'review', 'new', 'live', 'active', 'no-refresh', 'open', 'patch', 'session', 'team', 'path', 'clear', 'allow-secret']);
 const MULTI = new Set(['accept', 'dep', 'label', 'doc', 'link', 'repo']);
 const SHORT = { m: 'message', n: 'limit', h: 'help', j: 'json' };
 
@@ -1436,6 +1441,24 @@ const commands = {
       // a private plan made shared (docs/team-plans.md): with the team's Postgres, or dir:<path>
       if (pos[0]) FLAGS.plan = pos[0];
       const { root, planId, actor } = ctx();
+      if (FLAGS.again) {
+        // its copy on the team's server incomplete (src/share.mjs shareAgain): removed and
+        // pushed again in full; without --yes: what it found, what it would do
+        if (actor.role !== 'human' && actor.id !== HUMAN) die('sharing a plan again is your person\'s own decision: they do it (atf plan share --again in their shell)');
+        return (async () => {
+          let r;
+          try {
+            r = await shareAgain({ root, planId, actor, dry: !FLAGS.yes });
+          } catch (e) {
+            if (FLAGS.json && e.report) return out({ ok: false, error: e.message, ...e.report }, '');
+            die(e.message);
+          }
+          const what = `the team's copy has ${r.there} of the ${r.here} events here${r.startsRight ? '' : ', not from the plan\'s beginning'}`;
+          if (r.complete) return out({ ok: true, plan: planId, ...r }, `${planId}: the team's copy is complete (${r.there} events): nothing to do`);
+          if (!FLAGS.yes) return out({ ok: true, dry: true, plan: planId, ...r }, `${planId}: ${what}.\natf plan share --again --yes removes it there and pushes the whole plan again (its documents too); whoever joined it joins again: atf plan join ${planId} --again`);
+          return out({ ok: true, plan: planId, ...r }, `${bold(planId)} shared again: ${r.removed} events removed there, ${r.pushed} pushed${r.reordered ? ' (its log put back in the order it was written)' : ''}. Whoever joined it: ${bold(`atf plan join ${planId} --again`)}`);
+        })();
+      }
       return (async () => {
         let r;
         try {
@@ -1588,7 +1611,14 @@ const commands = {
       return (async () => {
         let r;
         try {
-          r = await joinPlan({ planId: id, remoteCfg: await remoteFromArg(FLAGS.from), dir: FLAGS.dir ?? null });
+          // again: where it is here already (its copy from an incomplete one: put aside, joined anew)
+          let dir = FLAGS.dir ?? null;
+          if (FLAGS.again && !dir) {
+            const at = knownRoots().find((r) => listPlanIds(r).includes(id));
+            if (!at) die(`${id} is not here: atf plan join ${id}`);
+            dir = path.dirname(at);
+          }
+          r = await joinPlan({ planId: id, remoteCfg: await remoteFromArg(FLAGS.from), dir, again: !!FLAGS.again });
         } catch (e) {
           die(e.message);
         }

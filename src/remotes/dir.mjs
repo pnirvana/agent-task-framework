@@ -60,6 +60,16 @@ export function dirRemote({ path: base }) {
         })
         .sort((a, b) => String(b.at).localeCompare(String(a.at)));
     },
+    /** The plan's copy here removed, as Postgres's atf_unshare: yours only (`me`), nobody else's. */
+    dropPlan(plan, me) {
+      return locked(plan, () => {
+        const evs = read(plan);
+        const others = [...new Set(evs.map((e) => e.actor?.person).filter((p) => p && p !== me))];
+        if (others.length) throw new Error(`others wrote to ${plan} here (${others.join(', ')}): it is not removed, their events would become yours`);
+        fs.rmSync(file(plan), { force: true });
+        return evs.length;
+      });
+    },
     /** Everyone who wrote to a shared plan here, the latest name they gave: [{email, name}]. */
     listPeople() {
       if (!fs.existsSync(base)) throw new Error(`remote not reachable: ${base}`);
