@@ -13,6 +13,8 @@
 //   session.created with parentID                → a child session (a subagent): its
 //                                                  commands count for the ATF name it uses
 //                                                  in `atf … --as NAME`
+//   message.updated (assistant), step-finish part → a model call's usage: its model, tokens,
+//                                                  Copilot's credits (src/usage.mjs)
 //   session.status / session.idle, permissions    → the agent's status (working, idle,
 //                                                  blocked), for backends that cannot see
 //                                                  its screen (sessions)
@@ -39,6 +41,8 @@ import { writeAgentStatus } from '../../src/live.mjs';
 import { harnessWhere, permissionRoute, askPermission, answerPermission, waitPermission, sessionScope } from '../../src/permissions.mjs';
 import { loadPlan, resolveActor } from '../../src/store.mjs';
 import { writtenFile, recordWrite } from '../../src/writes.mjs';
+import { isCopilot, recordUsage } from '../../src/usage.mjs';
+import { usageEnd, usageTick } from '../../src/usage-flush.mjs';
 
 const ATF_CLI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../bin/atf.mjs');
 const NODE = 'node'; // (process.execPath is opencode's own binary)
@@ -131,6 +135,23 @@ export const AtfLivePlugin = async (ctx = {}) => {
     },
   };
 };
+
+/**
+ * A step-finish part's usage for recordUsage: tokens; through Copilot, its credits from the
+ * cost opencode took from Copilot's response (opencode 2: {usd, source: "provider"}, usd =
+ * nano-AIU / 1e11; opencode 1: a number, 0 when it did not know). Another provider's cost: as
+ * it is (dollars). Pure (tested).
+ */
+export function stepUsage(part = {}, provider = null) {
+  const t = part.tokens ?? {};
+  const c = part.cost;
+  const usd = typeof c === 'number' ? c : Number.isFinite(c?.usd) ? c.usd : null;
+  const fromCopilot = isCopilot(provider) && usd > 0 && (typeof c === 'number' || c?.source === 'provider');
+  return {
+    tokens: { input: t.input, output: t.output, reasoning: t.reasoning, cacheRead: t.cache?.read, cacheWrite: t.cache?.write },
+    ...(fromCopilot ? { nanoAiu: Math.round(usd * 1e11) } : isCopilot(provider) ? {} : { usd }),
+  };
+}
 
 /**
  * What opencode asks, as src/permissions.mjs describes requests: bash → shell, edit → write,
@@ -264,7 +285,25 @@ async function livePlugin(ctx) {
   const env = { ATF_DIR: process.env.ATF_DIR, ATF_PLAN: process.env.ATF_PLAN, ATF_ACTOR: process.env.ATF_ACTOR };
   let waiting = 0;
   const status = (st) => env.ATF_ACTOR && writeAgentStatus(env.ATF_DIR, env.ATF_PLAN, env.ATF_ACTOR, st === 'working' && waiting > 0 ? 'blocked' : st);
-  process.once('exit', () => status(null));
+  process.once('exit', () => (status(null), usageEnd({}, { ...process.env, ...env })));
+
+  // what each model call cost (src/usage.mjs): a step-finish part is one call, its message
+  // says the model; through Copilot its cost is Copilot's (usd = nano-AIU / 1e11)
+  const models = new Map(); // assistant message id -> {provider, model}
+  const counted = new Set(); // step-finish parts recorded
+  const began = new Map(); // assistant message id -> its step's start (a step-start part): model time
+  const usage = (type, p) => {
+    if (type === 'message.updated' && p.info?.role === 'assistant' && p.info.id) models.set(p.info.id, { provider: p.info.providerID ?? null, model: p.info.modelID ?? null });
+    const part = p.part;
+    if (type === 'message.part.updated' && part?.type === 'step-start' && part.messageID) return void began.set(part.messageID, Date.now());
+    if (type !== 'message.part.updated' || part?.type !== 'step-finish' || counted.has(part.id)) return;
+    counted.add(part.id);
+    const m = models.get(part.messageID) ?? {};
+    const t0 = began.get(part.messageID);
+    began.delete(part.messageID);
+    recordUsage({ harness: 'opencode', ...stepUsage(part, m.provider), provider: m.provider ?? null, model: m.model ?? null, ms: t0 ? Date.now() - t0 : null }, { ...process.env, ...env });
+    usageTick({}, { ...process.env, ...env });
+  };
 
   return {
     event: async ({ event }) => {
@@ -288,6 +327,7 @@ async function livePlugin(ctx) {
           obs.approval({ id: asked.get(p.requestID), waiting: false });
           asked.delete(p.requestID);
         }
+        usage(event.type, p);
         if (event.type !== 'message.part.updated' || p.part?.type !== 'tool') return;
         const part = p.part;
         const st = part.state ?? {};

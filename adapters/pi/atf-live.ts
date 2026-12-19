@@ -13,6 +13,8 @@
 import path from "node:path";
 import { createObserver } from "../../src/live-observer.mjs";
 import { writeAgentStatus } from "../../src/live.mjs";
+import { isCopilot, recordUsage } from "../../src/usage.mjs";
+import { usageEnd, usageTick } from "../../src/usage-flush.mjs";
 
 export default function (pi: any) {
 	const g = globalThis as any;
@@ -51,8 +53,49 @@ export default function (pi: any) {
 	pi.on("agent_start", async () => status("working"));
 	pi.on("agent_settled", async () => status("idle"));
 
+	// what each model call cost (src/usage.mjs): its tokens from the finished message; through
+	// Copilot, its credits too when the response says them (copilot_usage, in nano-AIU)
+	let nano: number | null = null;
+	const nanoIn = (d: any): number | null => {
+		for (const x of [d, d?.response, d?.usage, d?.response?.usage, d?.message]) {
+			const v = x?.copilot_usage?.total_nano_aiu;
+			if (Number.isFinite(+v) && v !== null && v !== "") return +v;
+		}
+		return null;
+	};
+	pi.on("provider_stream_event", (e: any) => {
+		if (!isCopilot(e?.provider)) return;
+		const v = nanoIn(e?.data);
+		if (v != null) nano = v;
+	});
+	let began = 0; // the call's start: its model time to its end
+	pi.on("message_start", (e: any) => {
+		if (e?.message?.role === "assistant") (nano = null), (began = Date.now());
+	});
+	pi.on("message_end", async (e: any) => {
+		const m = e?.message;
+		if (m?.role !== "assistant" || !m.usage) return;
+		const u = m.usage;
+		const copilot = isCopilot(m.provider);
+		recordUsage({
+			harness: "pi",
+			provider: m.provider ?? null,
+			model: m.model ?? null,
+			tokens: { input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite, reasoning: u.reasoning },
+			nanoAiu: copilot ? nano : null,
+			// pi's own price for a model it knows (its catalogue): a cost only where the provider
+			// is paid per use (src/usage.mjs billingOf); never Copilot's
+			usd: copilot ? null : u.cost?.total,
+			ms: began ? Date.now() - began : null,
+		});
+		began = 0;
+		nano = null;
+		usageTick();
+	});
+
 	pi.on("session_shutdown", async () => {
 		status(null);
+		usageEnd();
 		obs?.shutdown();
 		if (g.__atfLiveLoaded === me) g.__atfLiveLoaded = undefined;
 	});

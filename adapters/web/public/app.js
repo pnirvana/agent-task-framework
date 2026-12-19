@@ -1763,7 +1763,43 @@ function renderSummary() {
       : '',
     h('span', { class: 'stat' }, h('span', { class: `dot ${running ? 'working' : 'off'}` }), h('b', {}, running), ' in progress'),
     S.focus ? '' : h('span', { class: 'stat dim', title: all.some(paused) ? `${all.filter(paused).length} of them paused` : '' }, h('b', {}, all.filter((p) => !paused(p)).length), ` open plan${all.filter((p) => !paused(p)).length === 1 ? '' : 's'}`, all.some(paused) ? h('span', {}, ` · ${all.filter(paused).length} paused`) : ''),
+    ...quotaMeters(),
   );
+}
+// ---------- the top bar's meters: how much of your subscription's allowance is used ----------
+// (quota.mjs: Copilot's, as GitHub tells its editors). Asked on load and every 5 minutes (the
+// server asks GitHub at most as often); a click asks again. Nothing when there is none.
+async function loadQuota(force = false) {
+  try {
+    S.quota = await api(`quota${force ? '?force=1' : ''}`);
+  } catch {
+    S.quota = null;
+  }
+  if (S.ov) renderSummary();
+}
+setTimeout(() => loadQuota(), 1500);
+setInterval(() => loadQuota(), 5 * 60e3);
+function quotaMeters() {
+  const q = S.quota;
+  if (!q || q.off) return [];
+  if (q.error) return [h('button', { class: 'pill meter dim', title: `Copilot allowance: ${q.error} (a click: ask again)`, onclick: () => loadQuota(true) }, 'Copilot ?')];
+  const n = (x) => (x >= 10 ? Math.round(x).toLocaleString() : (Math.round(x * 10) / 10).toString());
+  return (q.meters ?? []).map((m) => {
+    const unit = m.unit === 'credits' ? 'cr' : 'req';
+    const share = m.limit ? Math.min(1, (m.used ?? 0) / m.limit) : null;
+    const level = m.exhausted || (share ?? 0) >= 0.9 ? 'hot' : (share ?? 0) >= 0.75 ? 'warm' : '';
+    const reset = m.reset ? new Date(m.reset).toLocaleDateString([], { day: 'numeric', month: 'short' }) : null;
+    const title = [
+      `${m.label}${m.plan ? ` (${m.plan})` : ''}: ${m.used != null ? n(m.used) : '?'} ${m.unit}${m.limit ? ` of ${n(m.limit)} used${m.percentLeft != null ? `, ${Math.round(m.percentLeft)}% left` : ''}` : m.unlimited ? ' used: no limit of your own (your organisation’s pool)' : ' used'}`,
+      m.exhausted ? 'the allowance is used up' + (m.overage ? ': more is billed as overage' : '') : m.overage ? 'more than the allowance: billed as overage' : '',
+      reset ? `starts again ${reset}` : '',
+      `as GitHub tells its editors${m.at ? `, at ${new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''} · a click: ask again`,
+    ].filter(Boolean).join('\n');
+    return h('button', { class: `pill meter ${level}`, title, onclick: () => loadQuota(true) },
+      h('span', { class: 'lbl' }, m.label),
+      share != null ? h('span', { class: 'mbar' }, h('i', { style: `width:${(share * 100).toFixed(1)}%` })) : '',
+      m.exhausted ? h('b', {}, 'used up') : [h('b', {}, m.used != null ? n(m.used) : '?'), m.limit ? ` / ${n(m.limit)} ${unit}` : ` ${unit}${m.unlimited ? ' · pooled' : ''}`]);
+  });
 }
 /** The cockpit's rows show what the inspector shows. */
 function markOpen() {

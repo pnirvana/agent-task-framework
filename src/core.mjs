@@ -206,6 +206,7 @@ function emptyPlan() {
     fquestions: {}, // plan questions (question.*): Q1 -> {id, message, for, links, status, answer}
     forder: [], // their ids, in the order asked
     warnings: [],
+    usage: [], // what its agents' model calls used (plan.usage, src/usage.mjs): [{seq, ts, actor, role, task, step, from, to, models, person}]
   };
 }
 
@@ -213,7 +214,7 @@ function foldInto(plan, events) {
   for (const ev of events) {
     if (!ev || typeof ev !== 'object' || !ev.type) continue;
     if (typeof ev.seq === 'number') plan.last_seq = Math.max(plan.last_seq, ev.seq);
-    plan.updated_at = ev.ts ?? plan.updated_at;
+    if (ev.type !== 'plan.usage') plan.updated_at = ev.ts ?? plan.updated_at; // what its agents used: not a change of the plan
     if (ev.actor?.id) {
       // one derive() listed without events (an assignee) writes now: seen from here on
       if (plan.actors[ev.actor.id]?.inferred) delete plan.actors[ev.actor.id];
@@ -351,6 +352,9 @@ function foldInto(plan, events) {
           f.versions.push({ seq: ev.seq, ts: ev.ts, actor: ev.actor?.id ?? null, ...personOf(ev), sha: d.sha ?? null, size: d.size ?? null, stored: d.stored !== false, ...(d.withheld ? { withheld: d.withheld } : {}), tool: d.tool ?? null });
           break;
         }
+        case 'plan.usage':
+          if (d.actor && d.models && typeof d.models === 'object') plan.usage.push({ seq: ev.seq, ts: ev.ts, actor: d.actor, role: d.role ?? null, task: d.task ?? null, step: d.step ?? null, from: d.from ?? null, to: d.to ?? null, models: d.models, person: ev.actor?.person ?? null });
+          break;
         case 'plan.session':
           // each coordinator's own (one with a focus resumes its own session); the plan's:
           // its coordinator's without a focus

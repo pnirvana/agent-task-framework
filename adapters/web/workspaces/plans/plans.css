@@ -308,3 +308,64 @@
 .px-docrow .dc.mentioned { border-style: dashed; }
 .px-docs-hint a { cursor: pointer; }
 .px-docrow .dc.hit { background: color-mix(in srgb, var(--accent) 22%, transparent); border-color: var(--accent); }
+
+/* Usage: what the agents' model calls cost */
+.px-ubigs { display: flex; flex-wrap: wrap; gap: 10px 28px; padding: 10px 8px 6px; }
+.px-ubig h4 { margin: 0 0 2px; font-size: 11px; font-weight: 600; color: var(--subtext0); text-transform: uppercase; letter-spacing: 0.04em; }
+.px-ubig .v { font-size: 20px; font-weight: 650; color: var(--fg); font-variant-numeric: tabular-nums; }
+.px-ubig .dim { font-size: 12px; }
+.px-urow { display: grid; grid-template-columns: minmax(56px, max-content) minmax(120px, 1.6fr) 62px 96px 66px 40px 44px minmax(50px, 1fr); gap: 0 10px; align-items: baseline; padding: 3px 8px; border-bottom: 1px solid var(--surface0); font-size: 13px; }
+.px-urow > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.px-urow .num { text-align: right; font-variant-numeric: tabular-nums; }
+.px-urow .num.cost { white-space: normal; } /* two units: on two lines, each whole */
+.px-urow .num.cost > span { white-space: normal; }
+.px-urow .num.cost .cr, .px-urow .num.cost .usd { white-space: nowrap; }
+.px-urow.hd { color: var(--subtext0); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; border-bottom-color: var(--surface1); }
+.px-urow.t, .px-urow[data-pick] { cursor: pointer; }
+.px-urow.t:hover { background: var(--surface0); }
+.px-urow.cur { background: var(--surface0); box-shadow: inset 2px 0 0 var(--accent); }
+.px-urow.parent .tt { font-weight: 600; }
+.px-urow .sig { color: var(--overlay1); font-weight: 400; margin-right: 1px; }
+.px-urow.parent .num { font-weight: 600; }
+.px-urow.sub { font-size: 12px; color: var(--subtext0); border-bottom-style: dotted; }
+.px-urow .id .tw { display: inline-block; width: 1.1em; color: var(--overlay1); cursor: pointer; }
+.px-urow.sub.co { color: var(--overlay1); font-style: italic; }
+.px-urow .bar { align-self: center; height: 6px; border-radius: 3px; background: var(--surface0); overflow: hidden; }
+.px-urow .bar i { display: block; height: 100%; background: var(--overlay1); }
+.px-urow.t .bar i { background: var(--subtext0); }
+.px-urow.hd .sh { cursor: pointer; }
+.px-urow.hd .sh:hover, .px-urow.hd .sh.on { color: var(--fg); }
+.px-urow.sub.st { cursor: pointer; }
+.px-urow.sub .tw { display: inline-block; width: 1.1em; color: var(--overlay1); }
+.px-usort { display: flex; align-items: center; gap: 4px; padding: 12px 8px 0; font-size: 12px; }
+.px-usort button { padding: 2px 8px; border-radius: 4px; border: 1px solid var(--surface1); background: none; color: var(--subtext0); font-size: 12px; cursor: pointer; }
+.px-usort button.on { background: var(--surface0); color: var(--fg); border-color: var(--surface2); }
+.px-usort .n { margin-left: 4px; }
+.px-urow sup, .px-ubig sup { color: var(--overlay1); font-size: 9px; margin-left: 1px; }
+.px-unote { padding: 10px 8px; font-size: 12px; max-width: 70ch; margin: 0 auto; }
+
+/* Usage › Time and cost: agents' work blue, coordination orange (validated: dark surface, colour blindness) */
+.px-ucharts { --u-work: #6a92e3; --u-coord: #d07a4c; display: flex; flex-wrap: wrap; gap: 14px 28px; padding: 8px 8px 4px; }
+.px-uchart { flex: 1 1 400px; max-width: 620px; min-width: 0; } /* narrow: one above the other, the text not shrunk */
+.px-uchart h4 { margin: 0 0 4px; font-size: 12px; font-weight: 600; color: var(--fg); }
+.px-uchart h4 .dim { font-weight: 400; }
+.px-usvg { display: block; width: 100%; height: auto; overflow: visible; }
+.px-usvg .grid { stroke: var(--surface0); stroke-width: 1; }
+.px-usvg .base { stroke: var(--surface2); stroke-width: 1; }
+.px-usvg .ax { fill: var(--overlay1); font-size: 11px; font-variant-numeric: tabular-nums; }
+.px-usvg .ax .dd { fill: var(--subtext0); }
+.px-usvg .rate { stroke: var(--overlay0); stroke-width: 1.5; stroke-dasharray: 4 4; }
+.px-usvg .rl { fill: var(--overlay1); font-style: italic; }
+.px-usvg .dot .mk { fill: var(--u-work); stroke: var(--base); stroke-width: 2; }
+.px-usvg .dot.on .mk { stroke: var(--fg); }
+.px-usvg .dot .lb { fill: var(--subtext1); font-size: 11px; font-family: var(--mono, monospace); }
+.px-usvg .dot { cursor: pointer; }
+.px-usvg .dot:hover .mk { stroke: var(--fg); }
+.px-usvg .hit { fill: transparent; }
+.px-usvg .work { fill: var(--u-work); }
+.px-usvg .coord { fill: var(--u-coord); }
+.px-usvg g:hover > .work, .px-usvg g:hover > .coord { filter: brightness(1.2); }
+.px-uleg { display: flex; gap: 14px; font-size: 11.5px; color: var(--subtext0); margin: 0 0 2px; }
+.px-uleg i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.px-uleg i.work { background: var(--u-work); }
+.px-uleg i.coord { background: var(--u-coord); }

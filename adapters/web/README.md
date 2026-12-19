@@ -251,7 +251,7 @@ leave it in each.
   document of the plan (its own, written elsewhere, files only named in a hand-in, a
   question or a reply), each with the tasks that wrote, changed, attached or named it, a
   filter on their names (Enter: their content), and one only named made a plan document
-  with a click, or **Search** (`/`): its tasks (by id, title, description, people) and everything in
+  with a click, or **Usage** (`$`): what its agents' model calls used: tokens, and a cost in each subscription's unit (Copilot's AI credits, exact or ≈ estimated at GitHub's list prices, read once a day; dollars where paid per use; none for a flat subscription), per task and step, the coordination apart, per model and agent; a shared plan's from everyone (in its log), or **Search** (`/`): its tasks (by id, title, description, people) and everything in
   the plan, full text: its log (every event), its documents, the files its agents wrote,
   its scratch folder and its runs' output, by source with counts; every word in a file or
   an event, any case, `"quotes"` for a phrase; a hit opens on the right at its line, the
@@ -345,7 +345,9 @@ leave it in each.
 
 Everything you do is written as the human (`human`) through the same functions as the
 board and the CLI (`src/actions.mjs`); the coordinator decides what follows, as with the
-board. Notifications: the bell in the top bar turns on the browser's notifications for
+board. Copilot's allowance: the top bar shows how much of it is used (as GitHub tells its
+editors, asked with the Copilot login pi or opencode saved on this machine; `[web] quota =
+false` turns it off). Notifications: the bell in the top bar turns on the browser's notifications for
 what needs you while the page is in the background; the tab title counts it.
 
 ## Not yet

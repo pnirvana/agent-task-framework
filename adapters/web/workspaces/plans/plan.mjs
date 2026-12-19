@@ -682,3 +682,143 @@ export function findTasks(doc, ts, names = () => []) {
 export function docText(d, doc, whoOf = (a) => a ?? '') {
   return [d.path, d.listed ? 'listed' : '', ...d.by.flatMap((b) => [b.task, b.task ? doc.tasks[b.task]?.title : '', whoOf(b.actor, b.person), b.what, b.how, b.q])].filter(Boolean).join(' ').toLowerCase();
 }
+
+// ---- Usage: the rows of the Usage view (pure, tested)
+
+/** The unit a plan's costs are compared in: AI credits if any call has them, else dollars, else tokens (units never mixed). */
+export const usageUnit = (total) => ((total?.credits || 0) + (total?.creditsEst || 0) > 0 ? 'credits' : total?.usd > 0 ? 'usd' : 'tokens');
+
+/** A sum's value for a sort or share: cost (in `unit`), tokens, or model time (ms). */
+export function usageValue(sum, by, unit) {
+  if (!sum) return 0;
+  if (by === 'time') return sum.ms || 0;
+  if (by === 'tokens' || unit === 'tokens') return sum.tokens || 0;
+  return unit === 'credits' ? (sum.credits || 0) + (sum.creditsEst || 0) : sum.usd || 0;
+}
+
+/** A sum less its parts' (numbers only): what is its own. */
+const less = (sum, parts) => {
+  if (!sum) return null;
+  const out = {};
+  for (const [k, v] of Object.entries(sum)) if (typeof v === 'number') out[k] = v - parts.reduce((a, x) => a + (x?.[k] || 0), 0);
+  return out;
+};
+
+/** The sorts, in the order a key cycles them: the plan's order, then each value high→low and low→high. */
+export const USAGE_SORTS = ['order', 'cost-desc', 'cost-asc', 'tokens-desc', 'tokens-asc', 'time-desc', 'time-asc'];
+
+/**
+ * The Usage view's rows (src/usage.mjs summarizeUsage's `U`, plan `p`): every task with usage
+ * (its own agents' work or coordination about it) in a tree as the plan has it; siblings in
+ * the plan's order or by a value (`sort` from USAGE_SORTS), never out of their parent; under a
+ * task the coordination about it (not added to it; an open part: about itself only, its tasks'
+ * under them); a part's tasks unless it is `folded`; a
+ * task `open`: its steps ('-': outside them), each `open` as `${id}#${n}`: its models and
+ * agents; then the task's models and agents. Last: coordination about no task, agents' calls
+ * on no task. [{kind: task|coord|step|model|agent|plan|loose, id, depth, sum, ...}]
+ */
+export function usageRows(U, p, { sort = 'order', open = new Set(), folded = new Set() } = {}) {
+  const unit = usageUnit(U.total);
+  const [by, dir] = sort === 'order' ? [null, null] : sort.split('-');
+  const order = (xs, val) => (by ? [...xs].sort((a, b) => (dir === 'asc' ? 1 : -1) * (val(a) - val(b)) || 0) : xs);
+  const has = (id) => !!(U.tasks[id] || U.coordination[id]);
+  const kids = (id) => p.order.filter((k) => (p.tasks[k]?.parent ?? null) === id && has(k));
+  const rows = [];
+  const named = (map, depth, kind, id) => {
+    const xs = Object.entries(map ?? {});
+    for (const [name, sum] of order(xs.sort((a, b) => b[1].tokens - a[1].tokens), (x) => usageValue(x[1], by, unit))) rows.push({ kind, id, name, depth, sum });
+  };
+  const walk = (ids, depth) => {
+    for (const id of order(ids, (k) => usageValue(U.tasks[k], by, unit))) {
+      const s = U.tasks[id] ?? null;
+      const parent = !!p.tasks[id]?.children?.length;
+      rows.push({ kind: 'task', id, depth, sum: s, parent, open: parent ? !folded.has(id) : open.has(id) });
+      // the coordination about it; an open part's: about the part itself (its tasks' show under them)
+      const c = parent && !folded.has(id) ? less(U.coordination[id], p.tasks[id].children.map((k) => U.coordination[k])) : U.coordination[id];
+      if (c?.calls > 0) rows.push({ kind: 'coord', id, depth, sum: c });
+      if (parent) {
+        if (!folded.has(id)) walk(kids(id), depth + 1);
+        continue;
+      }
+      if (!s || !open.has(id)) continue;
+      const steps = Object.entries(s.steps ?? {}).sort((a, b) => (a[0] === '-' ? -1 : b[0] === '-' ? 1 : a[0] - b[0]));
+      for (const [n, x] of order(steps, (q) => usageValue(q[1], by, unit))) {
+        const k = `${id}#${n}`;
+        rows.push({ kind: 'step', id, n, depth: depth + 1, sum: x, open: open.has(k) });
+        if (!open.has(k)) continue;
+        named(x.models, depth + 2, 'model', id);
+        named(x.agents, depth + 2, 'agent', id);
+      }
+      named(s.models, depth + 1, 'model', id);
+      named(s.agents, depth + 1, 'agent', id);
+    }
+  };
+  walk(kids(null), 0);
+  if (U.plan?.calls) rows.push({ kind: 'plan', depth: 0, sum: U.plan });
+  if (U.loose?.calls) rows.push({ kind: 'loose', depth: 0, sum: U.loose });
+  return { unit, by, dir, rows };
+}
+
+const BIN_SIZES = [15 * 60e3, 30 * 60e3, 3600e3, 2 * 3600e3, 3 * 3600e3, 6 * 3600e3, 12 * 3600e3, 86400e3, 2 * 86400e3, 7 * 86400e3];
+
+/**
+ * What a plan used over time (pure, tested): its usage points (summarizeUsage's `points`:
+ * {from, to, coord, ...sums}) in bins of a round size (about `want` of them, aligned to the
+ * hour, the day in local time), each point spread over the bins its [from, to] covers in
+ * proportion (none long: all at `to`). The value: usageValue(…, by, unit). {size, start, end,
+ * bins: [{t, work, coord}], total}; null without points.
+ */
+export function usageSeries(points, { by = 'cost', unit = 'tokens', want = 24, tz = new Date().getTimezoneOffset() * 60e3 } = {}) {
+  const pts = (points ?? []).map((x) => ({ ...x, a: Date.parse(x.from ?? x.to), b: Date.parse(x.to ?? x.from) })).filter((x) => Number.isFinite(x.b));
+  if (!pts.length) return null;
+  const lo = Math.min(...pts.map((x) => Math.min(x.a, x.b)));
+  const hi = Math.max(...pts.map((x) => x.b));
+  const size = BIN_SIZES.find((s) => (hi - lo) / s <= want) ?? BIN_SIZES.at(-1);
+  const floor = (t) => Math.floor((t - tz) / size) * size + tz; // local hours and days
+  const start = floor(lo);
+  const n = Math.floor((hi - start) / size) + 1;
+  const bins = Array.from({ length: n }, (_, i) => ({ t: start + i * size, work: 0, coord: 0 }));
+  let total = 0;
+  for (const x of pts) {
+    const v = usageValue(x, by, unit);
+    if (!v) continue;
+    total += v;
+    const k = x.coord ? 'coord' : 'work';
+    const a = Math.min(x.a, x.b);
+    const len = x.b - a;
+    if (len < 60e3) {
+      bins[Math.min(n - 1, Math.floor((x.b - start) / size))][k] += v;
+      continue;
+    }
+    for (let i = Math.floor((a - start) / size); i <= Math.min(n - 1, Math.floor((x.b - start) / size)); i++) {
+      const b0 = start + i * size;
+      const part = Math.max(0, Math.min(x.b, b0 + size) - Math.max(a, b0)) / len;
+      bins[i][k] += v * part;
+    }
+  }
+  return { size, start, end: start + n * size, bins, total };
+}
+
+/**
+ * The plan's tasks as points of model time and cost (pure, tested): each task that did work
+ * (a part's tasks, not the part) with its model time (ms, of the calls that said it) and its
+ * value (cost in `unit`, or tokens); and the plan's rate (value per ms over them), the line
+ * through the middle: above it, dear for its time; below, cheap. A task with no cost in
+ * `unit` (priced in another, or a flat subscription): not a dot (it is not 0), counted in `other`.
+ */
+export function usageScatter(U, p, { unit = 'tokens' } = {}) {
+  const dots = [];
+  let other = 0;
+  for (const id of p.order) {
+    const s = U.tasks[id];
+    if (!s || p.tasks[id]?.children?.length || !s.timed) continue;
+    if (unit !== 'tokens' && !usageValue(s, 'cost', unit)) {
+      other++;
+      continue;
+    }
+    dots.push({ id, ms: s.ms, value: usageValue(s, 'cost', unit), tokens: s.tokens, calls: s.calls, timed: s.timed });
+  }
+  const ms = dots.reduce((a, d) => a + d.ms, 0);
+  const value = dots.reduce((a, d) => a + d.value, 0);
+  return { dots, rate: ms ? value / ms : 0, other };
+}

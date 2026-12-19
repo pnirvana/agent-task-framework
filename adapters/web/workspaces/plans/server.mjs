@@ -6,8 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { driverInbox, conflictSaid } from '../../../../src/core.mjs';
-import { planDir } from '../../../../src/store.mjs';
+import { planDir, readConfig } from '../../../../src/store.mjs';
 import { awayOf } from '../../../../src/away.mjs';
+import { summarizeUsage, usageEntries } from '../../../../src/usage.mjs';
 import { currentPerson, itemForMe } from '../../../../src/person.mjs';
 import { indexRow, docPlan, mentionedPaths, terms, wordsOf, sourceOf, runOf, fileMatches, lineHits, logHits, SOURCES } from './plan.mjs';
 
@@ -157,6 +158,18 @@ export default function routes(atf) {
       } catch {}
       const plan = docPlan(st, { said: conflictSaid });
       return { root: q.root, project: projectOf(q.root)?.name ?? '', me: team?.me ?? currentPerson(q.root)?.email ?? null, team, plan, files: docFiles(q.root, plan) };
+    },
+    // what its agents' model calls used (src/usage.mjs): its plan.usage events (everyone's,
+    // in a shared plan) and this machine's calls not in its log yet; tokens, a cost in each
+    // provider's unit; per task (parents: their parts), step, coordination, model, agent
+    'GET usage': async (q) => {
+      const st = planOf(q);
+      let config = {};
+      try {
+        config = readConfig(q.root) ?? {};
+      } catch {}
+      const entries = usageEntries(q.root, st, { config });
+      return { usage: summarizeUsage(entries, st), pending: entries.filter((e) => e.pending).length };
     },
     // everything in the plan searched (docs/plans-workspace-design.md, Search): every term
     // of q (words, "phrases", any case). {log: {events, total}, files: [{src, path, label,

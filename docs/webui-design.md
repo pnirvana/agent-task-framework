@@ -347,6 +347,19 @@ the user allows it once) and a count in the tab title, for what appears under NE
 and YOUR TASKS (the same rules as `notify.mjs`, whose descriptions move to `src/`). The
 `[notify] command` keeps working, run by the supervisor.
 
+**Allowance meters** (`adapters/web/quota.mjs`): the top bar shows how much of a
+subscription's allowance is used, so people see it before they hit it. One source so far,
+Copilot: GitHub's own answer to its editors (`api.github.com/copilot_internal/user`,
+undocumented: what VS Code reads), asked by the server with the Copilot login pi or opencode
+saved on the machine (its GitHub token; sent to GitHub only, never to the page), at most
+every 5 minutes; a click asks again. The allowance that counts: premium (AI credits under
+token-based billing) if the plan has one, else chat. Shown "used / limit cr" with a bar
+(yellow from 75 %, red from 90 % or used up), "used cr · pooled" when the seat has no limit
+of its own; the tooltip says the plan, what is left, overage, when it starts again. No
+login, or GitHub refusing: nothing, or "Copilot ?". `[web] quota = false` (Settings):
+not asked. Other subscriptions' windows (Codex's, Claude's 5-hour and weekly) can be more
+sources returning the same meter shape.
+
 ## 8. Changes and diffs
 
 v1 shows the Changes view as the board does (per plan, tasks and their files with line

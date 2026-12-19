@@ -56,6 +56,53 @@ Three columns.
     tasks' time added up, a table of its tasks. Its chips show the whole plan or its last 7 days, 24 h or 3 h. The lanes keep
     the plan's order (nothing sorted by length); live, only open bars grow. Blocked
     stretches recorded before the log said on whom count as on the coordinator.
+  - **Usage** (`$`): what its agents' model calls used. Tokens for every model; a cost where
+    the subscription has one, in its own unit and never added to another: Copilot's AI
+    credits (token-based billing, 1 credit = $0.01; exact where the harness got them from
+    Copilot's response, else ≈ estimated from the tokens at GitHub's list prices: its docs
+    page "Models and pricing for GitHub Copilot", read as markdown once a day by atf-web and by
+    the agents' processes, kept parsed in `~/.local/state/atf/copilot-prices.json`, the copy
+    of the day before kept when a read fails; `ATF_COPILOT_PRICES_URL` another place to read
+    it from, empty never. A call is priced when it goes in the log, at the tier its input
+    size falls in, so a plan keeps what it cost then; the tooltip says the list's day; a
+    model not on the list is a call without a price), dollars where a provider is paid per use (as the
+    harness priced the call), none for a flat subscription (ChatGPT/Codex, Claude: tokens
+    only). `[usage.providers]` in the project's config (`.atf/config.toml`) says how a provider bills where the default is
+    wrong (`anthropic = "subscription"`). Model time: how long the calls took,
+    start to end, added up (pi from a message's start to its end, opencode a step's, Copilot
+    CLI as it says it; calls from before: none, ≈ where some lack it), not how long the task
+    was open (that, and the tokens and cost per model-hour, in its tooltip). Above: the
+    tokens, each unit's total, the model time, the coordination's tokens. Then **Time and
+    cost**, two charts (SVG from the data; a tooltip on each mark): per task its model time
+    across and its cost up (a dot; the dashed line the plan's rate per model-hour: above it,
+    dear for its time; a task priced in another unit is not a dot at 0, it is counted under
+    the title; a click picks the task), and what the plan used over its days in round bins
+    (15 minutes to a week, about 24), agents' work and coordination stacked, each entry
+    spread over the bins its span covers (`plan.mjs` usageSeries, usageScatter). Agents' work
+    blue, coordination orange, checked for colour blindness on the dark surface. Then the
+    plan's tree, each level its parts added up: a part its tasks (`h`/▸ folds it), a task its steps
+    (`l` or ▸; "outside its steps": before the first, or none), a step its models and agents
+    (`l` again), then the task's models and agents. The coordination about a task on a line
+    of its own under it, not added to it (an open part's: about the part itself; folded: its
+    tasks' too). Last the coordination about no task, an agent's calls on no task. Sorted in
+    the plan's order or by cost, tokens or model time, high→low or low→high (the buttons, a
+    column's header, `u` cycles): siblings within their part, a task never out of it; cost in
+    the plan's one unit (AI credits if any call has them, else dollars, else tokens: units
+    never compared). Costs in one colour, the unit in the text; a bar per row: its share of
+    the plan's total in what it is sorted by (the plan's order: the cost). Then per model and
+    per agent (its harness, models, tasks, whose), sorted the same.
+    How it gets there (`src/usage.mjs`): the harness adapters record each call in the plan's
+    `usage/<actor>.jsonl` on this machine (pi from each finished message, its credits from
+    the provider's stream when Copilot sends them; opencode from each step, opencode 2's cost
+    from Copilot: usd = nano-AIU / 1e11; Copilot CLI from its usage records). What an agent
+    used since it last said goes in the plan's log as a `plan.usage` event, per model, in
+    the same transaction as: its step or its task's status changing (by it, or by the
+    coordinator moving its task), with the step that was going on; anything a coordinator
+    writes, about the task that write is about (none: the plan). Its session ending, or an
+    hour without one, writes it too. So a shared plan's log carries everyone's usage: the
+    tab shows the whole plan, plus this machine's calls not in the log yet. `plan.usage`
+    changes no item (no sync conflict) and not the plan's updated time; the cockpit's plan
+    payload leaves it out. Read again when shown, at most every 10 s.
   - **Documents** (`D`): every document of the plan, newest change first, in three groups:
     **plan documents** (its documents folder's and the ones it lists, `listed`), **written
     elsewhere** (what agents wrote outside the code: kept, not plan documents), **only
@@ -126,7 +173,7 @@ Three columns.
 
 - Its server part reads every plan in full (`GET index`: the rows, with what waits for you
   counted as in Needs you; `GET plan`: one plan, its tasks with notes, status changes and
-  artifacts that are not runs; `GET find`: the Search. ripgrep, when installed, lists the
+  artifacts that are not runs; `GET usage`: what its model calls used, from its `plan.usage` events and this machine's calls not in the log yet (`src/usage.mjs`); `GET find`: the Search. ripgrep, when installed, lists the
   plan's folder and keeps the files that hold every word, and takes the log's lines that may
   match; what matches (phrases, every term) and where is found in Node, which reads the
   files itself without rg. Files over 4 MB and binary ones are left out (not the log); 200
@@ -140,7 +187,7 @@ Three columns.
   "▦ In Plans": the plan picked here, the task at the cursor in the Overview (`"opens":
   ["plan"]`, `openPlan`); the details stay docked beside it, else close.
 - Keys (in the workspace only): `j k` the cursor, `l h` unfold / fold, `e` all, `t`
-  Overview / Timeline, `w` the Lanes, `D` the Documents, `/` the Search, `i` filter the plans, `J K` plans, `p` open /
+  Overview / Timeline, `w` the Lanes, `D` the Documents, `$` the Usage (`u` its sort), `/` the Search, `i` filter the plans, `J K` plans, `p` open /
   closed / all.
 
 ## Later, if needed

@@ -15,7 +15,7 @@ import { driverInbox } from '../../src/core.mjs';
 import { loadPlan } from '../../src/store.mjs';
 import { harnessWhere } from '../../src/permissions.mjs';
 import { currentPerson, itemForMe } from '../../src/person.mjs';
-import { attachLive, attachStatus, attachWrites, permissionsVia } from './live.mjs';
+import { attachLive, attachStatus, attachUsage, attachWrites, permissionsVia } from './live.mjs';
 
 const ATF_CLI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../bin/atf.mjs');
 const NODE = process.env.ATF_NODE || 'node';
@@ -51,6 +51,7 @@ export default async function run({ joinSession }) {
     if (agent) {
       attachLive(s, { log });
       attachStatus(s, () => ({ root: process.env.ATF_DIR, plan: process.env.ATF_PLAN, actor: process.env.ATF_ACTOR }));
+      attachUsage(s, () => agent, { log });
     }
     return;
   }
@@ -140,6 +141,7 @@ export default async function run({ joinSession }) {
   perms?.attach(session);
   attachStatus(session, readArm);
   attachWrites(session, readArm, { log }); // what it writes outside the code: recorded on its plan
+  attachUsage(session, () => readArm() && { ...readArm(), role: 'coordinator' }, { log }); // what its model calls cost
   log('joined', session.sessionId, 'arm', armFile);
   // the live view of what its background subagents run (SPEC §14): the plan from the env,
   // else the one `atf wait` armed (a coordinator may create its plan after it started)

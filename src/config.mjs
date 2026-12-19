@@ -27,6 +27,11 @@ protocol = ${PROTOCOL_VERSION}
 # [harness.copilot.models]
 # fast = { model = "gpt-5-mini", thinking = "low", use = "mechanical edits" }
 
+# How a model provider bills, where the default is wrong (Plans › Usage: a cost in its unit).
+# Default: Copilot credits; a call the harness priced, dollars; ChatGPT (openai-codex), none.
+# [usage.providers]
+# anthropic = "subscription"   # credits | usd | subscription (tokens only)
+
 # [hooks] is written by atf-herdr enable-sync / disable-sync
 `;
 

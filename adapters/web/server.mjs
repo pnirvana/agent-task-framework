@@ -77,6 +77,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
+import { quotaSource } from './quota.mjs';
+import { refreshPrices } from '../../src/copilot-prices.mjs';
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { knownRoots, listPlanIds, readEvents, eventsPath, readConfig, initRoot, resolveActor } from '../../src/store.mjs';
@@ -429,7 +431,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
    */
   const LITE = ['id', 'title', 'status', 'rollup_status', 'owner', 'assignee', 'reviewer', 'agent', 'parent', 'depth', 'path', 'children', 'deps', 'waiting_on', 'waiting_via', 'blocked_on', 'blocked_for', 'ready', 'steps', 'percent', 'last_message', 'acceptance', 'priority', 'labels', 'changes_requested', 'created_at', 'started_at', 'updated_at', 'finished_at', 'owner_person', 'reviewer_person', 'blocked_person', 'workspace', 'holder', 'taken', 'team'];
   const RUN_KINDS = new Set(['maven', 'tests', 'pipeline', 'build', 'deploy', 'wait']);
-  const PLAN_DROP = new Set(['tasks', 'actors', 'reviews', 'questions', 'human_input', 'meta', 'session', 'notes', 'permissions']); // permissions: open ones come as attention
+  const PLAN_DROP = new Set(['tasks', 'actors', 'reviews', 'questions', 'human_input', 'meta', 'session', 'notes', 'permissions', 'usage']); // permissions: open ones come as attention; usage: the Plans workspace's (GET usage)
   function slimPlan(root, id) {
     const e = entry(root, id);
     if (!e.slim) {
@@ -1221,11 +1223,19 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     res.on('close', () => reqs.has(id) && (reqs.get(id).state = 'done'));
   }
 
+  // the top bar's meters ([web] quota: on unless false)
+  const quota = quotaSource({ enabled: () => readScope('user').data?.web?.quota !== false });
+  // GitHub's list prices, for the credits Copilot did not count (src/copilot-prices.mjs): read
+  // again once a day; looked at every hour, so a read that failed is tried again
+  refreshPrices().catch(() => {});
+  setInterval(() => refreshPrices().catch(() => {}), 3600e3).unref();
   async function api(req, res, url) {
     const q = Object.fromEntries(url.searchParams);
     const route = `${req.method} ${url.pathname}`;
     if (req.method === 'POST' && !/^application\/json\b/.test(req.headers['content-type'] || '')) return json(res, 415, { error: 'JSON only' });
     if (route === 'GET /api/req') return json(res, 200, { state: reqs.get(q.id)?.state ?? 'unknown' });
+    // the top bar's meters: your subscription's allowance used (quota.mjs)
+    if (route === 'GET /api/quota') return json(res, 200, await quota({ force: q.force === '1' }));
     track(req, res);
     // a workspace's own routes
     const wsr = /^\/api\/ws\/([a-z0-9-]+)\/([\w/.-]+)$/.exec(url.pathname);

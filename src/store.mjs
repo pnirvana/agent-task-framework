@@ -11,6 +11,7 @@ import { fold, PROTOCOL_VERSION, reviewRefusal, parentTransitions } from './core
 import { snapshotDrafts } from './changes.mjs';
 import { currentPerson, NO_PERSON } from './person.mjs';
 import { checkEvents } from './secrets.mjs';
+import { usageDrafts } from './usage.mjs';
 
 export const ROOT_NAME = '.atf';
 
@@ -262,7 +263,11 @@ function transactLocal(root, planId, actor, fn) {
     const events = readEvents(root, planId);
     const state = fold(events);
     // §15: snapshots of the project's repos when a leaf task starts or leaves in_progress
-    const own = fn(state) || [];
+    const own0 = fn(state) || [];
+    // what the agents concerned used since they last said (src/usage.mjs): a worker's on its
+    // step or status change, a coordinator's whenever it writes; marked once written
+    const use = usageDrafts({ root, planId, state, actor, drafts: own0, config: readConfig(root) });
+    const own = [...use.drafts, ...own0];
     // a shared plan's log goes to everyone: its text checked for secrets first (src/secrets.mjs)
     if (own.length && fs.existsSync(path.join(planDir(root, planId), 'remote.json'))) checkEvents(own);
     const drafts = snapshotDrafts({ root, planId, state, drafts: own, cfg: readConfig(root) });
@@ -291,6 +296,7 @@ function transactLocal(root, planId, actor, fn) {
       const snap = path.join(planDir(root, planId), 'state.json');
       fs.writeFileSync(snap + '.tmp', JSON.stringify(next, null, 2));
       fs.renameSync(snap + '.tmp', snap);
+      use.commit();
       return { events: written, state: next };
     }
     return { events: [], state };

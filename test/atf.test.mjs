@@ -26,6 +26,8 @@ process.env.ATF_SESSIOND_SOCKET = TEST_SOCKET;
 process.env.XDG_CONFIG_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-xdg-'));
 // nor your shared clones (~/atf/repos, src/repos.mjs)
 process.env.ATF_REPOS_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-repos-'));
+// nor GitHub's docs (Copilot's list prices, src/copilot-prices.mjs): never read in a test
+process.env.ATF_COPILOT_PRICES_URL = '';
 after(async () => {
   const { call } = await import('../src/sessions.mjs');
   try {
@@ -7322,4 +7324,361 @@ test('atf.proxy: atf-web\'s cookie and authorization never reach the app, its Se
     front.close();
     target.close();
   }
+});
+
+
+// a piece of GitHub's page "Models and pricing for GitHub Copilot", as its markdown is
+const PRICE_PAGE = `## Pricing tables
+
+All prices are **per 1 million tokens**.
+
+### OpenAI
+
+<div class="table-nowrap-first-column" role="region" aria-label="OpenAI model pricing" tabindex="0">
+
+| Model         | Release status | Category    | Tier         | Threshold (input tokens) |  Input | Cached input |    Cache write | Output |
+| ------------- | -------------- | ----------- | ------------ | ------------------------ | -----: | -----------: | -------------: | -----: |
+|               |                |             |              |                          |        |              |                |        |
+| GPT-5.3-Codex | GA             | Powerful    | Default      | Not applicable           |  $1.75 |       $0.175 | Not applicable | $14.00 |
+|               |                |             |              |                          |        |              |                |        |
+| GPT-6 Luna    | GA             | Lightweight | Default      | ≤ 272K                   |  $0.10 |        $0.01 |         $0.125 |  $0.50 |
+|               |                |             |              |                          |        |              |                |        |
+| GPT-6 Luna    | GA             | Lightweight | Long context | > 272K                   |  $0.20 |        $0.02 |          $0.25 |  $0.75 |
+
+</div>
+
+### Microsoft
+
+<div class="table-nowrap-first-column" role="region" aria-label="Microsoft model pricing" tabindex="0">
+
+| Model                                     | Release status | Category    | Input | Cached input | Output |
+| ----------------------------------------- | -------------- | ----------- | ----: | -----------: | -----: |
+| MAI Code 2[^mai-code-2-promo]             | GA             | Powerful    | $0.50 |       $0.025 |  $2.50 |
+
+</div>
+
+### Image generation models
+
+| Model               | Release status | Text input | Cached text input | Image input | Cached image input | Image output |
+| ------------------- | -------------- | ---------- | ----------------- | ----------- | ------------------ | ------------ |
+| GPT Image 3         | GA             | $5.00      | $1.25             | $8.00       | $2.00              | $32.00       |
+
+## Pricing and usage cost considerations for Copilot code review
+
+| Review effort level | Typical range per review | Approximate average per review |
+| ------------------- | ------------------------ | ------------------------------ |
+| Low                 | $0.10 - $0.30            | $0.20                          |
+`;
+
+test('Copilot list prices: GitHub’s page parsed (tiers by input size, no cache-write price, footnotes; not the image or code-review tables), model ids matched to its names, read again once a day, the copy kept when a read fails', async () => {
+  const P = await import('../src/copilot-prices.mjs');
+  const { models } = P.parsePriceList(PRICE_PAGE);
+  assert.deepEqual(Object.keys(models), ['gpt-5-3-codex', 'gpt-6-luna', 'mai-code-2']);
+  assert.deepEqual(models['gpt-6-luna'].tiers, [
+    { max: 272000, input: 0.1, cachedInput: 0.01, cacheWrite: 0.125, output: 0.5 },
+    { over: 272000, input: 0.2, cachedInput: 0.02, cacheWrite: 0.25, output: 0.75 },
+  ]);
+  assert.deepEqual([models['gpt-5-3-codex'].tiers[0].cacheWrite, models['mai-code-2'].name, models['mai-code-2'].provider], [null, 'MAI Code 2', 'Microsoft']);
+  // ids as the harnesses say them
+  const list = { models };
+  for (const id of ['gpt-6-luna', 'GPT-6 Luna', 'copilot/gpt-6-luna', 'gpt-6-luna-2026-05-01', 'gpt-6-luna-preview']) assert.equal(P.priceOf(list, id)?.name, 'GPT-6 Luna', id);
+  assert.equal(P.priceOf(list, 'gpt-5.3-codex')?.name, 'GPT-5.3-Codex');
+  assert.equal(P.priceOf(list, 'gpt-6'), null, 'not a prefix');
+  // a call: its tier by all its input (cached too); a cache write at the input price where none
+  const L = models['gpt-6-luna'];
+  assert.equal(+P.creditsAt(L, { input: 1000, cacheRead: 10000, output: 100 }).toFixed(6), ((1000 * 0.1 + 10000 * 0.01 + 100 * 0.5) / 1e6) * 100);
+  assert.equal(+P.creditsAt(L, { input: 100000, cacheRead: 200000, output: 0 }).toFixed(6), ((100000 * 0.2 + 200000 * 0.02) / 1e6) * 100, 'over 272K: long context');
+  assert.equal(+P.creditsAt(models['gpt-5-3-codex'], { cacheWrite: 1e6 }).toFixed(6), 175, 'no cache-write price: as input');
+  // read once a day; a failed read keeps the copy, tried again after an hour
+  const env = { XDG_STATE_HOME: fs.mkdtempSync(path.join(os.tmpdir(), 'atf-prices-')), ATF_COPILOT_PRICES_URL: 'https://mirror.example/prices.md' };
+  let reads = 0;
+  const ok = async () => (reads++, { ok: true, text: async () => PRICE_PAGE });
+  const fail = async () => (reads++, { ok: false, status: 503 });
+  const t0 = Date.parse('2026-12-18T06:00:00Z');
+  assert.equal(await P.refreshPrices({ env, fetchFn: ok, now: t0 }), 'read');
+  assert.equal(P.loadPrices(env).fetched, '2026-12-18T06:00:00.000Z');
+  assert.equal(await P.refreshPrices({ env, fetchFn: ok, now: t0 + 23 * 3600e3 }), 'fresh');
+  assert.equal(await P.refreshPrices({ env, fetchFn: fail, now: t0 + 25 * 3600e3 }), 'failed');
+  assert.equal(await P.refreshPrices({ env, fetchFn: ok, now: t0 + 25.5 * 3600e3 }), 'failed', 'not again within the hour');
+  assert.equal(reads, 2);
+  assert.deepEqual([P.loadPrices(env).fetched, Object.keys(P.loadPrices(env).models).length], ['2026-12-18T06:00:00.000Z', 3], 'the day before’s copy kept');
+  assert.equal(await P.refreshPrices({ env, fetchFn: async () => ({ ok: true, text: async () => '# moved' }), now: t0 + 27 * 3600e3 }), 'failed', 'a page without its tables: the copy kept');
+  assert.equal(Object.keys(P.loadPrices(env).models).length, 3);
+  assert.equal(await P.refreshPrices({ env, fetchFn: ok, now: t0 + 29 * 3600e3 }), 'read');
+  assert.equal(await P.refreshPrices({ env: { ...env, ATF_COPILOT_PRICES_URL: '' }, fetchFn: ok }), 'off');
+  // a call costs its credits as Copilot counted them; else at the list; a model not on it: no price
+  const U = await import('../src/usage.mjs');
+  const prices = P.loadPrices(env);
+  assert.deepEqual(U.costOf({ provider: 'github-copilot', model: 'gpt-6-luna', credits: 2, input: 1e6 }, { prices }), { unit: 'credits', amount: 2, estimated: false });
+  assert.equal(U.costOf({ provider: 'github-copilot', model: 'gpt-6-luna', credits: null, input: 1e5 }, { prices }).amount, 1);
+  assert.equal(U.costOf({ provider: 'github-copilot', model: 'claude-nope', credits: null, input: 1e6 }, { prices }), null);
+  const pm = U.perModel([{ provider: 'github-copilot', model: 'claude-nope', input: 5, credits: null }], { prices });
+  assert.equal(pm['claude-nope'].unpriced, 1);
+});
+
+test('usage: the harnesses record each call; the plan log gets what an agent used on its step and status changes, a coordinator’s whenever it writes; tokens always, a cost in each provider’s unit', { skip: !nodeStripsTypes && 'needs node >= 23.6 to load the .ts extension' }, async () => {
+  const U = await import('../src/usage.mjs');
+  const { run, dir } = sandbox();
+  const root = path.join(dir, '.atf');
+  run(['add', 'Build']);
+  run(['add', 'Docs']);
+  run(['dispatch', 'T1', '--name', 'w1']);
+  run(['start', 'T1', '--as', 'w1'], { ATF_ACTOR: 'w1', ATF_ROLE: 'subagent' });
+  run(['steps', 'T1', 'Plan', 'Code', '--as', 'w1'], { ATF_ACTOR: 'w1', ATF_ROLE: 'subagent' });
+  const plan = fs.readdirSync(path.join(root, 'plans'))[0];
+  const state = () => JSON.parse(fs.readFileSync(path.join(root, 'plans', plan, 'state.json'), 'utf8'));
+  const xdg = path.join(dir, 'xdg-state');
+  const saved = { ...process.env };
+  const as = (actor, role) => Object.assign(process.env, { ATF_DIR: root, ATF_PLAN: plan, ATF_ACTOR: actor, ATF_ROLE: role, XDG_STATE_HOME: xdg, XDG_CONFIG_HOME: path.join(dir, 'xdg-config') });
+  delete globalThis.__atfLiveLoaded;
+  try {
+    as('w1', 'subagent');
+    // Copilot CLI: its usage record (as in its session log): input counts the cached part too
+    const { copilotUsage, attachUsage } = await import('../adapters/copilot/live.mjs');
+    const rec = { accounting: { usageId: 'u1' }, model: 'gpt-6-luna', provider: { id: 'copilot' }, copilotUsage: { tokenDetails: [{ batchSize: 1e6, costPerBatch: 1e10, tokenCount: 3, tokenType: 'input' }, { batchSize: 1e6, costPerBatch: 1e9, tokenCount: 0, tokenType: 'cache_read' }, { batchSize: 1e6, costPerBatch: 1.25e10, tokenCount: 15500, tokenType: 'cache_write' }, { batchSize: 1e6, costPerBatch: 5e10, tokenCount: 185, tokenType: 'output' }], totalNanoAiu: 203030000 }, cost: 1, inputTokens: 15503, outputTokens: 185, cacheReadTokens: 0, cacheWriteTokens: 15500, reasoningTokens: 165 };
+    const c = copilotUsage(rec);
+    assert.deepEqual([c.tokens.input, c.tokens.cacheWrite, c.tokens.output, c.nanoAiu, c.premium], [3, 15500, 185, 203030000, 1]);
+    const on = {};
+    attachUsage({ on: (t, f) => (on[t] = f) }, () => ({ root, plan, actor: 'w1' }));
+    on['assistant.usage']({ data: rec });
+    on['session.usage_record']({ data: { usage: rec } }); // the same call again, from its log: once
+    assert.equal(U.pendingCalls(root, plan, 'w1').calls.length, 1, 'in its own file, not in the log yet');
+    assert.equal(state().usage.length, 0);
+
+    // its step starts: what it used before goes in the log with it (before its steps)
+    run(['step', 'T1', '1', 'start', '--as', 'w1'], { ATF_ACTOR: 'w1', ATF_ROLE: 'subagent' });
+    let st = state();
+    assert.equal(st.usage.length, 1);
+    assert.deepEqual([st.usage[0].actor, st.usage[0].task, st.usage[0].step, st.usage[0].models['gpt-6-luna'].credits], ['w1', 'T1', null, 0.20303]);
+    assert.equal(U.pendingCalls(root, plan, 'w1').calls.length, 0, 'marked as written');
+
+    // GitHub's list prices as read on this machine (src/copilot-prices.mjs)
+    const P = await import('../src/copilot-prices.mjs');
+    fs.mkdirSync(path.join(xdg, 'atf'), { recursive: true });
+    fs.writeFileSync(path.join(xdg, 'atf', 'copilot-prices.json'), JSON.stringify({ url: P.PRICES_URL, fetched: '2026-12-18T06:00:00.000Z', ...P.parsePriceList(PRICE_PAGE) }));
+    // pi: through Copilot (credits in its stream; one without: estimated at the list prices),
+    // through a flat subscription (ChatGPT: pi's own price is no cost), through an API key
+    const h = {};
+    (await import('../adapters/pi/atf-live.ts')).default({ on: (e, f) => (h[e] = f) });
+    h.message_start({ message: { role: 'assistant' } });
+    h.provider_stream_event({ provider: 'github-copilot', data: { choices: [], copilot_usage: { total_nano_aiu: 5e8 } } });
+    await h.message_end({ message: { role: 'assistant', provider: 'github-copilot', model: 'gpt-6-luna', usage: { input: 100, output: 10, cacheRead: 1000, cacheWrite: 0, cost: { total: 0.5 } } } });
+    h.message_start({ message: { role: 'assistant' } });
+    await h.message_end({ message: { role: 'assistant', provider: 'github-copilot', model: 'gpt-6-luna', usage: { input: 1000, output: 100, cacheRead: 0, cacheWrite: 0 } } });
+    await h.message_end({ message: { role: 'assistant', provider: 'openai-codex', model: 'gpt-6.1-sol', usage: { input: 140, output: 26, cacheRead: 1577, cacheWrite: 0, cost: { total: 0.0007 } } } });
+    await h.message_end({ message: { role: 'assistant', provider: 'anthropic', model: 'claude-opus-5', usage: { input: 2000, output: 300, cacheRead: 0, cacheWrite: 0, cost: { total: 0.042 } } } });
+    await h.message_end({ message: { role: 'assistant', provider: 'github-copilot', model: 'gpt-5.5', usage: { input: 0, output: 0 }, stopReason: 'error' } }); // failed: nothing used
+    await h.message_end({ message: { role: 'user', content: 'hi' } });
+    run(['step', 'T1', '1', 'done', '--as', 'w1'], { ATF_ACTOR: 'w1', ATF_ROLE: 'subagent' });
+    st = state();
+    const s1 = st.usage.at(-1);
+    assert.equal(s1.step, 1, 'step 1 was going on');
+    assert.deepEqual(Object.keys(s1.models).sort(), ['claude-opus-5', 'gpt-6-luna', 'gpt-6.1-sol']);
+    assert.equal(s1.models['gpt-6-luna'].credits, 0.5);
+    assert.equal(+s1.models['gpt-6-luna'].creditsEst.toFixed(6), ((1000 * 0.1 + 100 * 0.5) / 1e6) * 100, 'estimated when written, at the list prices ($ per 1M tokens; 100 credits a dollar)');
+    assert.equal(s1.models['gpt-6-luna'].listed, '2026-12-18', 'of that day');
+    assert.equal(s1.models['gpt-6.1-sol'].usd, undefined, 'a flat subscription: tokens only');
+    assert.equal(s1.models['gpt-6.1-sol'].input, 140);
+    assert.equal(s1.models['claude-opus-5'].usd, 0.042, 'paid per use: dollars');
+
+    // opencode 2: its step events, translated to opencode 1's, then the plugin records them
+    run(['step', 'T1', '2', 'start', '--as', 'w1'], { ATF_ACTOR: 'w1', ATF_ROLE: 'subagent' });
+    const { stepUsage } = await import('../adapters/opencode/atf.mjs');
+    assert.equal(stepUsage({ tokens: {}, cost: { usd: 0.004, source: 'provider' } }, 'github-copilot').nanoAiu, 4e8, 'usd = nano-AIU / 1e11');
+    assert.equal(stepUsage({ tokens: {}, cost: 0 }, 'github-copilot').nanoAiu, undefined, 'opencode 1 without a cost: estimated later');
+    assert.equal(stepUsage({ tokens: {}, cost: 0.02 }, 'openai').usd, 0.02);
+    const { translator } = await import('../adapters/opencode/index.mjs');
+    const { AtfLivePlugin } = await import('../adapters/opencode/atf.mjs');
+    const hooks = await AtfLivePlugin({ directory: dir });
+    const take = translator((type, properties) => hooks.event({ event: { type, properties } }), { subagent: false });
+    take({ type: 'session.step.started', data: { sessionID: 's1', assistantMessageID: 'm1', model: { id: 'claude-sonnet-5', providerID: 'github-copilot' } } });
+    take({ type: 'session.step.ended', data: { sessionID: 's1', assistantMessageID: 'm1', tokens: { input: 458, output: 36, reasoning: 0, cache: { write: 0, read: 31232 } }, cost: { usd: 0.004, source: 'provider' } } });
+    take({ type: 'session.usage.recorded', data: { sessionID: 's1', source: 'title', tokens: { input: 50, output: 5, reasoning: 0, cache: { read: 0, write: 0 } }, cost: { usd: 0.0001, source: 'provider' } } });
+    await new Promise((r) => setTimeout(r, 50));
+    run(['review', 'T1', '-m', 'built', '--as', 'w1'], { ATF_ACTOR: 'w1', ATF_ROLE: 'subagent' });
+    st = state();
+    assert.deepEqual([st.usage.at(-1).step, st.usage.at(-1).models['claude-sonnet-5'].calls, +st.usage.at(-1).models['claude-sonnet-5'].credits.toFixed(4)], [2, 2, 0.41], 'its status change: step 2’s');
+
+    // the coordinator: its calls go in the log whenever it writes, about that write's task
+    as('lead', 'coordinator');
+    U.recordUsage({ harness: 'pi', provider: 'github-copilot', model: 'claude-sonnet-5', tokens: { input: 1800, output: 400, cacheRead: 60000 }, nanoAiu: 3e8 });
+    U.recordUsage({ harness: 'pi', provider: 'github-copilot', model: 'claude-sonnet-5', tokens: { input: 100, output: 10 }, nanoAiu: 1e7 }, { ...process.env, ATF_ACTOR: 'w1' }); // w1 again meanwhile
+    run(['done', 'T1', '-m', 'good']);
+    st = state();
+    const lead = st.usage.find((e) => e.actor === 'lead');
+    assert.deepEqual([lead.role, lead.task, lead.step], ['coordinator', 'T1', null], 'about the task it reviewed');
+    assert.equal(st.usage.at(-1).actor, 'w1', 'its task moved by the coordinator: the worker’s calls go too');
+    U.recordUsage({ harness: 'pi', provider: 'github-copilot', model: 'claude-sonnet-5', tokens: { input: 500, output: 50 }, nanoAiu: 5e7 });
+    run(['plan', 'note', 'next: the docs']);
+    st = state();
+    assert.equal(st.usage.at(-1).actor, 'lead');
+    assert.equal(st.usage.at(-1).task, null, 'a plan note: about no task');
+
+    // the fallback: its session ends
+    as('w2', 'subagent');
+    U.recordUsage({ harness: 'pi', provider: 'openai', model: 'gpt-6', tokens: { input: 10, output: 1 }, usd: 0.001 });
+    const { usageEnd } = await import('../src/usage-flush.mjs');
+    assert.equal(usageEnd(), true);
+    assert.equal(state().usage.at(-1).actor, 'w2');
+    assert.equal(usageEnd(), false, 'nothing left');
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
+
+  // billing: Copilot credits, a priced call usd, a known subscription none; the config says otherwise
+  assert.equal(U.billingOf('github-copilot'), 'credits');
+  assert.equal(U.billingOf('anthropic', { usd: 0.01 }), 'usd');
+  assert.equal(U.billingOf('anthropic'), null);
+  assert.equal(U.billingOf('openai-codex', { usd: 0.01 }), null);
+  assert.equal(U.billingOf('anthropic', { usd: 0.01, providers: { anthropic: 'subscription' } }), null);
+
+  // added up: per task (its agents' work; the coordination about it apart), step, model, agent
+  const st = JSON.parse(fs.readFileSync(path.join(root, 'plans', plan, 'state.json'), 'utf8'));
+  const sum = U.summarizeUsage(U.usageEntries(root, st), st);
+  const t1 = sum.tasks.T1;
+  assert.deepEqual(Object.keys(t1.steps).sort(), ['-', '1', '2'], 'before its steps, step 1, step 2 (and after: none)');
+  assert.equal(t1.steps['1'].calls, 4);
+  assert.equal(t1.agents.w1.calls, 1 + 4 + 2 + 1);
+  assert.equal(sum.coordination.T1.calls, 1, 'the coordinator’s about T1: apart');
+  assert.equal(sum.plan.calls, 1, 'about no task: the coordinator’s plan note');
+  assert.equal(sum.loose.calls, 1, 'w2: an agent on no task, not coordination');
+  assert.equal(+sum.total.usd.toFixed(4), 0.043);
+  assert.equal(sum.models['gpt-6.1-sol'].usd, 0);
+  assert.equal(sum.agents.lead.role, 'coordinator');
+  assert.ok(sum.total.credits > 0 && sum.total.creditsEst > 0);
+  // the cockpit's payload leaves it out (the Plans workspace reads it)
+  assert.match(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../adapters/web/server.mjs'), 'utf8'), /PLAN_DROP = new Set\([^)]*'usage'/);
+});
+
+test('top bar quota: Copilot’s allowance as GitHub tells its editors (a limit, pooled, used up), asked with a harness’s saved login every 5 minutes, the token never in the answer', async () => {
+  const { copilotMeter, quotaSource } = await import('../adapters/web/quota.mjs');
+  // the free plan (token-based billing): no premium allowance, its chat allowance counts
+  const free = { copilot_plan: 'individual', access_type_sku: 'free_limited_copilot', quota_reset_date: '2027-01-01', token_based_billing: true, quota_snapshots: { chat: { entitlement: 200, remaining: 185, quota_remaining: 185, credits_used: 14, percent_remaining: 92.5, unlimited: false, has_quota: true, quota_id: 'chat' }, completions: { entitlement: 2000, remaining: 1998, credits_used: 2, unlimited: false }, premium_interactions: { entitlement: 0, remaining: 0, credits_used: 0, percent_remaining: 0, unlimited: false, has_quota: false, quota_id: 'premium_interactions' } } };
+  let m = copilotMeter(free);
+  assert.deepEqual([m.quota, m.used, m.limit, m.unit, m.exhausted, m.reset], ['chat', 14, 200, 'credits', false, '2027-01-01']);
+  // a Business seat with a budget of its own; one pooled (no limit of its own); one used up
+  const seat = (s) => ({ access_type_sku: 'copilot_business_seat', token_based_billing: true, quota_snapshots: { premium_interactions: { quota_id: 'premium_interactions', ...s }, chat: { unlimited: true } } });
+  m = copilotMeter(seat({ entitlement: 1900, credits_used: 1520, quota_remaining: 380, percent_remaining: 20, unlimited: false, has_quota: true }));
+  assert.deepEqual([m.used, m.limit, m.percentLeft, m.unlimited], [1520, 1900, 20, false]);
+  m = copilotMeter(seat({ unlimited: true, credits_used: 412, has_quota: true }));
+  assert.deepEqual([m.used, m.limit, m.unlimited], [412, null, true]);
+  m = copilotMeter(seat({ entitlement: 1900, remaining: 0, unlimited: false, has_quota: false, overage_permitted: true }));
+  assert.deepEqual([m.used, m.exhausted, m.overage], [1900, true, true], 'no credits_used: what is not left');
+  assert.equal(copilotMeter({}), null);
+
+  // asked with pi's saved login, cached; the token goes to GitHub only
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-quota-'));
+  fs.mkdirSync(path.join(dir, 'pi'));
+  fs.writeFileSync(path.join(dir, 'pi', 'auth.json'), JSON.stringify({ 'github-copilot': { type: 'oauth', refresh: 'ghu_fake123', access: 'tid=1;exp=2' }, openai: { refresh: 'other' } }));
+  const env = { PI_CODING_AGENT_DIR: path.join(dir, 'pi'), XDG_DATA_HOME: path.join(dir, 'data') };
+  const asked = [];
+  const fetchFn = async (url, o) => (asked.push([url, o.headers.Authorization]), { ok: true, json: async () => free });
+  let on = true;
+  const get = quotaSource({ env, fetchFn, enabled: () => on });
+  const a = await get();
+  assert.deepEqual(asked, [['https://api.github.com/copilot_internal/user', 'token ghu_fake123']]);
+  assert.equal(a.meters[0].used, 14);
+  assert.doesNotMatch(JSON.stringify(a), /ghu_|tid=/, 'the page gets the numbers only');
+  await get();
+  assert.equal(asked.length, 1, 'cached for 5 minutes');
+  await get({ force: true });
+  assert.equal(asked.length, 2, 'a click asks again');
+  on = false;
+  assert.deepEqual(await get(), { off: true, meters: [] }, '[web] quota = false: not asked');
+  // no login on this machine: nothing asked; GitHub refusing: said
+  assert.match((await quotaSource({ env: { PI_CODING_AGENT_DIR: path.join(dir, 'none'), XDG_DATA_HOME: path.join(dir, 'none') }, fetchFn })()).none, /no Copilot login/);
+  assert.equal(asked.length, 2);
+  assert.match((await quotaSource({ env, fetchFn: async () => ({ ok: false, status: 401 }) })()).error, /401/);
+});
+
+test('usage rows: model time recorded and added up; a task its steps (each with its models and agents), a part its tasks; sorted within each part by cost (one unit), tokens or model time', async () => {
+  const { usageRecord, perModel, summarizeUsage } = await import('../src/usage.mjs');
+  const { usageRows, usageUnit, usageValue, USAGE_SORTS } = await import('../adapters/web/workspaces/plans/plan.mjs');
+  const { copilotUsage } = await import('../adapters/copilot/live.mjs');
+  assert.equal(usageRecord({ model: 'm', tokens: { input: 1 }, ms: 1234.4 }).ms, 1234);
+  assert.equal('ms' in usageRecord({ model: 'm', tokens: { input: 1 }, ms: null }), false, 'no time: none, not 0');
+  assert.equal(copilotUsage({ model: 'm', inputTokens: 5, outputTokens: 1, duration: 900 }).ms, 900);
+  const pm = perModel([usageRecord({ model: 'a', tokens: { input: 10 }, ms: 1000 }), usageRecord({ model: 'a', tokens: { input: 5 } })]);
+  assert.deepEqual([pm.a.calls, pm.a.ms, pm.a.timed], [2, 1000, 1]);
+
+  // P1 (part) with T1 (steps 1, 2) and T2; T3 on its own
+  const task = (id, o = {}) => ({ id, title: id, parent: null, children: [], status: 'done', ...o });
+  const p = {
+    order: ['P1', 'T1', 'T2', 'T3'],
+    tasks: { P1: task('P1', { children: ['T1', 'T2'] }), T1: task('T1', { parent: 'P1', steps: [{ title: 'a' }, { title: 'b' }] }), T2: task('T2', { parent: 'P1' }), T3: task('T3') },
+  };
+  const m = (model, input, o = {}) => ({ [model]: { provider: 'github-copilot', harness: 'pi', calls: 1, input, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, ...o } });
+  const entries = [
+    { actor: 'w1', role: 'agent', task: 'T1', models: m('luna', 100, { credits: 1, ms: 60e3, timed: 1 }) },
+    { actor: 'w1', role: 'agent', task: 'T1', step: 1, models: m('luna', 200, { credits: 2, ms: 120e3, timed: 1 }) },
+    { actor: 'w2', role: 'agent', task: 'T1', step: 2, models: { ...m('luna', 300, { creditsEst: 3, ms: 30e3, timed: 1 }), ...m('sonnet', 50, { credits: 5, ms: 10e3, timed: 1 }) } },
+    { actor: 'w3', role: 'agent', task: 'T2', models: m('luna', 1000, { credits: 0.5, ms: 600e3, timed: 1 }) },
+    { actor: 'w4', role: 'agent', task: 'T3', models: m('gpt', 400, { usd: 0.4, ms: 5e3, timed: 1 }) },
+    { actor: 'lead', role: 'coordinator', task: 'T2', models: m('sonnet', 70, { credits: 0.7 }) },
+  ];
+  const U = summarizeUsage(entries, p);
+  const t1 = U.tasks.T1;
+  const sum = (o, k) => Object.values(o).reduce((a, x) => a + (x[k] || 0), 0);
+  for (const k of ['calls', 'tokens', 'ms', 'credits', 'creditsEst']) {
+    assert.equal(sum(t1.steps, k), t1[k], `T1's steps add up to it: ${k}`);
+    assert.equal(U.tasks.P1[k], U.tasks.T1[k] + U.tasks.T2[k], `P1 is its tasks: ${k}`);
+  }
+  assert.deepEqual(Object.keys(t1.steps).sort(), ['-', '1', '2'], "'-': outside its steps");
+  assert.deepEqual([t1.steps['2'].models.sonnet.tokens, t1.steps['2'].agents.w2.calls], [50, 2], 'a step: its models and agents');
+  assert.equal(U.tasks.T2.calls, 1, 'coordination not added to the task…');
+  assert.equal(U.coordination.P1.calls, 1, '…but into its part’s coordination');
+  assert.equal(U.total.ms, 825e3);
+
+  assert.equal(usageUnit(U.total), 'credits');
+  assert.equal(usageUnit({ usd: 1 }), 'usd');
+  assert.equal(usageUnit({}), 'tokens');
+  assert.equal(usageValue(U.tasks.T3, 'cost', 'credits'), 0, 'dollars are not credits: never compared');
+  assert.equal(usageValue(t1, 'cost', 'credits'), 11);
+  assert.equal(USAGE_SORTS[0], 'order');
+
+  const ids = (r) => r.rows.filter((x) => x.kind === 'task').map((x) => x.id);
+  assert.deepEqual(ids(usageRows(U, p)), ['P1', 'T1', 'T2', 'T3'], 'the plan’s order, parts open');
+  assert.deepEqual(ids(usageRows(U, p, { sort: 'cost-desc' })), ['P1', 'T1', 'T2', 'T3']);
+  assert.deepEqual(ids(usageRows(U, p, { sort: 'cost-asc' })), ['T3', 'P1', 'T2', 'T1'], 'within each part: a task never leaves its part');
+  assert.deepEqual(ids(usageRows(U, p, { sort: 'time-desc' })), ['P1', 'T2', 'T1', 'T3']);
+  assert.deepEqual(ids(usageRows(U, p, { sort: 'tokens-asc' })), ['T3', 'P1', 'T1', 'T2']);
+  assert.deepEqual(ids(usageRows(U, p, { folded: new Set(['P1']) })), ['P1', 'T3'], 'a folded part: its tasks hidden');
+  const kinds = (r) => r.rows.map((x) => x.kind + (x.n ?? x.name ?? x.id ?? ''));
+  assert.deepEqual(kinds(usageRows(U, p, { open: new Set(['T1', 'T1#2']) })).slice(0, 10),
+    ['taskP1', 'taskT1', 'step-', 'step1', 'step2', 'modelluna', 'modelsonnet', 'agentw2', 'modelluna', 'modelsonnet'], 'an open task: its steps, an open step: its models and agents; then the task’s');
+  assert.ok(kinds(usageRows(U, p)).includes('coordT2'), 'the coordination about a task under it');
+  assert.ok(!kinds(usageRows(U, p)).includes('coordP1'), 'an open part: its tasks’ coordination under them, not again');
+  assert.equal(usageRows(U, p, { folded: new Set(['P1']) }).rows.find((x) => x.kind === 'coord').sum.calls, 1, 'a folded part: all of it');
+});
+
+test('usage over time: each entry spread over the bins its span covers (round sizes, local hours), agents’ work and coordination apart; the scatter: tasks by model time and cost in one unit', async () => {
+  const { usageSeries, usageScatter } = await import('../adapters/web/workspaces/plans/plan.mjs');
+  const { summarizeUsage } = await import('../src/usage.mjs');
+  const h = (n) => new Date(Date.UTC(2026, 11, 18, 0, 0) + n * 3600e3).toISOString();
+  const pt = (from, to, credits, coord = false) => ({ from, to, coord, credits, creditsEst: 0, usd: 0, tokens: 100, ms: 0 });
+  // 0:00-2:00 (2 cr, half in each hour), 2:30 (1 cr, a moment), coordination at 5:00
+  const sr = usageSeries([pt(h(0), h(2), 2), pt(h(2.5), h(2.5), 1), pt(h(5), h(5), 0.5, true)], { unit: 'credits', want: 6, tz: 0 });
+  assert.equal(sr.size, 3600e3, 'about 6 bins over 5 hours: an hour each');
+  assert.equal(sr.bins.length, 6);
+  assert.deepEqual(sr.bins.map((b) => [b.work, b.coord]), [[1, 0], [1, 0], [1, 0], [0, 0], [0, 0], [0, 0.5]]);
+  assert.equal(sr.total, 3.5);
+  assert.equal(usageSeries([pt(h(0), h(0), 1), pt(h(30), h(30), 1)], { unit: 'credits', want: 24, tz: 0 }).size, 2 * 3600e3, 'a longer plan: bigger bins');
+  assert.equal(usageSeries([], {}), null);
+  assert.equal(usageSeries([pt(h(0), h(1), 0)], { unit: 'credits', tz: 0 }).total, 0);
+
+  // a summary carries its entries' spans
+  const U = summarizeUsage([
+    { actor: 'a', role: 'agent', task: 'T1', from: h(0), to: h(1), models: { m: { calls: 2, input: 10, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, credits: 2, ms: 60e3, timed: 2 } } },
+    { actor: 'b', role: 'agent', task: 'T2', from: h(1), to: h(2), models: { m: { calls: 1, input: 10, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, credits: 1, ms: 120e3, timed: 1 } } },
+    { actor: 'c', role: 'agent', task: 'T3', from: h(1), to: h(2), models: { g: { calls: 1, input: 10, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, usd: 0.1, ms: 30e3, timed: 1 } } },
+    { actor: 'lead', role: 'coordinator', from: h(2), to: h(2), models: { m: { calls: 1, input: 5, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, credits: 0.5 } } },
+  ]);
+  assert.deepEqual(U.points.map((x) => [x.coord, x.credits, x.tokens]), [[false, 2, 10], [false, 1, 10], [false, 0, 10], [true, 0.5, 5]]);
+  const p = { order: ['T1', 'T2', 'T3'], tasks: { T1: { children: [] }, T2: { children: [] }, T3: { children: [] } } };
+  const sc = usageScatter(U, p, { unit: 'credits' });
+  assert.deepEqual(sc.dots.map((d) => [d.id, d.ms, d.value]), [['T1', 60e3, 2], ['T2', 120e3, 1]]);
+  assert.equal(sc.other, 1, 'T3 in dollars: not a dot at 0 credits');
+  assert.equal(sc.rate, 3 / 180e3, 'the plan’s rate over its dots');
+  assert.equal(usageScatter(U, p, { unit: 'tokens' }).dots.length, 3);
 });

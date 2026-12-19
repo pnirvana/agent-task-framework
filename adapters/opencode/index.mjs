@@ -8,6 +8,8 @@
 //   shell.created, shell.exited                                  → its output file; its end, exit code
 //   permission.asked / replied (action, resources, save)         → permission, patterns, always
 //   form.created / replied / cancelled                           → as they are (a question in the terminal)
+//   session.step.started / ended (failed), session.usage.recorded → message.updated (its model),
+//                                                                   a step-finish part (tokens, cost)
 //
 // ATF starts opencode with --standalone: a server of its own, with the agent's environment
 // (who it is: ATF_PLAN, ATF_ACTOR). The server all other opencodes of a user share has the
@@ -59,8 +61,26 @@ export function translator(emit, { subagent = process.env.ATF_ROLE !== 'coordina
   };
   const later = () => (clearTimeout(timer), (timer = setTimeout(settle, settleMs)), timer.unref?.());
 
+  // a model call: its message (the model) and its step-finish part (tokens, cost), as opencode 1's
+  const lastModel = new Map(); // session -> its model, for calls of its own (a title, compaction)
+  let steps = 0;
+  const step = (messageID, sessionID, x) => emit('message.part.updated', { part: { id: `${messageID}:${++steps}`, type: 'step-finish', messageID, sessionID, tokens: x.tokens, cost: x.cost } });
+
   return ({ type, data: d = {} }) => {
     switch (type) {
+      case 'session.step.started':
+        lastModel.set(d.sessionID, d.model);
+        emit('message.part.updated', { part: { id: `${d.assistantMessageID}:start`, type: 'step-start', messageID: d.assistantMessageID, sessionID: d.sessionID } }); // its start: model time
+        return emit('message.updated', { info: { id: d.assistantMessageID, role: 'assistant', sessionID: d.sessionID, providerID: d.model?.providerID ?? null, modelID: d.model?.id ?? null } });
+      case 'session.step.ended':
+      case 'session.step.failed':
+        return d.tokens ? step(d.assistantMessageID, d.sessionID, d) : undefined;
+      case 'session.usage.recorded': {
+        const m = lastModel.get(d.sessionID);
+        const id = `${d.sessionID}:${d.source ?? 'usage'}`;
+        emit('message.updated', { info: { id, role: 'assistant', sessionID: d.sessionID, providerID: m?.providerID ?? null, modelID: m?.id ?? null } });
+        return d.tokens ? step(id, d.sessionID, d) : undefined;
+      }
       case 'session.created':
         if (d.parentID) children.add(d.sessionID);
         return emit(type, { info: { id: d.sessionID, parentID: d.parentID } });

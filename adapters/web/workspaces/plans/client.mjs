@@ -4,7 +4,7 @@
 // filter), its timeline (what happened, by day) and a search over all of it (when was X
 // done?); the details docked on the right as an inspector, following the cursor. What
 // changed since you last read a plan is marked in place; nothing moves on its own.
-import { QUIET_MS as QUIET, outcome, changedSince, filterRows, sortRows, keepOrder, partStats, keepTasks, teamItems, timeline, lanes, span, terms, SOURCES, documents, findTasks, docText } from './plan.mjs';
+import { QUIET_MS as QUIET, outcome, changedSince, filterRows, sortRows, keepOrder, partStats, keepTasks, teamItems, timeline, lanes, span, terms, SOURCES, documents, findTasks, docText, usageRows, usageValue, USAGE_SORTS, usageSeries, usageScatter } from './plan.mjs';
 
 function el(tag, props = {}, ...kids) {
   const e = document.createElement(tag);
@@ -95,6 +95,10 @@ export default function mount(host, atf) {
     src: 'all', // the Search's source shown: all | log | docs | written | scratch | runs
     dq: '', // the Documents view's filter (their names, paths)
     dgroup: 'all', // the Documents view's group shown: all | plan | written | mentioned
+    usage: null, // the Usage view's last answer: {key (plan), at, data, rated} | {key, at, error} | {key, loading}
+    uopen: new Set(), // Usage: the tasks whose steps show, the steps (T3#2) whose models and agents
+    ufold: new Set(), // Usage: the parts whose tasks do not show
+    usort: 'order', // Usage: the plan's order, or cost|tokens|time-desc|asc (plan.mjs USAGE_SORTS)
     found: null, // the Search's last answer: {for: plan key|words, plan, q, seq (the plan's then), log, files, counts, by, ms, more} | {…, error}
     finding: null, // the plan key|words asked for and not answered yet
     curKey: null, // the row under the cursor (data-key)
@@ -368,6 +372,7 @@ export default function mount(host, atf) {
       el('button', { role: 'tab', 'aria-selected': String(S.mode === 'time'), title: 'what happened, newest first (t)', onclick: () => setMode('time') }, 'Timeline', el('span', { class: 'n' }, String(tl.length))),
       el('button', { role: 'tab', 'aria-selected': String(S.mode === 'lanes'), title: 'where the time went: each task’s time at work, waiting, blocked, in review, quiet (w)', onclick: () => setMode('lanes') }, 'Lanes'),
       el('button', { role: 'tab', 'aria-selected': String(S.mode === 'docs'), title: 'its documents: what each task wrote, changed, attached or named (D)', onclick: () => setMode('docs') }, 'Documents', el('span', { class: 'n' }, String(docList().length))),
+      el('button', { role: 'tab', 'aria-selected': String(S.mode === 'usage'), title: 'what its agents’ model calls cost: AI credits, tokens, per task and step, model, agent ($)', onclick: () => setMode('usage') }, 'Usage'),
       el('button', { role: 'tab', 'aria-selected': String(S.mode === 'find'), title: 'everything in the plan, its files too, searched (/)', onclick: () => setMode('find') }, 'Search'),
     );
     const n = (f) => (f === 'all' ? p.order.filter((id) => !p.tasks[id].children.length).length : [...keepTasks(p, f, S.doc.me)].filter((id) => !p.tasks[id].children.length).length);
@@ -380,6 +385,7 @@ export default function mount(host, atf) {
       const G = [['all', 'All', 'every document'], ['plan', 'Plan documents', 'its documents folder and the ones it lists'], ['written', 'Written elsewhere', 'what agents wrote outside the code: kept, not plan documents'], ['mentioned', 'Only named', 'files of the project named in what was said, not plan documents']];
       return void chips.replaceChildren(...G.filter(([g]) => g === 'all' || all.some((d) => d.group === g)).map(([g, label, title]) => el('button', { class: S.dgroup === g ? 'on' : null, title, onclick: () => ((S.dgroup = g), (S.curKey = null), redrawDoc(), drawInfo(r, p, project)) }, label, el('span', { class: 'n' }, String(g === 'all' ? all.length : all.filter((d) => d.group === g).length)))));
     }
+    if (S.mode === 'usage') return void chips.replaceChildren();
     if (S.mode === 'lanes') return void chips.replaceChildren(...RANGES.map(([k, label, title]) => el('button', { class: S.range === k ? 'on' : null, title, onclick: () => ((S.range = k), localStorage.setItem(LAYOUT('range'), k), redrawDoc(), drawInfo(r, p, project)) }, label)));
     chips.replaceChildren(...(S.mode === 'tree' ? FILTERS.map(([f, label, title]) => el('button', { class: S.filter === f ? 'on' : null, title, onclick: () => ((S.filter = f), redrawDoc(), drawInfo(r, p, project)) }, label, el('span', { class: 'n' }, String(n(f))))) : []));
   }
@@ -416,12 +422,12 @@ export default function mount(host, atf) {
       kids = findOf(p);
     } else {
       findSig = null;
-      kids = S.mode === 'time' ? timeOf(p, timeline(p), ch) : S.mode === 'lanes' ? lanesOf(p) : S.mode === 'docs' ? docsView(p) : treeOf(r, p, ch);
+      kids = S.mode === 'time' ? timeOf(p, timeline(p), ch) : S.mode === 'lanes' ? lanesOf(p) : S.mode === 'docs' ? docsView(p) : S.mode === 'usage' ? usageOf(r, p) : treeOf(r, p, ch);
     }
     body.replaceChildren(...kids);
     markShown();
     if (S.curKey) body.querySelector(`[data-key="${CSS.escape(S.curKey)}"]`)?.classList.add('cur');
-    chips.style.display = S.mode === 'time' ? 'none' : '';
+    chips.style.display = S.mode === 'time' || S.mode === 'usage' ? 'none' : '';
     q2.style.display = S.mode === 'find' ? '' : 'none';
     dq.style.display = S.mode === 'docs' ? '' : 'none';
     main.classList.toggle('finding', S.mode === 'find');
@@ -678,6 +684,284 @@ export default function mount(host, atf) {
   const TICKS = [60e3, 5 * 60e3, 15 * 60e3, 30 * 60e3, 3600e3, 3 * 3600e3, 6 * 3600e3, 12 * 3600e3, 86400e3, 2 * 86400e3, 7 * 86400e3, 14 * 86400e3, 30 * 86400e3];
   const hm = (t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   const at = (t) => new Date(t).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  // ---- Usage: what its agents' model calls used (src/usage.mjs, GET usage): tokens always;
+  // a cost in each provider's own unit (Copilot's AI credits, ≈ estimated; dollars where paid
+  // per use), never added to each other; per task and step, the coordination about each task
+  // apart, per model, per agent. Read again when shown and the plan redraws, at most every 10 s
+  const fmtC = (n) => (n >= 100 ? Math.round(n).toLocaleString() : n >= 10 ? n.toFixed(1) : n >= 0.01 || !n ? n.toFixed(2) : '<0.01');
+  const fmtT = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(n >= 1e4 ? 0 : 1)}k` : String(n));
+  const dollars = (d) => (d >= 0.01 || !d ? `$${d.toFixed(2)}` : d >= 0.001 ? `$${d.toFixed(3)}` : '<$0.001');
+  const creditsOf = (s) => (s.credits || 0) + (s.creditsEst || 0);
+  const unlisted = (s) => {
+    const ms = Object.entries(s.models ?? {}).filter(([, m]) => m.unpriced).map(([k]) => k);
+    return ms.length ? `: ${ms.join(', ')}` : '';
+  };
+  /** Its cost, each unit apart: "≈4.1 cr · $0.02"; — when it has none (tokens only). */
+  function costEl(s, pre = null) {
+    if (!s?.calls) return '';
+    const cr = creditsOf(s);
+    const parts = [];
+    const tip = [];
+    if (cr) {
+      parts.push(el('span', { class: 'cr' }, `${s.creditsEst ? '≈' : ''}${fmtC(cr)} cr`));
+      tip.push(`${cr.toFixed(2)} AI credits (${dollars(cr / 100)})${s.creditsEst ? `, ${s.credits ? `${fmtC(s.creditsEst)} of it ` : ''}estimated from the tokens at GitHub’s list prices${s.listed ? ` of ${new Date(s.listed).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })}` : ''}` : ', as Copilot counted them'}`);
+    }
+    if (s.usd) parts.push(el('span', { class: 'usd' }, dollars(s.usd))), tip.push(`${dollars(s.usd)} as the harness priced the calls (paid per use)`);
+    if (s.unpriced) tip.push(`${s.unpriced} call${s.unpriced > 1 ? 's' : ''} of a paid provider without a price (a model not on GitHub’s price list${unlisted(s)})`);
+    if (!parts.length) return el('span', { class: 'dim', title: s.unpriced ? tip.join('\n') : 'a flat subscription (or a provider without a price): tokens only' }, '—');
+    if (pre) parts[0].prepend(pre); // Σ: with the first amount, on its line
+    return el('span', { title: tip.join('\n') }, ...parts.flatMap((x, k) => (k ? [el('span', { class: 'dim' }, ' · '), x] : [x])), s.unpriced ? el('sup', {}, '+') : '');
+  }
+  const tokensEl = (s) => (s?.calls ? el('span', { title: `input ${s.input.toLocaleString()} · output ${s.output.toLocaleString()} · cache read ${s.cacheRead.toLocaleString()} · cache write ${s.cacheWrite.toLocaleString()}${s.reasoning ? ` · of the output reasoning ${s.reasoning.toLocaleString()}` : ''}` }, fmtT(s.tokens)) : '');
+  const byUse = (o) => Object.entries(o ?? {}).sort((a, b) => b[1].tokens - a[1].tokens);
+  function loadUsage(r) {
+    const key = r.key;
+    const u = S.usage?.key === key ? S.usage : null;
+    if (u && (u.loading || Date.now() - u.at < 10e3)) return;
+    S.usage = { ...(u ?? {}), key, loading: true, at: Date.now() };
+    atf.fetch(`usage?root=${encodeURIComponent(r.root)}&id=${encodeURIComponent(r.id)}`).then(
+      (got) => S.usage?.key === key && ((S.usage = { key, at: Date.now(), data: got.usage, pending: got.pending }), S.mode === 'usage' && redrawDoc()),
+      (e) => S.usage?.key === key && ((S.usage = { key, at: Date.now(), error: e.message }), S.mode === 'usage' && redrawDoc()),
+    );
+  }
+  function toggleSteps(id) {
+    S.uopen.has(id) ? S.uopen.delete(id) : S.uopen.add(id);
+    redrawDoc();
+  }
+  function toggleUPart(id) {
+    S.ufold.has(id) ? S.ufold.delete(id) : S.ufold.add(id);
+    redrawDoc();
+  }
+  const SORT_LABEL = { order: 'Task order', cost: 'Cost', tokens: 'Tokens', time: 'Model time' };
+  /** Sort the Usage view: by `by` (null: the plan's order), high→low first, again: low→high, again: the plan's order. */
+  function setUSort(by) {
+    const [b, d] = S.usort.split('-');
+    S.usort = !by ? 'order' : b !== by ? `${by}-desc` : d === 'desc' ? `${by}-asc` : 'order';
+    redrawDoc();
+  }
+  const cycleUSort = () => ((S.usort = USAGE_SORTS[(USAGE_SORTS.indexOf(S.usort) + 1) % USAGE_SORTS.length]), redrawDoc());
+  const UNIT_NAME = { credits: 'AI credits', usd: 'dollars', tokens: 'tokens' };
+  /** Model time: "12 min", ≈ when some calls did not say theirs; — none did. */
+  const timeEl = (s, t = null) => {
+    if (!s?.calls) return '';
+    if (!s.timed) return el('span', { class: 'dim', title: 'no call said how long it took (recorded before ATF measured it)' }, '—');
+    const hours = s.ms / 3600e3;
+    const cr = creditsOf(s);
+    const tip = [
+      `model time: ${span(s.ms)}, the calls’ own time added up (start to end of each)${s.timed < s.calls ? `; ${s.calls - s.timed} of ${s.calls} calls did not say theirs` : ''}`,
+      hours > 0 ? `per model-hour: ${fmtT(Math.round(s.tokens / hours))} tokens${cr ? ` · ${fmtC(cr / hours)} cr` : ''}${s.usd ? ` · ${dollars(s.usd / hours)}` : ''}` : '',
+      t?.started_at ? `the task: ${span((t.finished_at ? Date.parse(t.finished_at) : Date.now()) - Date.parse(t.started_at))} from started to ${t.finished_at ? t.status : 'now'} (elapsed, not model time)` : '',
+    ].filter(Boolean);
+    return el('span', { title: tip.join('\n') }, `${s.timed < s.calls ? '≈' : ''}${span(s.ms)}`);
+  };
+  // ---- Usage › Time and cost: model time against cost per task (a dot each), and what the
+  // plan used over its days (agents' work and coordination, stacked). SVG drawn from the data;
+  // colours: agents' work blue, coordination orange (validated for colour blindness on the
+  // dark surface); text in the text colours; a tooltip on every mark; a click picks the task
+  const SVGNS = 'http://www.w3.org/2000/svg';
+  const svg = (tag, attrs = {}, ...kids) => {
+    const n = document.createElementNS(SVGNS, tag);
+    for (const [k, v] of Object.entries(attrs)) if (v != null && v !== false) n.setAttribute(k, v);
+    for (const k of kids.flat()) if (k != null && k !== '') n.append(typeof k === 'string' ? document.createTextNode(k) : k);
+    return n;
+  };
+  const tipOf = (text) => svg('title', {}, text);
+  /** A round step for about `n` gridlines up to `max`. */
+  const niceStep = (max, n = 3) => {
+    const raw = max / n || 1;
+    const p = 10 ** Math.floor(Math.log10(raw));
+    return [1, 2, 2.5, 5, 10].map((m) => m * p).find((s) => s >= raw) ?? raw;
+  };
+  const TIME_STEPS = [5e3, 10e3, 30e3, 60e3, 2 * 60e3, 5 * 60e3, 10 * 60e3, 15 * 60e3, 30 * 60e3, 3600e3, 2 * 3600e3, 6 * 3600e3];
+  const valueText = (v, unit) => (unit === 'credits' ? `${fmtC(v)} cr` : unit === 'usd' ? dollars(v) : `${fmtT(Math.round(v))} tokens`);
+  const unitShort = (unit) => (unit === 'credits' ? 'cr' : unit === 'usd' ? '$' : 'tokens');
+  function scatterChart(U, p, unit) {
+    const { dots, rate, other } = usageScatter(U, p, { unit });
+    if (dots.length < 2) return null;
+    const W = 460, H = 230, L = 52, R = 14, T = 14, B = 30;
+    const pw = W - L - R, ph = H - T - B;
+    const xMax = Math.max(...dots.map((d) => d.ms)) * 1.08 || 1;
+    const yMax = Math.max(...dots.map((d) => d.value)) * 1.12 || 1;
+    const x = (v) => L + (v / xMax) * pw;
+    const y = (v) => T + ph - (v / yMax) * ph;
+    const g = [];
+    const ys = niceStep(yMax);
+    for (let v = 0; v <= yMax; v += ys) g.push(svg('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), class: 'grid' }), svg('text', { x: L - 6, y: y(v) + 4, class: 'ax', 'text-anchor': 'end' }, unit === 'tokens' ? fmtT(v) : unit === 'usd' ? `$${+v.toFixed(2)}` : String(+v.toFixed(2))));
+    const xs = TIME_STEPS.find((s) => xMax / s <= 5) ?? 3600e3;
+    for (let v = 0; v <= xMax; v += xs) g.push(svg('text', { x: x(v), y: H - 10, class: 'ax', 'text-anchor': v ? 'middle' : 'start' }, v ? span(v) : '0'));
+    g.push(svg('line', { x1: L, x2: W - R, y1: T + ph, y2: T + ph, class: 'base' }));
+    // the plan's rate: a task above the line used more for its model time than the plan does
+    if (rate > 0) {
+      const xe = Math.min(xMax, yMax / rate);
+      const perH = rate * 3600e3;
+      g.push(svg('line', { x1: x(0), y1: y(0), x2: x(xe), y2: y(rate * xe), class: 'rate' }, tipOf(`the plan’s rate: ${valueText(perH, unit)} per model-hour. Above the line: more for its time than the plan; below: less`)));
+      g.push(svg('text', { x: x(xe) + (xe < xMax ? 6 : -4), y: y(rate * xe) + (xe < xMax ? 10 : -6), class: 'ax rl', 'text-anchor': xe < xMax ? 'start' : 'end' }, `plan: ${valueText(perH, unit)}/h`));
+    }
+    // the dots: labelled where few, else the ones that stand out; a label too near one already
+    // placed: none (its tooltip has it)
+    const cur = S.curKey?.startsWith('t-') ? S.curKey.slice(2) : null;
+    const want = dots.length <= 10 ? dots : [...[...dots].sort((a, b) => b.value - a.value).slice(0, 5), ...[...dots].sort((a, b) => b.ms - a.ms).slice(0, 3)];
+    const placed = [];
+    const shown = new Set();
+    for (const d of [...dots.filter((q) => q.id === cur), ...want]) {
+      const px = x(d.ms), py = y(d.value);
+      if (shown.has(d.id) || placed.some((q) => Math.abs(q[0] - px) < 34 && Math.abs(q[1] - py) < 13)) continue;
+      placed.push([px, py]);
+      shown.add(d.id);
+    }
+    for (const d of dots) {
+      const t = p.tasks[d.id];
+      const tip = `${d.id} ${t?.title ?? ''}\n${valueText(d.value, unit)} in ${span(d.ms)} model time${d.timed < d.calls ? ` (${d.calls - d.timed} of ${d.calls} calls without a time)` : ''}\n${fmtT(d.tokens)} tokens · ${d.calls} calls${d.ms ? `\n${valueText((d.value / d.ms) * 3600e3, unit)} per model-hour` : ''}`;
+      g.push(svg('g', { class: `dot${d.id === cur ? ' on' : ''}`, onclick: null },
+        svg('circle', { cx: x(d.ms), cy: y(d.value), r: d.id === cur ? 7 : 5, class: 'mk' }),
+        shown.has(d.id) || d.id === cur ? svg('text', { x: x(d.ms) + 9, y: y(d.value) + 4, class: 'lb' }, d.id) : null,
+        svg('circle', { cx: x(d.ms), cy: y(d.value), r: 12, class: 'hit' }, tipOf(tip))));
+      g.at(-1).addEventListener('click', () => pickRow(`t-${d.id}`));
+    }
+    return el('div', { class: 'px-uchart' },
+      el('h4', {}, `Model time and ${unit === 'tokens' ? 'tokens' : 'cost'} per task`, el('span', { class: 'dim' }, ` · ${unit === 'tokens' ? 'tokens' : UNIT_NAME[unit]} up, model time across · a click picks it${other ? ` · ${other} task${other === 1 ? '' : 's'} priced otherwise (dollars, a subscription) not shown` : ''}`)),
+      svg('svg', { viewBox: `0 0 ${W} ${H}`, class: 'px-usvg', role: 'img', 'aria-label': `the tasks’ model time against their ${unit === 'tokens' ? 'tokens' : 'cost'}` }, g));
+  }
+  function timeChart(U, unit) {
+    const sr = usageSeries(U.points, { by: 'cost', unit });
+    if (!sr || sr.bins.length < 2) return null;
+    const W = 460, H = 236, L = 52, R = 14, T = 14, B = 36;
+    const pw = W - L - R, ph = H - T - B;
+    const n = sr.bins.length;
+    const yMax = Math.max(...sr.bins.map((b) => b.work + b.coord)) * 1.1 || 1;
+    const y = (v) => T + ph - (v / yMax) * ph;
+    const bw = pw / n;
+    const g = [];
+    const ys = niceStep(yMax);
+    for (let v = 0; v <= yMax; v += ys) g.push(svg('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), class: 'grid' }), svg('text', { x: L - 6, y: y(v) + 4, class: 'ax', 'text-anchor': 'end' }, unit === 'tokens' ? fmtT(v) : unit === 'usd' ? `$${+v.toFixed(2)}` : String(+v.toFixed(2))));
+    g.push(svg('line', { x1: L, x2: W - R, y1: T + ph, y2: T + ph, class: 'base' }));
+    const day = sr.size >= 86400e3;
+    const lbl = (t) => (day ? new Date(t).toLocaleDateString([], { day: 'numeric', month: 'short' }) : hm(t));
+    const every = Math.max(1, Math.ceil(n / 6));
+    let sum = 0;
+    let lastDay = null;
+    sr.bins.forEach((b, i) => {
+      const x0 = L + i * bw + 1;
+      const w = Math.max(1, bw - 2); // a 2px gap between bars
+      sum += b.work + b.coord;
+      const tip = `${at(b.t)} – ${sr.size >= 86400e3 ? at(b.t + sr.size) : hm(b.t + sr.size)}\nagents’ work ${valueText(b.work, unit)} · coordination ${valueText(b.coord, unit)}\nso far ${valueText(sum, unit)} of ${valueText(sr.total, unit)}`;
+      const hw = b.work ? Math.max(1, (b.work / yMax) * ph) : 0;
+      const hc = b.coord ? Math.max(1, (b.coord / yMax) * ph) : 0;
+      const parts = [];
+      if (hw) parts.push(svg('rect', { x: x0, y: T + ph - hw, width: w, height: hw, rx: Math.min(2, w / 2), class: 'work' }));
+      if (hc) parts.push(svg('rect', { x: x0, y: T + ph - hw - (hw ? 2 : 0) - hc, width: w, height: hc, rx: Math.min(2, w / 2), class: 'coord' })); // 2px apart
+      g.push(svg('g', {}, parts, svg('rect', { x: L + i * bw, y: T, width: bw, height: ph, class: 'hit' }, tipOf(tip))));
+      // a time; under it the day where it starts (the first, and on a new day)
+      if (i % every === 0) {
+        const d = new Date(b.t).toDateString();
+        const newDay = !day && d !== lastDay;
+        lastDay = d;
+        g.push(svg('text', { x: x0 + w / 2, y: H - 16, class: 'ax', 'text-anchor': 'middle' }, lbl(b.t), newDay ? svg('tspan', { x: x0 + w / 2, dy: 12, class: 'dd' }, new Date(b.t).toLocaleDateString([], { day: 'numeric', month: 'short' })) : null));
+      }
+    });
+    const per = { [15 * 60e3]: '15 minutes', [30 * 60e3]: '30 minutes', [3600e3]: 'hour', [2 * 3600e3]: '2 hours', [3 * 3600e3]: '3 hours', [6 * 3600e3]: '6 hours', [12 * 3600e3]: '12 hours', [86400e3]: 'day', [2 * 86400e3]: '2 days', [7 * 86400e3]: 'week' }[sr.size];
+    return el('div', { class: 'px-uchart' },
+      el('h4', {}, `${unit === 'tokens' ? 'Tokens' : UNIT_NAME[unit][0].toUpperCase() + UNIT_NAME[unit].slice(1)} per ${per}`, el('span', { class: 'dim' }, ` · ${valueText(sr.total, unit)} in all`)),
+      el('div', { class: 'px-uleg' }, el('span', {}, el('i', { class: 'work' }), 'agents’ work'), el('span', {}, el('i', { class: 'coord' }), 'coordination')),
+      svg('svg', { viewBox: `0 0 ${W} ${H}`, class: 'px-usvg', role: 'img', 'aria-label': `what the plan used per ${per}` }, g));
+  }
+  function usageOf(r, p) {
+    loadUsage(r);
+    const u = S.usage?.key === r.key ? S.usage : null;
+    if (!u?.data) return [el('div', { class: 'px-empty' }, u?.error ? `The usage could not be read: ${u.error}` : 'Reading the usage…')];
+    const U = u.data;
+    const T = U.total;
+    if (!T.calls)
+      return [el('div', { class: 'px-empty' }, 'No model calls recorded for this plan yet.', el('div', { class: 'dim px-unote' }, 'The agents ATF starts (pi, opencode, Copilot CLI) record each call: its tokens, how long it took, and a cost where the subscription has one. Runs from before were not recorded.'))];
+    const { unit, by, dir, rows } = usageRows(U, p, { sort: S.usort, open: S.uopen, folded: S.ufold });
+    // the share bar: of the plan's total, in what it is sorted by (the plan's order: the cost)
+    const shareBy = by ?? 'cost';
+    const whole = usageValue(T, shareBy, unit) || 1;
+    const shareName = shareBy === 'cost' ? UNIT_NAME[unit] : shareBy === 'time' ? 'model time' : 'tokens';
+    const cell = (cls, ...k) => el('span', { class: cls }, ...k);
+    const sortHd = (key, label) => {
+      const on = by === key;
+      return el('span', { class: `num sh${on ? ' on' : ''}`, title: `sort by ${key === 'time' ? 'model time' : label.toLowerCase()}${key === 'cost' ? ` (in ${UNIT_NAME[unit]})` : ''}: high→low, again low→high, again the plan’s order (u cycles)`, onclick: () => setUSort(key) }, label, on ? (dir === 'desc' ? ' ↓' : ' ↑') : '');
+    };
+    const head = (first, last) => el('div', { class: 'px-urow hd' }, cell('id'), cell('tt', first), sortHd('tokens', 'Tokens'), sortHd('cost', 'Cost'), sortHd('time', 'Time'), cell('num', 'Calls'), cell('bar', ''), cell('who', last));
+    const bar = (s) => {
+      const v = usageValue(s, shareBy, unit);
+      if (!v) return cell('bar');
+      const pc = (v / whole) * 100;
+      return el('span', { class: 'bar', title: `${pc < 1 ? '<1' : Math.round(pc)}% of the plan’s ${shareName}` }, el('i', { style: { width: `${Math.max(1, Math.min(100, pc)).toFixed(1)}%` } }));
+    };
+    const sig = (x) => (x ? [el('span', { class: 'sig' }, 'Σ '), x] : x); // a part's: its tasks added up
+    const line = (s, what, t, sum = false) => [cell('num', ...[tokensEl(s)].flatMap((x) => (sum ? sig(x) : [x]))), cell('num cost', costEl(s, sum ? el('span', { class: 'sig' }, 'Σ ') : null)), cell('num', ...[timeEl(s, t)].flatMap((x) => (sum ? sig(x) : [x]))), cell('num dim', String(s.calls)), bar(s), cell('who dim', what)];
+    // the guides: a line down from each part through its tasks (where a row is, which part it is in)
+    const guides = (depth) => (depth > 0 ? { backgroundImage: Array(depth).fill('linear-gradient(var(--surface2), var(--surface2))').join(', '), backgroundRepeat: 'no-repeat', backgroundSize: '1px 100%', backgroundPosition: Array.from({ length: depth }, (_, l) => `${13 + l * 14}px 0`).join(', ') } : {});
+    const none = () => [cell('num dim', '—'), cell('num'), cell('num'), cell('num'), cell('bar'), cell('who')];
+    const out = [];
+    const span0 = U.first && U.last ? `${at(Date.parse(U.first))} → ${at(Date.parse(U.last))}` : '';
+    out.push(el('div', { class: 'px-day px-sect' }, 'What it used ', el('span', { class: 'n' }, `${T.calls} model call${T.calls === 1 ? '' : 's'} · ${span0}`)));
+    const big = (label, v, sub) => el('div', { class: 'px-ubig' }, el('h4', {}, label), el('div', { class: 'v' }, v), el('div', { class: 'dim' }, sub));
+    const cr = creditsOf(T);
+    const coordAll = Object.entries(U.coordination).reduce((a, [id, x]) => (p.tasks[id]?.parent ? a : a + x.tokens), 0) + U.plan.tokens; // a part's: in its parent's already
+    out.push(el('div', { class: 'px-ubigs' },
+      big('Tokens', tokensEl(T), `${fmtT(T.input)} in · ${fmtT(T.output)} out · ${fmtT(T.cacheRead)} cache read`),
+      cr ? big('AI credits', `${T.creditsEst ? '≈' : ''}${fmtC(cr)}`, `${dollars(cr / 100)} · Copilot${T.creditsEst ? ` · ≈${fmtC(T.creditsEst)} estimated` : ''}`) : '',
+      T.usd ? big('Paid per use', dollars(T.usd), 'as the harnesses priced the calls') : '',
+      T.timed ? big('Model time', timeEl(T), T.timed < T.calls ? `${T.calls - T.timed} calls without a time` : 'the calls’ own time, added up') : '',
+      coordAll ? big('Coordination', fmtT(coordAll), 'tokens: the coordinators’, about the tasks and the plan') : ''));
+
+    // time and cost: per task, and over the plan's days (where there is enough to draw)
+    const sc = scatterChart(U, p, unit);
+    const tc = timeChart(U, unit);
+    if (sc || tc) out.push(el('div', { class: 'px-day px-sect' }, 'Time and cost'), el('div', { class: 'px-ucharts' }, sc ?? '', tc ?? ''));
+
+    // per task: the plan's tree, each level its parts added up
+    out.push(el('div', { class: 'px-usort' }, el('span', { class: 'dim' }, 'Sort '),
+      ...['order', 'cost', 'tokens', 'time'].map((k) => {
+        const on = k === 'order' ? !by : by === k;
+        return el('button', { class: on ? 'on' : '', title: k === 'order' ? 'as the plan orders its tasks' : `high→low, again low→high${k === 'cost' ? ` (in ${UNIT_NAME[unit]}: other units are not compared)` : ''} · u cycles`, onclick: () => setUSort(k === 'order' ? null : k) }, SORT_LABEL[k], on && k !== 'order' ? (dir === 'desc' ? ' ↓' : ' ↑') : '');
+      }),
+      el('span', { class: 'dim n' }, by ? ' · within each part' : '')));
+    out.push(el('div', { class: 'px-day px-sect' }, 'Per task ', el('span', { class: 'n' }, 'Σ a part: its tasks added up · a task: its steps added up · the coordination about it apart, not added')), head('Task', 'Models · agents'));
+    for (const row of rows) {
+      const pad = { paddingLeft: `${row.depth * 14}px` };
+      const t = row.id ? p.tasks[row.id] : null;
+      const s = row.sum;
+      if (row.kind === 'task') {
+        const id = row.id;
+        const what = !s ? '' : row.parent ? `Σ of ${t.children.join(' + ')}` : [byUse(s.models).map(([k]) => k).join(', '), byUse(s.agents).map(([k]) => k).join(', ')].filter(Boolean).join(' · ');
+        const can = row.parent || s;
+        const tw = !can ? cell('tw') : el('span', { class: 'tw', title: row.parent ? 'its tasks (l, h)' : 'its steps, models and agents (l, h)', onclick: (e) => (e.stopPropagation(), row.parent ? toggleUPart(id) : toggleSteps(id)) }, row.open ? '▾' : '▸');
+        out.push(el('div', { class: `px-urow t${row.parent ? ' parent' : ''}`, style: guides(row.depth), title: row.parent ? `${id}: its tasks added up (${t.children.join(', ')}); its own agents’ work: none. The coordination about it: apart` : '', 'data-key': `t-${id}`, 'data-pick': id, onclick: () => pickRow(`t-${id}`) },
+          el('span', { class: 'id mono', style: pad }, tw, id), cell('tt', t.title), ...(s ? line(s, what, row.parent ? null : t, row.parent) : none())));
+      } else if (row.kind === 'coord') {
+        out.push(el('div', { class: 'px-urow sub co', style: guides(row.depth) }, cell('id'), cell('tt', el('span', { style: pad }, '↳ coordination about it')), ...line(s, '')));
+      } else if (row.kind === 'step') {
+        const k = `${row.id}#${row.n}`;
+        const label = row.n === '-' ? (t.steps?.length ? 'outside its steps' : 'its work (no steps)') : `step ${row.n} · ${t.steps?.[row.n - 1]?.title ?? ''}`;
+        const tw = el('span', { class: 'tw', title: 'its models and agents', onclick: (e) => (e.stopPropagation(), toggleSteps(k)) }, row.open ? '▾' : '▸');
+        out.push(el('div', { class: 'px-urow sub st', style: guides(row.depth), onclick: () => toggleSteps(k) }, cell('id'), cell('tt', el('span', { style: pad }, tw, label)), ...line(s, Object.keys(s.models ?? {}).join(', '))));
+      } else if (row.kind === 'model' || row.kind === 'agent') {
+        out.push(el('div', { class: 'px-urow sub', style: guides(row.depth) }, cell('id'), cell('tt', el('span', { style: pad }, el('span', { class: 'dim' }, `${row.kind} `), row.name)), ...line(s, row.kind === 'agent' ? (s.harness ?? '') : '')));
+      } else {
+        out.push(el('div', { class: 'px-urow t none' }, cell('id'), cell('tt dim', row.kind === 'plan' ? 'the plan: coordination about no task' : 'agents, on no task (none started)'), ...line(s, '')));
+      }
+    }
+    if (!rows.length) out.push(el('div', { class: 'dim px-unote' }, 'None on a task.'));
+
+    const val = (x) => usageValue(x, by ?? 'tokens', unit);
+    const ranked = (o) => Object.entries(o ?? {}).sort((a, b) => (by && dir === 'asc' ? 1 : -1) * (val(a[1]) - val(b[1])));
+    out.push(el('div', { class: 'px-day px-sect' }, 'Per model'), head('Model', 'Provider'));
+    for (const [m, x] of ranked(U.models)) out.push(el('div', { class: 'px-urow' }, cell('id'), cell('tt', m), ...line(x, x.provider ?? '')));
+    out.push(el('div', { class: 'px-day px-sect' }, 'Per agent'), head('Agent', 'Harness · models · tasks'));
+    for (const [a, x] of ranked(U.agents))
+      out.push(el('div', { class: 'px-urow' }, cell('id'), cell('tt', a, x.role === 'coordinator' ? el('span', { class: 'dim' }, ' coordinator') : '', x.person && x.person !== S.doc.me ? el('span', { class: 'dim', title: x.person }, ` · ${String(x.person).split('@')[0]}’s`) : ''), ...line(x, [x.harness, byUse(x.models).map(([k]) => k).join(', '), x.tasks?.length ? x.tasks.join(', ') : ''].filter(Boolean).join(' · '))));
+    out.push(el('div', { class: 'dim px-unote' },
+      'Tokens for every model. A cost where the subscription has one, in its unit: Copilot’s AI credits (cr; 1 credit = $0.01; ≈ estimated from the tokens at GitHub’s list prices where Copilot did not count them), dollars where a provider is paid per use; a flat subscription: tokens only. ',
+      'Model time: how long the calls took, added up (not how long the task was open: that is in its tooltip). The bars: each row’s share of the plan’s total in what it is sorted by. ',
+      'Agents write what they used to the plan when a step or their task’s status changes, coordinators whenever they write to it: a shared plan shows everyone’s.',
+      u.pending ? ` Includes ${u.pending} agent${u.pending > 1 ? 's’' : '’s'} calls on this machine not written to the plan yet.` : ''));
+    return out;
+  }
+
   function lanesOf(p) {
     const L = lanes(p);
     const leaves = Object.values(L.rows).filter((x) => !x.group);
@@ -985,6 +1269,14 @@ export default function mount(host, atf) {
     const id = S.curKey?.startsWith('t-') ? S.curKey.slice(2) : null;
     const t = id && S.doc?.plan.tasks[id];
     if (!t) return;
+    if (S.mode === 'usage') {
+      // a part: its tasks; a task: its steps, again: each step's models and agents (h: back)
+      if (t.children.length) return void (open === S.ufold.has(id) && toggleUPart(id));
+      const steps = Object.keys(S.usage?.data?.tasks?.[id]?.steps ?? {}).map((n) => `${id}#${n}`);
+      if (open) S.uopen.has(id) ? steps.forEach((k) => S.uopen.add(k)) : S.uopen.add(id);
+      else steps.some((k) => S.uopen.has(k)) ? steps.forEach((k) => S.uopen.delete(k)) : S.uopen.delete(id);
+      return redrawDoc();
+    }
     if (t.children.length && open !== S.unfold.has(id)) return toggleFold(id, open);
     if (!open && t.parent) {
       S.unfold.delete(t.parent);
@@ -1031,6 +1323,8 @@ export default function mount(host, atf) {
   atf.key('t', 'Plans: Overview or Timeline', () => setMode(S.mode === 'tree' ? 'time' : 'tree'));
   atf.key('w', 'Plans: Lanes, where the time went', () => setMode(S.mode === 'lanes' ? 'tree' : 'lanes'));
   atf.key('D', 'Plans: the plan’s documents', () => setMode(S.mode === 'docs' ? 'tree' : 'docs'));
+  atf.key('$', 'Plans: Usage, what its model calls cost', () => setMode(S.mode === 'usage' ? 'tree' : 'usage'));
+  atf.key('u', 'Plans › Usage: sort by the plan’s order, cost, tokens, model time (high→low, low→high)', () => S.mode === 'usage' && cycleUSort());
   atf.key('/', 'Plans: search everything in this plan', () => (setMode('find'), q2.focus(), q2.select()));
   atf.key('i', 'Plans: filter the list of plans', () => (S.side || toggleSide(), filter.focus(), filter.select()));
   atf.key('J', 'Plans: the next plan', () => move(1));

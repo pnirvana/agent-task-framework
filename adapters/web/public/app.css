@@ -65,6 +65,15 @@ kbd { font: 11px var(--mono); color: var(--subtext0); background: var(--surface0
 .summary .pill.other { border-color: color-mix(in srgb, var(--red) 55%, var(--surface1)); }
 .summary .pill.other b { color: var(--red); }
 .summary .stat { display: inline-flex; align-items: center; gap: 5px; }
+.summary .pill.meter { gap: 6px; cursor: pointer; font-variant-numeric: tabular-nums; }
+.summary .pill.meter .lbl { color: var(--subtext0); }
+.summary .pill.meter .mbar { width: 44px; height: 5px; border-radius: 3px; background: var(--surface2); overflow: hidden; }
+.summary .pill.meter .mbar i { display: block; height: 100%; background: var(--ok, var(--green)); }
+.summary .pill.meter.warm .mbar i { background: var(--yellow); }
+.summary .pill.meter.hot { border-color: var(--red); }
+.summary .pill.meter.hot .mbar i { background: var(--red); }
+.summary .pill.meter.hot b { color: var(--red); }
+.summary .pill.meter.dim { opacity: .7; }
 .summary .stat.dim { opacity: .75; }
 .summary .focus { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 4px 0 8px; border-radius: 6px; background: color-mix(in srgb, var(--pc, var(--surface2)) 26%, var(--surface0)); box-shadow: inset 3px 0 0 var(--pc, var(--surface2)); color: var(--fg); }
 .summary .focus .mk { display: none; }

@@ -14,6 +14,7 @@
 //                                       atf commands
 //   tool.execution_start view (*.log) → read
 //   permission.requested / .completed → approval: the command waits for the human
+//   session.usage_record, assistant.usage → a model call's tokens and credits (attachUsage)
 //
 // Works in any ATF session: a coordinator (its subagents' commands; its own have no task)
 // and an agent started by atf-herdr with ATF_ACTOR (its own commands).
@@ -22,6 +23,8 @@ import { writeAgentStatus } from '../../src/live.mjs';
 import { askPermission, answerPermission, waitPermission, permissionRoute, sessionScope, commandNames } from '../../src/permissions.mjs';
 import { loadPlan, resolveActor } from '../../src/store.mjs';
 import { writtenFile, recordWrite } from '../../src/writes.mjs';
+import { recordUsage } from '../../src/usage.mjs';
+import { usageEnd, usageTick } from '../../src/usage-flush.mjs';
 
 
 const SHELL_TOOLS = new Set(['bash', 'shell', 'powershell']);
@@ -124,6 +127,61 @@ export function attachWrites(session, where, { log = () => {} } = {}) {
         const r = recordWrite(at, w.file, { tool: w.tool });
         if (r) log('recorded write', r.path);
       }
+    });
+  } catch {}
+}
+
+/**
+ * A Copilot usage record (session.usage_record's usage, or assistant.usage's data) for
+ * recordUsage: its tokens (input without the cached part, as the other harnesses count it),
+ * credits (copilotUsage.totalNanoAiu), premium requests, its duration. Pure (tested).
+ */
+export function copilotUsage(u = {}) {
+  const det = u.copilotUsage?.tokenDetails;
+  const count = (k) => (Array.isArray(det) ? det.find((d) => d?.tokenType === k)?.tokenCount : undefined);
+  const cacheRead = count('cache_read') ?? u.cacheReadTokens ?? 0;
+  const cacheWrite = count('cache_write') ?? u.cacheWriteTokens ?? 0;
+  const input = count('input') ?? Math.max(0, (u.inputTokens ?? 0) - cacheRead - cacheWrite);
+  return {
+    provider: u.provider?.id ?? (typeof u.provider === 'string' ? u.provider : 'copilot'),
+    model: u.model ?? null,
+    tokens: { input, output: count('output') ?? u.outputTokens, cacheRead, cacheWrite, reasoning: u.reasoningTokens },
+    nanoAiu: Number.isFinite(u.copilotUsage?.totalNanoAiu) ? u.copilotUsage.totalNanoAiu : undefined,
+    premium: Number.isFinite(u.cost) ? u.cost : undefined,
+    ms: Number.isFinite(u.duration) ? u.duration : undefined, // the call's model time (ms), as Copilot says it
+  };
+}
+
+/**
+ * What each model call of the session cost (src/usage.mjs), for the plan `where()` names
+ * ({root, plan, actor, role}). Copilot says it twice (assistant.usage as it happens,
+ * session.usage_record in its log): counted once, by its usage id.
+ */
+export function attachUsage(session, where, { log = () => {} } = {}) {
+  const seen = new Set();
+  const take = (e) => {
+    try {
+      const u = e?.data?.usage ?? e?.data;
+      if (!u || (!u.model && !u.copilotUsage)) return;
+      const id = u.accounting?.usageId ?? u.apiCallId ?? u.id ?? `${u.model}|${u.inputTokens}|${u.outputTokens}|${u.duration}`;
+      if (seen.has(id)) return;
+      seen.add(id);
+      const w = where();
+      if (!w?.root || !w?.plan || !w?.actor) return;
+      recordUsage({ harness: 'copilot', root: w.root, plan: w.plan, actor: w.actor, ...copilotUsage(u) });
+      usageTick(w);
+    } catch (err) {
+      log('usage:', err?.message ?? err);
+    }
+  };
+  for (const type of ['session.usage_record', 'assistant.usage'])
+    try {
+      session.on(type, take);
+    } catch {}
+  try {
+    session.on('session.shutdown', () => {
+      const w = where();
+      if (w?.root && w?.plan && w?.actor) usageEnd(w);
     });
   } catch {}
 }

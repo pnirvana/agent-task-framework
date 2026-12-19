@@ -1,0 +1,355 @@
+// What the agents' model calls used: tokens always; a cost where the subscription has one,
+// in its own unit (docs/plans-workspace-design.md, Usage):
+//   credits  Copilot (token-based billing, 1 credit = $0.01): exact from Copilot's response,
+//            else estimated from the tokens at GitHub's list prices (src/copilot-prices.mjs)
+//   usd      pay as you go (an API key): what the harness reports a call cost
+//   (none)   a flat subscription (ChatGPT/Codex, Claude): tokens only
+// Units are never added to each other.
+//
+// Two layers:
+//   1. Each call: the harness adapters (pi, opencode, Copilot) call recordUsage() from inside
+//      the agent (ATF_DIR, ATF_PLAN, ATF_ACTOR): a line in <plan>/usage/<actor>.jsonl, local
+//      to this machine, one writer per file.
+//   2. In the plan's log, for everyone (a shared plan syncs it): a plan.usage event with what
+//      an agent used since its last one, per model, added to a transaction (src/store.mjs,
+//      usageDrafts) when a worker's step or task status changes, whenever a coordinator
+//      writes to the plan (tagged with the task that write is about), and as a fallback when
+//      an agent's session ends or it has not written for an hour (flushUsage). What was put
+//      in the log: up to <actor>.at (a byte offset) of its file.
+import fs from 'node:fs';
+import path from 'node:path';
+import { creditsAt, loadPrices, priceOf } from './copilot-prices.mjs';
+
+export const NANO = 1e9; // nano-AIU in one AI credit
+export const UNITS = ['credits', 'usd'];
+const TOKENS = ['input', 'output', 'cacheRead', 'cacheWrite', 'reasoning'];
+const safeName = (s) => String(s).replace(/[^\w.@-]+/g, '_');
+
+export const usageDir = (root, planId) => path.join(root, 'plans', planId, 'usage');
+const callsPath = (root, planId, actor) => path.join(usageDir(root, planId), `${safeName(actor)}.jsonl`);
+const markPath = (root, planId, actor) => path.join(usageDir(root, planId), `${safeName(actor)}.at`);
+
+/** A provider (or a harness's own) that bills in Copilot credits. */
+export const isCopilot = (provider) => /copilot/i.test(String(provider ?? ''));
+
+/**
+ * How a provider bills: 'credits' (Copilot), 'usd' (pay as you go), or null (a flat
+ * subscription: tokens only). [usage.providers] in the config says it per provider id;
+ * else Copilot's are credits, a call the harness priced is usd. Pure (tested).
+ */
+// providers that are a flat subscription whatever their harness prices a call at (pi prices
+// every model it knows): ChatGPT's (Codex)
+const SUBSCRIPTIONS = /^(openai-codex|chatgpt|codex)$/i;
+export function billingOf(provider, { usd = null, providers = {} } = {}) {
+  const set = providers?.[provider];
+  if (set === 'credits' || set === 'usd') return set;
+  if (set === 'subscription' || set === 'tokens') return null;
+  if (isCopilot(provider)) return 'credits';
+  if (SUBSCRIPTIONS.test(String(provider ?? ''))) return null;
+  return usd > 0 ? 'usd' : null;
+}
+
+/** One model call as a record: tokens (missing: 0), credits exact or null, usd as reported, ms how long it took (if known). Pure (tested). */
+export function usageRecord(o) {
+  const tok = Object.fromEntries(TOKENS.map((k) => [k, Math.max(0, Math.round(Number(o.tokens?.[k]) || 0))]));
+  const credits = Number.isFinite(o.nanoAiu) ? o.nanoAiu / NANO : Number.isFinite(o.credits) ? o.credits : null;
+  return {
+    ts: o.ts ?? new Date().toISOString(),
+    harness: o.harness ?? null,
+    provider: o.provider ?? null,
+    model: o.model ?? null,
+    ...tok,
+    credits,
+    ...(Number.isFinite(o.usd) && o.usd > 0 ? { usd: o.usd } : {}),
+    ...(Number.isFinite(o.premium) ? { premium: o.premium } : {}),
+    ...(Number.isFinite(o.ms) && o.ms >= 0 ? { ms: Math.round(o.ms) } : {}), // model time: the call's, start to end
+  };
+}
+
+/** Record one model call of this agent (from its environment). Never throws: usage is worth less than the agent's work. */
+export function recordUsage(o, env = process.env) {
+  try {
+    const root = o.root ?? env.ATF_DIR;
+    const planId = o.plan ?? env.ATF_PLAN;
+    const actor = o.actor ?? env.ATF_ACTOR;
+    if (!root || !planId || !actor) return null;
+    const rec = usageRecord({ ...o, harness: o.harness ?? env.ATF_AGENT_KIND ?? null });
+    if (!TOKENS.some((k) => rec[k]) && rec.credits == null) return null; // failed before it used anything
+    fs.mkdirSync(usageDir(root, planId), { recursive: true });
+    fs.appendFileSync(callsPath(root, planId, actor), JSON.stringify(rec) + '\n');
+    return rec;
+  } catch {
+    return null;
+  }
+}
+
+/** An actor's calls not in the plan's log yet: {calls, end} (end: the offset to mark), complete lines only. */
+export function pendingCalls(root, planId, actor) {
+  let from = 0;
+  try {
+    from = Number(fs.readFileSync(markPath(root, planId, actor), 'utf8')) || 0;
+  } catch {}
+  let buf;
+  try {
+    const fd = fs.openSync(callsPath(root, planId, actor), 'r');
+    try {
+      const size = fs.fstatSync(fd).size;
+      if (size <= from) return { calls: [], end: from };
+      buf = Buffer.alloc(size - from);
+      fs.readSync(fd, buf, 0, buf.length, from);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return { calls: [], end: from };
+  }
+  const last = buf.lastIndexOf(10); // "\n": a line still being written waits for the next time
+  if (last < 0) return { calls: [], end: from };
+  const calls = [];
+  for (const l of buf.subarray(0, last).toString('utf8').split('\n'))
+    if (l.trim())
+      try {
+        calls.push(JSON.parse(l));
+      } catch {}
+  return { calls, end: from + last + 1 };
+}
+const markCalls = (root, planId, actor, end) => {
+  try {
+    fs.writeFileSync(markPath(root, planId, actor), String(end));
+  } catch {}
+};
+/** Actors with a calls file here. */
+const localActors = (root, planId) => {
+  try {
+    return fs.readdirSync(usageDir(root, planId)).filter((f) => f.endsWith('.jsonl')).map((f) => f.slice(0, -6));
+  } catch {
+    return [];
+  }
+};
+
+/**
+ * A call's cost in its unit: {unit, amount, estimated} or null (tokens only: a flat
+ * subscription, or Copilot credits of a model not on GitHub's price list here). Credits Copilot
+ * counted win; else estimated at GitHub's list prices (`prices`, src/copilot-prices.mjs). Pure (tested).
+ */
+export function costOf(rec, { prices = null, providers = {} } = {}) {
+  const unit = billingOf(rec.provider, { usd: rec.usd, providers });
+  if (unit === 'usd') return rec.usd > 0 ? { unit, amount: rec.usd, estimated: false } : null;
+  if (unit !== 'credits') return null;
+  if (Number.isFinite(rec.credits)) return { unit, amount: rec.credits, estimated: false };
+  const amount = creditsAt(priceOf(prices, rec.model), rec);
+  return amount == null ? null : { unit, amount, estimated: true };
+}
+/** What costOf prices with: the list as last read here, the config's providers. */
+const pricing = (config = {}) => ({ prices: loadPrices(), providers: config.usage?.providers ?? {} });
+
+// ---------- the plan's log: plan.usage events ----------
+
+/**
+ * Calls added up per model, as a plan.usage event carries them: {model: {provider, harness,
+ * calls, input, output, cacheRead, cacheWrite, reasoning, credits, creditsEst, usd, unpriced, ms,
+ * timed, listed}}. credits: exact; creditsEst: estimated here, when written, at GitHub's list
+ * prices of the day `listed`; unpriced: calls of a credits/usd provider without a price; ms: model time of the `timed` calls (those
+ * that know theirs). Pure (tested).
+ */
+export function perModel(calls, opts = {}) {
+  const out = {};
+  for (const c of calls) {
+    const m = (out[c.model || '?'] ??= { provider: c.provider ?? null, harness: c.harness ?? null, calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 });
+    m.calls++;
+    for (const k of TOKENS) m[k] += c[k] || 0;
+    if (Number.isFinite(c.ms)) (m.ms = (m.ms ?? 0) + c.ms), (m.timed = (m.timed ?? 0) + 1);
+    const cost = costOf(c, opts);
+    if (cost) {
+      const k = cost.unit === 'credits' && cost.estimated ? 'creditsEst' : cost.unit;
+      m[k] = (m[k] ?? 0) + cost.amount;
+      if (k === 'creditsEst' && opts.prices?.fetched) m.listed = opts.prices.fetched.slice(0, 10);
+    } else if (billingOf(c.provider, { usd: c.usd, providers: opts.providers })) m.unpriced = (m.unpriced ?? 0) + 1;
+  }
+  return out;
+}
+
+/** The step of task `t` going on at `ts`: the last one started by then, or null (before its steps). */
+export function stepAt(t, ts) {
+  let n = null;
+  for (const h of t?.history ?? []) {
+    if (String(h.ts) > String(ts)) break;
+    if (h.type === 'step' && h.status === 'in_progress') n = h.step;
+  }
+  return n;
+}
+
+/** The leaf task an actor works on: the one it has in progress (the latest started), else the one it last started (in review, sent back), or null. */
+const taskOf = (st, actor) => {
+  const mine = Object.values(st.tasks).filter((t) => (t.assignee === actor || t.owner === actor) && !t.children?.length && t.started_at);
+  const latest = (xs) => xs.sort((a, b) => String(b.started_at).localeCompare(String(a.started_at)))[0]?.id ?? null;
+  return latest(mine.filter((t) => t.status === 'in_progress')) ?? latest(mine);
+};
+
+/** The event for an actor's pending calls: on its task (a worker: with the step going on), or about a task (a coordinator). */
+function eventFor(st, actor, role, calls, task, opts) {
+  const t = task ? st.tasks[task] : null;
+  const step = role !== 'coordinator' && t ? stepAt(t, calls.at(-1).ts) : null;
+  return {
+    type: 'plan.usage',
+    data: { actor, role, ...(task ? { task } : {}), ...(step != null ? { step } : {}), from: calls[0].ts, to: calls.at(-1).ts, models: perModel(calls, opts) },
+  };
+}
+
+const isCoordinator = (st, id, role) => role === 'coordinator' || st.coordinator === id || st.actors?.[id]?.role === 'coordinator';
+
+/**
+ * The plan.usage drafts a transaction writes with its own (src/store.mjs transactLocal), and
+ * what to mark once it is written. A worker's: when its step or its task's status changes
+ * (by it, or by whoever moves its task); a coordinator's: whenever it writes, about the task
+ * its first event is about. `actor` the writer {id, role}.
+ */
+export function usageDrafts({ root, planId, state, actor, drafts, config = {} }) {
+  const out = [];
+  const marks = [];
+  if (!drafts.length || drafts.every((d) => d.type === 'plan.usage')) return { drafts: out, commit: () => {} };
+  const opts = pricing(config);
+  const take = (id, role, task) => {
+    if (!id || marks.some((m) => m.id === id)) return;
+    const { calls, end } = pendingCalls(root, planId, id);
+    if (!calls.length) return;
+    out.push(eventFor(state, id, role, calls, task, opts));
+    marks.push({ id, end });
+  };
+  const coord = isCoordinator(state, actor.id, actor.role);
+  if (coord) take(actor.id, 'coordinator', drafts.find((d) => d.task)?.task ?? null);
+  for (const d of drafts) {
+    if (d.type !== 'task.status' && d.type !== 'task.step') continue;
+    const t = state.tasks[d.task];
+    if (!t) continue;
+    if (!coord) take(actor.id, actor.role ?? 'agent', d.task);
+    for (const who of new Set([t.owner, t.assignee])) if (who && who !== actor.id) take(who, 'agent', d.task);
+  }
+  return { drafts: out, commit: () => marks.forEach((m) => markCalls(root, planId, m.id, m.end)) };
+}
+
+/**
+ * Put an actor's pending calls in the plan's log now (its session ends; an hour without a
+ * write): through `transact` (src/store.mjs), as `writer`. Never throws.
+ */
+export function flushUsage(transact, root, planId, actorId, writer, config = {}) {
+  try {
+    const { calls, end } = pendingCalls(root, planId, actorId);
+    if (!calls.length) return false;
+    const opts = pricing(config);
+    transact(root, planId, writer, (st) => {
+      const role = isCoordinator(st, actorId, writer.role) ? 'coordinator' : 'agent';
+      return [eventFor(st, actorId, role, calls, role === 'coordinator' ? (writer.focus ?? null) : taskOf(st, actorId), opts)];
+    });
+    markCalls(root, planId, actorId, end);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** How long since an actor last put its usage in the log (its mark file's time), in ms; Infinity: never. */
+export function sinceFlushed(root, planId, actor) {
+  try {
+    return Date.now() - fs.statSync(markPath(root, planId, actor)).mtimeMs;
+  } catch {
+    return Infinity;
+  }
+}
+
+// ---------- adding up ----------
+
+const blank = () => ({ calls: 0, tokens: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, credits: 0, creditsEst: 0, usd: 0, unpriced: 0, ms: 0, timed: 0 });
+const FIELDS = Object.keys(blank());
+function add(sum, m) {
+  for (const k of FIELDS) if (k !== 'tokens') sum[k] += m[k] || 0;
+  if (m.listed && !(sum.listed >= m.listed)) sum.listed = m.listed; // the latest list prices an estimate is at
+  sum.tokens += (m.input || 0) + (m.output || 0) + (m.cacheRead || 0) + (m.cacheWrite || 0);
+  return sum;
+}
+const into = (map, key, m) => add((map[key] ??= blank()), m);
+
+/**
+ * A plan's usage added up (pure, tested), from its plan.usage events (st.usage) and this
+ * machine's calls not in the log yet (`pending`: [{actor, role, task, step, models}]): the
+ * total; per task (its agents' work: steps, models, agents; and the coordination about it,
+ * apart); the coordination about no task (plan); agents' calls on no task (loose); per model;
+ * per agent (its harness, models, tasks, person); points: each entry's span of time and what it
+ * used (coordination or not), for the view over time. Credits counted twice nowhere: credits exact, creditsEst estimated.
+ */
+export function summarizeUsage(entries, st = null) {
+  const out = { total: blank(), tasks: {}, coordination: {}, plan: blank(), loose: blank(), models: {}, agents: {}, first: null, last: null, points: [] };
+  for (const e of entries) {
+    if (e.from && (!out.first || e.from < out.first)) out.first = e.from;
+    if (e.to && (!out.last || e.to > out.last)) out.last = e.to;
+    const coord = e.role === 'coordinator';
+    // its span of time, for the view over time: [from, to] and what it used
+    const pt = { from: e.from ?? e.to ?? null, to: e.to ?? e.from ?? null, coord, task: e.task ?? null, ...blank() };
+    if (pt.to) out.points.push(pt);
+    for (const [model, m] of Object.entries(e.models ?? {})) {
+      add(out.total, m);
+      add(pt, m);
+      into(out.models, model, m).provider ??= m.provider ?? null;
+      const a = into(out.agents, e.actor || '?', m);
+      a.role ??= e.role ?? null;
+      a.harness ??= m.harness ?? null;
+      if (e.person) a.person ??= e.person;
+      into((a.models ??= {}), model, m);
+      if (e.task) (a.tasks ??= new Set()).add(e.task);
+      if (coord) {
+        if (e.task) into(out.coordination, e.task, m);
+        else add(out.plan, m);
+        continue;
+      }
+      if (!e.task) {
+        add(out.loose, m); // an agent's on no task (none started): not coordination
+        continue;
+      }
+      const t = into(out.tasks, e.task, m);
+      into((t.models ??= {}), model, m);
+      into((t.agents ??= {}), e.actor || '?', m).harness ??= m.harness ?? null;
+      // its steps: each with its models and agents; '-' outside its steps (before the first, none)
+      const sp = into((t.steps ??= {}), e.step == null ? '-' : String(e.step), m);
+      into((sp.models ??= {}), model, m);
+      into((sp.agents ??= {}), e.actor || '?', m);
+    }
+  }
+  for (const a of Object.values(out.agents)) a.tasks = [...(a.tasks ?? [])];
+  if (st) rollup(out, st);
+  return out;
+}
+
+/** A parent's parts added up into it (its own agents' work: none), and their coordination into its. */
+function rollup(sum, st) {
+  for (const map of [sum.tasks, sum.coordination]) {
+    const of = (id) => {
+      const t = st.tasks[id];
+      if (!t?.children?.length) return map[id] ?? null;
+      const acc = blank();
+      for (const k of t.children) {
+        const s = of(k);
+        if (s) add(acc, s);
+      }
+      if (map[id]) add(acc, map[id]); // its own (a coordinator's about it)
+      return acc.calls ? (map[id] = { ...map[id], ...acc, parent: true }) : null;
+    };
+    for (const id of st.order ?? []) if (!st.tasks[id]?.parent) of(id);
+  }
+}
+
+/**
+ * The entries of a plan's usage: its plan.usage events, and this machine's calls not in the
+ * log yet (each actor's on its task now, as the next event would put them).
+ */
+export function usageEntries(root, st, { config = {} } = {}) {
+  const entries = [...(st.usage ?? [])];
+  const opts = pricing(config);
+  for (const id of localActors(root, st.id)) {
+    const { calls } = pendingCalls(root, st.id, id);
+    if (!calls.length) continue;
+    const role = isCoordinator(st, id, null) ? 'coordinator' : 'agent';
+    const e = eventFor(st, id, role, calls, role === 'coordinator' ? null : taskOf(st, id), opts).data;
+    entries.push({ ...e, pending: true });
+  }
+  return entries;
+}
