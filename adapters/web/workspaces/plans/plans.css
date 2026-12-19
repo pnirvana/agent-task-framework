@@ -337,6 +337,18 @@
 .px-urow.hd .sh:hover, .px-urow.hd .sh.on { color: var(--fg); }
 .px-urow.sub.st { cursor: pointer; }
 .px-urow.sub .tw { display: inline-block; width: 1.1em; color: var(--overlay1); }
+.px-urow.md { cursor: pointer; }
+.px-urow.md:hover { background: var(--surface0); }
+.px-urow:not(.sub).md .tt .tw { display: inline-block; width: 1.1em; color: var(--overlay1); }
+/* how a model's cost was worked out: tokens × price = credits, in columns */
+.px-uprice { padding: 4px 8px 6px; border-bottom: 1px dotted var(--surface0); font-size: 12px; color: var(--subtext0); background-repeat: no-repeat; }
+.px-uprice > div { margin-left: calc(56px + 10px + 1.1em); max-width: 560px; }
+.px-uprice .ph { margin: 4px 0 2px; color: var(--subtext1); }
+.px-uprice .ph.dim { color: var(--overlay1); }
+.px-uprice .pl { display: grid; grid-template-columns: 110px 90px 80px 90px; gap: 0 10px; font-variant-numeric: tabular-nums; }
+.px-uprice .pl.dim { color: var(--overlay1); }
+.px-uprice .pl .num { text-align: right; }
+.px-uprice .pl.sum .num:last-child { border-top: 1px solid var(--surface1); color: var(--fg); }
 .px-usort { display: flex; align-items: center; gap: 4px; padding: 12px 8px 0; font-size: 12px; }
 .px-usort button { padding: 2px 8px; border-radius: 4px; border: 1px solid var(--surface1); background: none; color: var(--subtext0); font-size: 12px; cursor: pointer; }
 .px-usort button.on { background: var(--surface0); color: var(--fg); border-color: var(--surface2); }

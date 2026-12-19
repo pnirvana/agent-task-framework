@@ -18,7 +18,7 @@
 //      in the log: up to <actor>.at (a byte offset) of its file.
 import fs from 'node:fs';
 import path from 'node:path';
-import { creditsAt, loadPrices, priceOf } from './copilot-prices.mjs';
+import { KINDS, loadPrices, priceCall, priceOf } from './copilot-prices.mjs';
 
 export const NANO = 1e9; // nano-AIU in one AI credit
 export const UNITS = ['credits', 'usd'];
@@ -136,9 +136,9 @@ export function costOf(rec, { prices = null, providers = {} } = {}) {
   const unit = billingOf(rec.provider, { usd: rec.usd, providers });
   if (unit === 'usd') return rec.usd > 0 ? { unit, amount: rec.usd, estimated: false } : null;
   if (unit !== 'credits') return null;
-  if (Number.isFinite(rec.credits)) return { unit, amount: rec.credits, estimated: false };
-  const amount = creditsAt(priceOf(prices, rec.model), rec);
-  return amount == null ? null : { unit, amount, estimated: true };
+  const at = priceCall(priceOf(prices, rec.model), rec); // at the list: the estimate, or beside Copilot's count
+  if (Number.isFinite(rec.credits)) return { unit, amount: rec.credits, estimated: false, ...(at ? { at } : {}) };
+  return at ? { unit, amount: at.total, estimated: true, at } : null;
 }
 /** What costOf prices with: the list as last read here, the config's providers. */
 const pricing = (config = {}) => ({ prices: loadPrices(), providers: config.usage?.providers ?? {} });
@@ -164,9 +164,39 @@ export function perModel(calls, opts = {}) {
       const k = cost.unit === 'credits' && cost.estimated ? 'creditsEst' : cost.unit;
       m[k] = (m[k] ?? 0) + cost.amount;
       if (k === 'creditsEst' && opts.prices?.fetched) m.listed = opts.prices.fetched.slice(0, 10);
+      if (cost.at) addPriced(m, [pricedOf(c, cost, opts.prices?.fetched?.slice(0, 10) ?? null)]);
     } else if (billingOf(c.provider, { usd: c.usd, providers: opts.providers })) m.unpriced = (m.unpriced ?? 0) + 1;
   }
   return out;
+}
+
+// ---------- the breakdown: how its credits were worked out ----------
+
+/**
+ * A call's line of the breakdown: at which list's prices (`listed` its day), which tier, its
+ * tokens and credits per kind; `exact`: Copilot counted it (`reported`: its count; the
+ * credits: what the list would give). Lines of the same list, tier and prices add up.
+ */
+function pricedOf(c, cost, listed) {
+  const tok = Object.fromEntries(KINDS.map(([k]) => [k, c[k] || 0]));
+  return { exact: !cost.estimated, listed, tier: cost.at.tier, prices: cost.at.prices, calls: 1, tokens: tok, credits: { ...cost.at.credits }, ...(cost.estimated ? {} : { reported: cost.amount }) };
+}
+const pricedKey = (x) => JSON.stringify([x.exact, x.listed, x.tier, x.prices]);
+/** Lines of a breakdown added into a sum's (`priced`), each to its like. Pure. */
+export function addPriced(sum, lines) {
+  if (!lines?.length) return sum;
+  const into = (sum.priced ??= []);
+  for (const x of lines) {
+    const y = into.find((q) => pricedKey(q) === pricedKey(x));
+    if (!y) {
+      into.push({ ...x, tokens: { ...x.tokens }, credits: { ...x.credits } });
+      continue;
+    }
+    y.calls += x.calls;
+    for (const [k] of KINDS) (y.tokens[k] += x.tokens[k] || 0), (y.credits[k] += x.credits[k] || 0);
+    if (x.reported != null) y.reported = (y.reported ?? 0) + x.reported;
+  }
+  return sum;
 }
 
 /** The step of task `t` going on at `ts`: the last one started by then, or null (before its steps). */
@@ -264,6 +294,7 @@ const FIELDS = Object.keys(blank());
 function add(sum, m) {
   for (const k of FIELDS) if (k !== 'tokens') sum[k] += m[k] || 0;
   if (m.listed && !(sum.listed >= m.listed)) sum.listed = m.listed; // the latest list prices an estimate is at
+  addPriced(sum, m.priced);
   sum.tokens += (m.input || 0) + (m.output || 0) + (m.cacheRead || 0) + (m.cacheWrite || 0);
   return sum;
 }

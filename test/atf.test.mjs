@@ -7409,7 +7409,8 @@ test('Copilot list prices: GitHub’s page parsed (tiers by input size, no cache
   // a call costs its credits as Copilot counted them; else at the list; a model not on it: no price
   const U = await import('../src/usage.mjs');
   const prices = P.loadPrices(env);
-  assert.deepEqual(U.costOf({ provider: 'github-copilot', model: 'gpt-6-luna', credits: 2, input: 1e6 }, { prices }), { unit: 'credits', amount: 2, estimated: false });
+  const counted = U.costOf({ provider: 'github-copilot', model: 'gpt-6-luna', credits: 2, input: 1e6 }, { prices });
+  assert.deepEqual([counted.amount, counted.estimated, counted.at.total], [2, false, 20], 'Copilot’s count; the list’s beside it');
   assert.equal(U.costOf({ provider: 'github-copilot', model: 'gpt-6-luna', credits: null, input: 1e5 }, { prices }).amount, 1);
   assert.equal(U.costOf({ provider: 'github-copilot', model: 'claude-nope', credits: null, input: 1e6 }, { prices }), null);
   const pm = U.perModel([{ provider: 'github-copilot', model: 'claude-nope', input: 5, credits: null }], { prices });
@@ -7477,6 +7478,10 @@ test('usage: the harnesses record each call; the plan log gets what an agent use
     assert.equal(s1.models['gpt-6-luna'].credits, 0.5);
     assert.equal(+s1.models['gpt-6-luna'].creditsEst.toFixed(6), ((1000 * 0.1 + 100 * 0.5) / 1e6) * 100, 'estimated when written, at the list prices ($ per 1M tokens; 100 credits a dollar)');
     assert.equal(s1.models['gpt-6-luna'].listed, '2026-12-18', 'of that day');
+    // how it was worked out, kept with it: per kind tokens × price; Copilot's count beside the list's
+    const [est, exact] = [...s1.models['gpt-6-luna'].priced].sort((a, b) => a.exact - b.exact);
+    assert.deepEqual([est.calls, est.tokens.input, est.prices.input, est.prices.output, +est.credits.output.toFixed(6), est.tier], [1, 1000, 0.1, 0.5, ((100 * 0.5) / 1e6) * 100, { max: 272000 }]);
+    assert.deepEqual([exact.exact, exact.reported, exact.tokens.cacheRead], [true, 0.5, 1000], 'Copilot counted it: its count, and the list’s per kind beside it');
     assert.equal(s1.models['gpt-6.1-sol'].usd, undefined, 'a flat subscription: tokens only');
     assert.equal(s1.models['gpt-6.1-sol'].input, 140);
     assert.equal(s1.models['claude-opus-5'].usd, 0.042, 'paid per use: dollars');
@@ -7647,6 +7652,8 @@ test('usage rows: model time recorded and added up; a task its steps (each with 
   const kinds = (r) => r.rows.map((x) => x.kind + (x.n ?? x.name ?? x.id ?? ''));
   assert.deepEqual(kinds(usageRows(U, p, { open: new Set(['T1', 'T1#2']) })).slice(0, 10),
     ['taskP1', 'taskT1', 'step-', 'step1', 'step2', 'modelluna', 'modelsonnet', 'agentw2', 'modelluna', 'modelsonnet'], 'an open task: its steps, an open step: its models and agents; then the task’s');
+  assert.deepEqual(kinds(usageRows(U, p, { open: new Set(['T1', 'T1#2', 'T1#2@luna', 'T1@sonnet']) })).slice(5, 13),
+    ['modelluna', 'priceluna', 'modelsonnet', 'agentw2', 'modelluna', 'modelsonnet', 'pricesonnet', 'agentw2'], 'an open model: how its cost was worked out, under it (a step’s and the task’s apart)');
   assert.ok(kinds(usageRows(U, p)).includes('coordT2'), 'the coordination about a task under it');
   assert.ok(!kinds(usageRows(U, p)).includes('coordP1'), 'an open part: its tasks’ coordination under them, not again');
   assert.equal(usageRows(U, p, { folded: new Set(['P1']) }).rows.find((x) => x.kind === 'coord').sum.calls, 1, 'a folded part: all of it');

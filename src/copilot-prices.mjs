@@ -90,17 +90,29 @@ export function priceOf(list, model) {
   return ms[k] ?? ms[k.replace(/-\d{4}-\d{2}-\d{2}$|-\d{8}$/, '')] ?? ms[k.replace(/-preview$/, '')] ?? null;
 }
 
+export const KINDS = [
+  ['input', 'input'],
+  ['cacheRead', 'cachedInput'],
+  ['cacheWrite', 'cacheWrite'],
+  ['output', 'output'],
+]; // a record's token kind, its price's column
+
 /**
- * A call's AI credits at a model's list prices: its tier by its input tokens (all of it: cached
- * and not), cache writes at the input price where the model has no price for them. Pure (tested).
+ * A call at a model's list prices: its tier by its input tokens (all of it: cached and not),
+ * cache writes at the input price where the model has none for them: {tier: {max?, over?},
+ * prices: {input, cacheRead, cacheWrite, output} ($ per 1M tokens), credits: per kind, total},
+ * or null (no entry). Pure (tested).
  */
-export function creditsAt(entry, rec) {
+export function priceCall(entry, rec) {
   if (!entry?.tiers?.length) return null;
   const size = (rec.input || 0) + (rec.cacheRead || 0) + (rec.cacheWrite || 0);
   const t = entry.tiers.find((x) => (x.max == null || size <= x.max) && (x.over == null || size > x.over)) ?? entry.tiers[0];
-  const usd = (rec.input || 0) * t.input + (rec.cacheRead || 0) * (t.cachedInput ?? t.input) + (rec.cacheWrite || 0) * (t.cacheWrite ?? t.input) + (rec.output || 0) * t.output;
-  return (usd / 1e6) * CREDITS_PER_USD;
+  const prices = Object.fromEntries(KINDS.map(([k, col]) => [k, t[col] ?? t.input]));
+  const credits = Object.fromEntries(KINDS.map(([k]) => [k, (((rec[k] || 0) * prices[k]) / 1e6) * CREDITS_PER_USD]));
+  return { tier: { ...(t.max != null ? { max: t.max } : {}), ...(t.over != null ? { over: t.over } : {}) }, prices, credits, total: KINDS.reduce((a, [k]) => a + credits[k], 0) };
 }
+/** A call's AI credits at a model's list prices, or null. Pure (tested). */
+export const creditsAt = (entry, rec) => priceCall(entry, rec)?.total ?? null;
 
 /** The list as last read on this machine: {url, fetched, tried, models}, or null. */
 export function loadPrices(env = process.env) {

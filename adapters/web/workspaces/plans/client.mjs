@@ -692,6 +692,53 @@ export default function mount(host, atf) {
   const fmtT = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(n >= 1e4 ? 0 : 1)}k` : String(n));
   const dollars = (d) => (d >= 0.01 || !d ? `$${d.toFixed(2)}` : d >= 0.001 ? `$${d.toFixed(3)}` : '<$0.001');
   const creditsOf = (s) => (s.credits || 0) + (s.creditsEst || 0);
+  // ---- how a cost was worked out (src/usage.mjs `priced`): per list, tier and prices, the
+  // tokens of each kind × its price = its credits; Copilot's own count beside what the list gives
+  const KIND_NAME = { input: 'input', cacheRead: 'cached input', cacheWrite: 'cache write', output: 'output' };
+  const perM = (d) => `$${d < 0.1 ? d.toFixed(3).replace(/0$/, '') : d.toFixed(2)}/M`;
+  const tierName = (t) => (t?.over != null ? `long context (> ${fmtT(t.over)} input)` : t?.max != null ? `default tier (≤ ${fmtT(t.max)} input)` : '');
+  const listDay = (d) => (d ? new Date(d).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' }) : 'a day not kept');
+  const fmtP = (n) => (n >= 10 ? fmtC(n) : n.toFixed(3)); // a breakdown's: its lines add up to its sum
+  const crSum = (o) => Object.values(o ?? {}).reduce((a, v) => a + (v || 0), 0);
+  /** Its credits per token kind at the list, for a tooltip: "input 0.88 · cached input 0.60 · output 0.62 cr". */
+  const kindsLine = (s) => {
+    if (!s?.priced?.length) return '';
+    const by = {};
+    for (const x of s.priced) for (const k of Object.keys(KIND_NAME)) by[k] = (by[k] ?? 0) + (x.credits[k] || 0);
+    const xs = Object.entries(by).filter(([, v]) => v > 0);
+    return xs.length ? `at GitHub’s list prices, by kind: ${xs.map(([k, v]) => `${KIND_NAME[k]} ${fmtC(v)}`).join(' · ')} cr` : '';
+  };
+  function priceEl(s, depth, style) {
+    const pad = { paddingLeft: `${depth * 14}px` };
+    const blocks = [];
+    const lines = [...(s.priced ?? [])].sort((a, b) => a.exact - b.exact || String(b.listed).localeCompare(String(a.listed)));
+    for (const x of lines) {
+      const head = x.exact
+        ? `${x.calls} call${x.calls > 1 ? 's' : ''} Copilot counted: ${fmtC(x.reported ?? 0)} cr · GitHub’s list (${listDay(x.listed)}) would give ≈${fmtC(crSum(x.credits))} cr`
+        : `${x.calls} call${x.calls > 1 ? 's' : ''} ≈ estimated at GitHub’s list prices of ${listDay(x.listed)}`;
+      blocks.push(el('div', { class: 'ph' }, head, tierName(x.tier) ? el('span', { class: 'dim' }, ` · ${tierName(x.tier)}`) : ''));
+      for (const k of Object.keys(KIND_NAME)) {
+        const n = x.tokens[k] || 0;
+        if (!n && k === 'cacheWrite') continue;
+        blocks.push(el('div', { class: `pl${x.exact ? ' dim' : ''}` }, el('span', {}, KIND_NAME[k]), el('span', { class: 'num' }, n.toLocaleString()), el('span', { class: 'num dim' }, `× ${perM(x.prices[k])}`), el('span', { class: 'num' }, `= ${fmtP(x.credits[k] || 0)} cr`)));
+      }
+      if (!x.exact) blocks.push(el('div', { class: 'pl sum' }, el('span', {}), el('span', {}), el('span', {}), el('span', { class: 'num' }, `≈${fmtP(crSum(x.credits))} cr`)));
+    }
+    // what the lines do not cover
+    const covered = lines.reduce((a, x) => a + x.calls, 0);
+    const rest = s.calls - covered - (s.unpriced || 0);
+    const est = lines.filter((x) => !x.exact).reduce((a, x) => a + crSum(x.credits), 0);
+    const rep = lines.filter((x) => x.exact).reduce((a, x) => a + (x.reported || 0), 0);
+    const note = (t) => blocks.push(el('div', { class: 'ph dim' }, t));
+    if (s.unpriced) note(`${s.unpriced} call${s.unpriced > 1 ? 's' : ''} without a price: the model not on GitHub’s price list (tokens only)`);
+    if (rest > 0) {
+      if (s.usd) note(`${dollars(s.usd)}: as the harness priced the calls (paid per use; nothing to break down)`);
+      if ((s.credits || 0) - rep > 1e-6) note(`${fmtC(s.credits - rep)} cr as Copilot counted them (the model not on the list then)`);
+      if ((s.creditsEst || 0) - est > 1e-6) note(`≈${fmtC(s.creditsEst - est)} cr priced before breakdowns were kept: tokens ${fmtT(s.tokens)}`);
+      if (!s.usd && !s.credits && !s.creditsEst) note('a flat subscription (or a provider without a price): tokens only');
+    }
+    return el('div', { class: 'px-uprice', style }, el('div', { style: pad }, ...blocks));
+  }
   const unlisted = (s) => {
     const ms = Object.entries(s.models ?? {}).filter(([, m]) => m.unpriced).map(([k]) => k);
     return ms.length ? `: ${ms.join(', ')}` : '';
@@ -706,6 +753,7 @@ export default function mount(host, atf) {
       parts.push(el('span', { class: 'cr' }, `${s.creditsEst ? '≈' : ''}${fmtC(cr)} cr`));
       tip.push(`${cr.toFixed(2)} AI credits (${dollars(cr / 100)})${s.creditsEst ? `, ${s.credits ? `${fmtC(s.creditsEst)} of it ` : ''}estimated from the tokens at GitHub’s list prices${s.listed ? ` of ${new Date(s.listed).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })}` : ''}` : ', as Copilot counted them'}`);
     }
+    if (cr && kindsLine(s)) tip.push(kindsLine(s));
     if (s.usd) parts.push(el('span', { class: 'usd' }, dollars(s.usd))), tip.push(`${dollars(s.usd)} as the harness priced the calls (paid per use)`);
     if (s.unpriced) tip.push(`${s.unpriced} call${s.unpriced > 1 ? 's' : ''} of a paid provider without a price (a model not on GitHub’s price list${unlisted(s)})`);
     if (!parts.length) return el('span', { class: 'dim', title: s.unpriced ? tip.join('\n') : 'a flat subscription (or a provider without a price): tokens only' }, '—');
@@ -939,8 +987,13 @@ export default function mount(host, atf) {
         const label = row.n === '-' ? (t.steps?.length ? 'outside its steps' : 'its work (no steps)') : `step ${row.n} · ${t.steps?.[row.n - 1]?.title ?? ''}`;
         const tw = el('span', { class: 'tw', title: 'its models and agents', onclick: (e) => (e.stopPropagation(), toggleSteps(k)) }, row.open ? '▾' : '▸');
         out.push(el('div', { class: 'px-urow sub st', style: guides(row.depth), onclick: () => toggleSteps(k) }, cell('id'), cell('tt', el('span', { style: pad }, tw, label)), ...line(s, Object.keys(s.models ?? {}).join(', '))));
-      } else if (row.kind === 'model' || row.kind === 'agent') {
-        out.push(el('div', { class: 'px-urow sub', style: guides(row.depth) }, cell('id'), cell('tt', el('span', { style: pad }, el('span', { class: 'dim' }, `${row.kind} `), row.name)), ...line(s, row.kind === 'agent' ? (s.harness ?? '') : '')));
+      } else if (row.kind === 'model') {
+        const tw = el('span', { class: 'tw', title: 'how its cost was worked out' }, row.open ? '▾' : '▸');
+        out.push(el('div', { class: 'px-urow sub md', style: guides(row.depth), onclick: () => toggleSteps(row.key) }, cell('id'), cell('tt', el('span', { style: pad }, tw, el('span', { class: 'dim' }, 'model '), row.name)), ...line(s, '')));
+      } else if (row.kind === 'price') {
+        out.push(priceEl(s, row.depth, guides(row.depth)));
+      } else if (row.kind === 'agent') {
+        out.push(el('div', { class: 'px-urow sub', style: guides(row.depth) }, cell('id'), cell('tt', el('span', { style: pad }, el('span', { class: 'dim' }, 'agent '), row.name)), ...line(s, s.harness ?? '')));
       } else {
         out.push(el('div', { class: 'px-urow t none' }, cell('id'), cell('tt dim', row.kind === 'plan' ? 'the plan: coordination about no task' : 'agents, on no task (none started)'), ...line(s, '')));
       }
@@ -950,7 +1003,11 @@ export default function mount(host, atf) {
     const val = (x) => usageValue(x, by ?? 'tokens', unit);
     const ranked = (o) => Object.entries(o ?? {}).sort((a, b) => (by && dir === 'asc' ? 1 : -1) * (val(a[1]) - val(b[1])));
     out.push(el('div', { class: 'px-day px-sect' }, 'Per model'), head('Model', 'Provider'));
-    for (const [m, x] of ranked(U.models)) out.push(el('div', { class: 'px-urow' }, cell('id'), cell('tt', m), ...line(x, x.provider ?? '')));
+    for (const [m, x] of ranked(U.models)) {
+      const k = `@${m}`;
+      out.push(el('div', { class: 'px-urow md', onclick: () => toggleSteps(k) }, cell('id'), cell('tt', el('span', { class: 'tw', title: 'how its cost was worked out' }, S.uopen.has(k) ? '▾' : '▸'), m), ...line(x, x.provider ?? '')));
+      if (S.uopen.has(k)) out.push(priceEl(x, 1, {}));
+    }
     out.push(el('div', { class: 'px-day px-sect' }, 'Per agent'), head('Agent', 'Harness · models · tasks'));
     for (const [a, x] of ranked(U.agents))
       out.push(el('div', { class: 'px-urow' }, cell('id'), cell('tt', a, x.role === 'coordinator' ? el('span', { class: 'dim' }, ' coordinator') : '', x.person && x.person !== S.doc.me ? el('span', { class: 'dim', title: x.person }, ` · ${String(x.person).split('@')[0]}’s`) : ''), ...line(x, [x.harness, byUse(x.models).map(([k]) => k).join(', '), x.tasks?.length ? x.tasks.join(', ') : ''].filter(Boolean).join(' · '))));
@@ -1272,9 +1329,14 @@ export default function mount(host, atf) {
     if (S.mode === 'usage') {
       // a part: its tasks; a task: its steps, again: each step's models and agents (h: back)
       if (t.children.length) return void (open === S.ufold.has(id) && toggleUPart(id));
-      const steps = Object.keys(S.usage?.data?.tasks?.[id]?.steps ?? {}).map((n) => `${id}#${n}`);
-      if (open) S.uopen.has(id) ? steps.forEach((k) => S.uopen.add(k)) : S.uopen.add(id);
-      else steps.some((k) => S.uopen.has(k)) ? steps.forEach((k) => S.uopen.delete(k)) : S.uopen.delete(id);
+      // again: each model's cost worked out
+      const T = S.usage?.data?.tasks?.[id];
+      const steps = Object.keys(T?.steps ?? {}).map((n) => `${id}#${n}`);
+      const models = [...Object.keys(T?.models ?? {}).map((m) => `${id}@${m}`), ...Object.entries(T?.steps ?? {}).flatMap(([n, x]) => Object.keys(x.models ?? {}).map((m) => `${id}#${n}@${m}`))];
+      const any = (ks) => ks.some((k) => S.uopen.has(k));
+      const shut = (ks) => ks.forEach((k) => S.uopen.delete(k));
+      if (open) !S.uopen.has(id) ? S.uopen.add(id) : !any(steps) ? steps.forEach((k) => S.uopen.add(k)) : models.forEach((k) => S.uopen.add(k));
+      else any(models) ? shut(models) : any(steps) ? shut(steps) : S.uopen.delete(id);
       return redrawDoc();
     }
     if (t.children.length && open !== S.unfold.has(id)) return toggleFold(id, open);

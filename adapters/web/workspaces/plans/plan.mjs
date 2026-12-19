@@ -715,7 +715,8 @@ export const USAGE_SORTS = ['order', 'cost-desc', 'cost-asc', 'tokens-desc', 'to
  * under them); a part's tasks unless it is `folded`; a
  * task `open`: its steps ('-': outside them), each `open` as `${id}#${n}`: its models and
  * agents; then the task's models and agents. Last: coordination about no task, agents' calls
- * on no task. [{kind: task|coord|step|model|agent|plan|loose, id, depth, sum, ...}]
+ * on no task. A model's row `open` (its key `${id}@${model}`, a step's `${id}#${n}@${model}`):
+ * a price row under it, how its cost was worked out. [{kind: task|coord|step|model|price|agent|plan|loose, id, depth, sum, ...}]
  */
 export function usageRows(U, p, { sort = 'order', open = new Set(), folded = new Set() } = {}) {
   const unit = usageUnit(U.total);
@@ -724,9 +725,14 @@ export function usageRows(U, p, { sort = 'order', open = new Set(), folded = new
   const has = (id) => !!(U.tasks[id] || U.coordination[id]);
   const kids = (id) => p.order.filter((k) => (p.tasks[k]?.parent ?? null) === id && has(k));
   const rows = [];
-  const named = (map, depth, kind, id) => {
+  // a model's row opens to how its cost was worked out (its key: `${where}@${model}`)
+  const named = (map, depth, kind, id, where = id) => {
     const xs = Object.entries(map ?? {});
-    for (const [name, sum] of order(xs.sort((a, b) => b[1].tokens - a[1].tokens), (x) => usageValue(x[1], by, unit))) rows.push({ kind, id, name, depth, sum });
+    for (const [name, sum] of order(xs.sort((a, b) => b[1].tokens - a[1].tokens), (x) => usageValue(x[1], by, unit))) {
+      const key = kind === 'model' ? `${where}@${name}` : null;
+      rows.push({ kind, id, name, depth, sum, ...(key ? { key, open: open.has(key) } : {}) });
+      if (key && open.has(key)) rows.push({ kind: 'price', id, name, depth: depth + 1, sum });
+    }
   };
   const walk = (ids, depth) => {
     for (const id of order(ids, (k) => usageValue(U.tasks[k], by, unit))) {
@@ -746,7 +752,7 @@ export function usageRows(U, p, { sort = 'order', open = new Set(), folded = new
         const k = `${id}#${n}`;
         rows.push({ kind: 'step', id, n, depth: depth + 1, sum: x, open: open.has(k) });
         if (!open.has(k)) continue;
-        named(x.models, depth + 2, 'model', id);
+        named(x.models, depth + 2, 'model', id, k);
         named(x.agents, depth + 2, 'agent', id);
       }
       named(s.models, depth + 1, 'model', id);
