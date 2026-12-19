@@ -46,7 +46,32 @@ kbd { font: 11px var(--mono); color: var(--subtext0); background: var(--surface0
 
 /* ---------- top bar ---------- */
 #top { display: flex; align-items: center; gap: 10px; padding: 0 10px; background: var(--crust); border-bottom: 1px solid var(--line); min-width: 0; }
-.brand { font-weight: 700; color: var(--accent); white-space: nowrap; }
+.brand { display: inline-flex; align-items: center; gap: 7px; flex: none; font-weight: 700; color: var(--accent); white-space: nowrap; }
+.brand .logo { flex: none; padding: 1px 5px; border-radius: 5px; font-size: 11px; font-weight: 800; letter-spacing: .02em; line-height: 16px; color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); }
+/* the top bar when it is tight (fitTop in app.js adds these one after another until all fits):
+   1 the mark without the name · 2 the counts (in progress, open plans) without their words ·
+   3 what needs you without its words too (each says it on hover) · 4 the workspace tabs as
+   icons (their names on hover) · 5 no ⌘K hint, no name of yours · 6 less space between, no
+   count of open plans · 7 the tabs scroll (at least two show, the one shown in view) */
+#top > * { flex-shrink: 0; }
+#top > .grow { flex-shrink: 1; }
+#top.c1 .brand .name { display: none; }
+#top.c2 .summary .stat .lbl { display: none; }
+#top.c2 .summary { gap: 8px; }
+#top.c3 .summary .lbl { display: none; }
+#top.c3 .summary .pill { padding: 0 9px; }
+#top.c3 .summary .focus b { max-width: 22vw; overflow: hidden; text-overflow: ellipsis; }
+#top.c4 #ws-tabs button .t { display: none; }
+#top.c4 #ws-tabs button { padding: 3px 7px; }
+#top.c5 .search kbd, #top.c5 .me .nm { display: none; }
+#top.c5 .me { margin: 0 2px; }
+#top.c6 { gap: 5px; padding: 0 6px; }
+#top.c6 #ws-tabs, #top.c6 .search, #top.c6 .lens.top { margin-left: 2px; }
+#top.c6 .summary { gap: 6px; }
+#top.c6 .summary .stat.dim { display: none; }
+#top.c7 #ws-tabs { flex-shrink: 1; min-width: 64px; overflow-x: auto; scrollbar-width: none; }
+#top.c7 #ws-tabs::-webkit-scrollbar { display: none; }
+#top.c7 #ws-tabs button { flex: none; }
 .icon { background: none; border: 0; padding: 4px 6px; border-radius: 4px; color: var(--subtext0); line-height: 1; }
 .icon:hover { background: var(--surface0); color: var(--fg); }
 .search { display: flex; align-items: center; gap: 24px; justify-content: space-between; margin-left: 12px; width: min(460px, 40vw); background: var(--mantle); border: 1px solid var(--surface0); border-radius: var(--radius); padding: 4px 10px; color: var(--fg-dim); text-align: left; }
@@ -970,6 +995,7 @@ input.vi-room { padding-right: calc(var(--vi-pr, 0px) + var(--vi-w, 0px) + 8px);
 .nobody-chip.others { color: var(--subtext0); border-color: var(--surface2); }
 .nobody-chip.others:hover { background: var(--surface0); }
 .lens.top { margin-left: 10px; border-radius: 7px; }
+.lens.top:empty { display: none; }
 .lens.top button { padding: 4px 12px; font-size: 12px; }
 .lens.top button.on { background: var(--accent); color: var(--base); }
 /* the lens is the cockpit's; over another workspace only with Needs you open */

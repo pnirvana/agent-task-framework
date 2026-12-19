@@ -1749,20 +1749,20 @@ function renderSummary() {
   // who you are (what ATF records your work as)
   const you = S.ov?.person;
   if (!teamOn() && S.lens !== 'mine') S.lens = 'mine';
-  $('#me').replaceChildren(!teamOn() ? '' : you ? h('span', { title: `you: ${you.name ? `${you.name} <${you.email}>` : you.email} · what ATF records your work as (git user.email, or [person] in your ATF config)` }, h('span', { class: 'av' }, (you.name ?? you.email)[0].toUpperCase()), you.name ?? you.email.split('@')[0]) : h('span', { class: 'c-red', title: 'ATF does not know who you are: set git user.email (and user.name), or [person] in ~/.config/atf/config.toml' }, 'who are you?'));
+  $('#me').replaceChildren(!teamOn() ? '' : you ? h('span', { title: `you: ${you.name ? `${you.name} <${you.email}>` : you.email} · what ATF records your work as (git user.email, or [person] in your ATF config)` }, h('span', { class: 'av' }, (you.name ?? you.email)[0].toUpperCase()), h('span', { class: 'nm' }, you.name ?? you.email.split('@')[0])) : h('span', { class: 'c-red', title: 'ATF does not know who you are: set git user.email (and user.name), or [person] in ~/.config/atf/config.toml' }, 'who are you?'));
   // the lens: the whole view, yours or the whole plan (V)
   $('#lens').replaceChildren(...(teamOn() ? ['mine', 'plan'] : []).map((l) => h('button', { class: S.lens === l ? 'on' : '', title: l === 'mine' ? 'Mine: what is yours (V)' : 'Whole plan: everything open on it, by whom it waits for (V)', onclick: () => S.lens !== l && setLens(l) }, l === 'mine' ? 'Mine' : 'Whole plan')));
   $('#summary').replaceChildren(
     S.focus
       ? h('span', { class: 'focus', style: fp ? `--pc:${colourOf(fp)}` : '', title: 'only this plan shows: click for the focus menu (F): all plans, a new tab, a window', onclick: (e) => fp && focusMenu(fp, e.currentTarget) }, h('span', { class: 'mk' }), h('span', { class: 'fl' }, 'Focus'), h('b', {}, fp ? planTitle(fp) : `${S.focus} (not open)`), fp && S.focusTask ? h('span', { class: 'ftask' }, ` › ${S.focusTask} ${fp.st.tasks[S.focusTask]?.title ?? ''}`) : '', h('button', { class: 'icon', title: 'show all plans (F F)', onclick: (e) => (e.stopPropagation(), setFocus(null)) }, '×'))
       : '',
-    h('button', { class: `pill needs${here ? ' hot' : ''}`, title: here ? 'what needs you: Needs you' : 'nothing waits for you', onclick: showNeeds }, h('b', {}, here || '✓'), here ? ` need${here === 1 ? 's' : ''} you${S.focus ? ' here' : ''}` : S.focus ? ' nothing needs you here' : ' nothing needs you', ),
+    h('button', { class: `pill needs${here ? ' hot' : ''}`, title: here ? 'what needs you: Needs you' : 'nothing waits for you', onclick: showNeeds }, h('b', {}, here || '✓'), h('span', { class: 'lbl' }, here ? ` need${here === 1 ? 's' : ''} you${S.focus ? ' here' : ''}` : S.focus ? ' nothing needs you here' : ' nothing needs you')),
     newsButton(),
     others.length
-      ? h('button', { class: 'pill other', title: 'what needs you in the plans out of focus: go there', onclick: (e) => menu(e, [...others.map((p) => ({ label: `${planTitle(p)}${inFocus(p) ? ` (outside ${S.focusTask})` : ''}: ${outside(p)} need${outside(p) === 1 ? 's' : ''} you`, run: () => setFocus(p) })), null, { label: 'Show all plans', key: 'F', run: () => setFocus(null) }]) }, h('b', {}, others.reduce((a, p) => a + outside(p), 0)), ' in other plans')
+      ? h('button', { class: 'pill other', title: 'what needs you in the plans out of focus: go there', onclick: (e) => menu(e, [...others.map((p) => ({ label: `${planTitle(p)}${inFocus(p) ? ` (outside ${S.focusTask})` : ''}: ${outside(p)} need${outside(p) === 1 ? 's' : ''} you`, run: () => setFocus(p) })), null, { label: 'Show all plans', key: 'F', run: () => setFocus(null) }]) }, h('b', {}, others.reduce((a, p) => a + outside(p), 0)), h('span', { class: 'lbl' }, ' in other plans'))
       : '',
-    h('span', { class: 'stat' }, h('span', { class: `dot ${running ? 'working' : 'off'}` }), h('b', {}, running), ' in progress'),
-    S.focus ? '' : h('span', { class: 'stat dim', title: all.some(paused) ? `${all.filter(paused).length} of them paused` : '' }, h('b', {}, all.filter((p) => !paused(p)).length), ` open plan${all.filter((p) => !paused(p)).length === 1 ? '' : 's'}`, all.some(paused) ? h('span', {}, ` · ${all.filter(paused).length} paused`) : ''),
+    h('span', { class: 'stat', title: `${running} in progress` }, h('span', { class: `dot ${running ? 'working' : 'off'}` }), h('b', {}, running), h('span', { class: 'lbl' }, ' in progress')),
+    S.focus ? '' : h('span', { class: 'stat dim', title: `${all.filter((p) => !paused(p)).length} open plan${all.filter((p) => !paused(p)).length === 1 ? '' : 's'}${all.some(paused) ? `, ${all.filter(paused).length} paused` : ''}` }, h('b', {}, all.filter((p) => !paused(p)).length), h('span', { class: 'lbl' }, ` open plan${all.filter((p) => !paused(p)).length === 1 ? '' : 's'}`, all.some(paused) ? ` · ${all.filter(paused).length} paused` : '')),
     ...quotaMeters(),
   );
 }
@@ -3978,6 +3978,51 @@ initPages({
   coordinate: (p, focus) => coordinator(p, false, focus),
 });
 setInterval(() => S.ov && !pressing() && (renderNeeds(), renderFlight()), 15_000); // relative times
+/**
+ * The top bar fits the window: when it does not, it gives way step by step (the classes c1…c7,
+ * app.css: the mark without the name, the summary's numbers alone, the tabs as icons, …).
+ * Nothing moves on its own: when what the bar shows changes (a count, a tab), it only gives way
+ * further if it must and never takes a step back; the steps come back only when the window gets
+ * wider (`fromScratch`: fit again from no step at all). After counts shrink a lot it may stay
+ * more compact than needed until then, or a reload.
+ */
+function fitTop(fromScratch = false) {
+  const top = $('#top');
+  const steps = ['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7'];
+  if (fromScratch) top.classList.remove(...steps);
+  for (const c of steps) {
+    if (top.scrollWidth <= top.clientWidth) break;
+    top.classList.add(c); // a step already there stays
+  }
+  // the tabs scroll: the one shown stays in view
+  if (top.classList.contains('c7')) $('#ws-tabs [aria-selected=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+{
+  let queued = false;
+  let scratch = true; // the first fit starts from nothing
+  let lastWidth = 0;
+  const later = (fromScratch = false) => {
+    scratch ||= fromScratch;
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => {
+      queued = false;
+      const s = scratch;
+      scratch = false;
+      fitTop(s);
+    });
+  };
+  // the window: wider → fit again from the start; narrower → only further steps
+  new ResizeObserver(() => {
+    const w = $('#top').clientWidth;
+    const wider = w > lastWidth;
+    lastWidth = w;
+    later(wider);
+  }).observe($('#top'));
+  // what the bar shows: only further steps
+  new MutationObserver(() => later()).observe($('#top'), { childList: true, subtree: true, characterData: true });
+  document.fonts.ready.then(() => later());
+}
 // xterm measures the cell size when a terminal opens: load the font first
 Promise.all([document.fonts.load("13px 'JetBrains Mono'"), document.fonts.load("bold 13px 'JetBrains Mono'")])
   .catch(() => {})
