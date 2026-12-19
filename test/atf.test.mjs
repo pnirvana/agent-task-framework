@@ -6390,6 +6390,14 @@ test('secrets: what a shared plan shares is checked first; held back, shared any
   // shared: an event with a secret is not written; --allow-secret writes it
   assert.match(a.runFail(['plan', 'note', `again ${KEY}`]).error, /not written: it looks like it holds a secret \(aws-access-key/);
   a.run(['plan', 'note', 'the key is in the vault, under fees/aws']);
+  // the usage that goes with a write never stops it: here held back as a secret, the note written without it
+  const udir = path.join(a.dir, '.atf', 'plans', plan, 'usage');
+  fs.mkdirSync(udir, { recursive: true });
+  fs.writeFileSync(path.join(udir, 'lead.jsonl'), JSON.stringify({ ts: new Date().toISOString(), provider: `odd-${KEY}`, model: 'gpt-6-luna', input: 10, output: 1, credits: 0.1 }) + '\n');
+  a.run(['plan', 'note', 'fees are in the vault too']);
+  const evs = fs.readFileSync(path.join(a.dir, '.atf', 'plans', plan, 'events.jsonl'), 'utf8');
+  assert.ok(evs.includes('fees are in the vault too') && !evs.includes(`odd-${KEY}`), 'written, without the usage');
+  fs.rmSync(udir, { recursive: true, force: true });
   a.run(['plan', 'note', `again ${KEY}`, '--allow-secret']);
   // a document with a secret: held back here, its person told; clean, it is shared
   const docs = path.join(a.dir, '.atf', 'plans', plan, 'docs');

@@ -109,7 +109,8 @@ export function pendingCalls(root, planId, actor) {
   for (const l of buf.subarray(0, last).toString('utf8').split('\n'))
     if (l.trim())
       try {
-        calls.push(JSON.parse(l));
+        const c = JSON.parse(l);
+        if (c && typeof c === 'object' && !Array.isArray(c)) calls.push(c); // a call's record, nothing else
       } catch {}
   return { calls, end: from + last + 1 };
 }

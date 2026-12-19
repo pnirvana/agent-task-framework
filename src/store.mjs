@@ -265,11 +265,19 @@ function transactLocal(root, planId, actor, fn) {
     // §15: snapshots of the project's repos when a leaf task starts or leaves in_progress
     const own0 = fn(state) || [];
     // what the agents concerned used since they last said (src/usage.mjs): a worker's on its
-    // step or status change, a coordinator's whenever it writes; marked once written
-    const use = usageDrafts({ root, planId, state, actor, drafts: own0, config: readConfig(root) });
-    const own = [...use.drafts, ...own0];
+    // step or status change, a coordinator's whenever it writes; marked once written. Never in
+    // the way of the write: if it fails, the write goes without it (its calls go the next time)
+    const shared = fs.existsSync(path.join(planDir(root, planId), 'remote.json'));
     // a shared plan's log goes to everyone: its text checked for secrets first (src/secrets.mjs)
-    if (own.length && fs.existsSync(path.join(planDir(root, planId), 'remote.json'))) checkEvents(own);
+    if (own0.length && shared) checkEvents(own0);
+    let use = { drafts: [], commit: () => {} };
+    try {
+      use = usageDrafts({ root, planId, state, actor, drafts: own0, config: readConfig(root) });
+      if (use.drafts.length && shared) checkEvents(use.drafts);
+    } catch {
+      use = { drafts: [], commit: () => {} };
+    }
+    const own = [...use.drafts, ...own0];
     const drafts = snapshotDrafts({ root, planId, state, drafts: own, cfg: readConfig(root) });
     let seq = state.last_seq;
     const written = drafts.map((d) => {
@@ -296,7 +304,9 @@ function transactLocal(root, planId, actor, fn) {
       const snap = path.join(planDir(root, planId), 'state.json');
       fs.writeFileSync(snap + '.tmp', JSON.stringify(next, null, 2));
       fs.renameSync(snap + '.tmp', snap);
-      use.commit();
+      try {
+        use.commit();
+      } catch {} // not marked: its calls go again (in the log twice, at worst)
       return { events: written, state: next };
     }
     return { events: [], state };
