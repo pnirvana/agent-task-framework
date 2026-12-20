@@ -7478,6 +7478,9 @@ test('usage: the harnesses record each call; the plan log gets what an agent use
     // through a flat subscription (ChatGPT: pi's own price is no cost), through an API key
     const h = {};
     (await import('../adapters/pi/atf-live.ts')).default({ on: (e, f) => (h[e] = f) });
+    // its model time from the request going out: a proxy holding the response back makes its start and end one moment
+    assert.equal(h.before_provider_request({ type: 'before_provider_request', payload: { model: 'x' } }), undefined, 'the request as it is');
+    await new Promise((r) => setTimeout(r, 30));
     h.message_start({ message: { role: 'assistant' } });
     h.provider_stream_event({ provider: 'github-copilot', data: { choices: [], copilot_usage: { total_nano_aiu: 5e8 } } });
     await h.message_end({ message: { role: 'assistant', provider: 'github-copilot', model: 'gpt-6-luna', usage: { input: 100, output: 10, cacheRead: 1000, cacheWrite: 0, cost: { total: 0.5 } } } });
@@ -7495,6 +7498,7 @@ test('usage: the harnesses record each call; the plan log gets what an agent use
     assert.equal(s1.models['gpt-6-luna'].credits, 0.5);
     assert.equal(+s1.models['gpt-6-luna'].creditsEst.toFixed(6), ((1000 * 0.1 + 100 * 0.5) / 1e6) * 100, 'estimated when written, at the list prices ($ per 1M tokens; 100 credits a dollar)');
     assert.equal(s1.models['gpt-6-luna'].listed, '2026-12-18', 'of that day');
+    assert.ok(U.pendingCalls(root, plan, 'w1').calls.length === 0 && s1.models['gpt-6-luna'].ms >= 30, `from the request (${s1.models['gpt-6-luna'].ms} ms), not 0`);
     // how it was worked out, kept with it: per kind tokens × price; Copilot's count beside the list's
     const [est, exact] = [...s1.models['gpt-6-luna'].priced].sort((a, b) => a.exact - b.exact);
     assert.deepEqual([est.calls, est.tokens.input, est.prices.input, est.prices.output, +est.credits.output.toFixed(6), est.tier], [1, 1000, 0.1, 0.5, ((100 * 0.5) / 1e6) * 100, { max: 272000 }]);

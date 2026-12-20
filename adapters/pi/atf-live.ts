@@ -68,9 +68,16 @@ export default function (pi: any) {
 		const v = nanoIn(e?.data);
 		if (v != null) nano = v;
 	});
-	let began = 0; // the call's start: its model time to its end
+	// the call's model time: from its request going out (before_provider_request) to its message's
+	// end. Not from message_start: pi says that when the response's headers come, and a proxy that
+	// holds the response back until it is whole makes start and end one moment (0 s). A pi without
+	// the event: from message_start
+	let began = 0;
+	pi.on("before_provider_request", () => {
+		began = Date.now(); // nothing returned: the request as it is
+	});
 	pi.on("message_start", (e: any) => {
-		if (e?.message?.role === "assistant") (nano = null), (began = Date.now());
+		if (e?.message?.role === "assistant") (nano = null), (began ||= Date.now());
 	});
 	pi.on("message_end", async (e: any) => {
 		const m = e?.message;

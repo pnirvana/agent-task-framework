@@ -175,7 +175,7 @@ export function perModel(calls, opts = {}) {
 
 /**
  * A call's line of the breakdown: at which list's prices (`listed` its day), which tier, its
- * tokens and credits per kind; `exact`: Copilot counted it (`reported`: its count; the
+ * tokens and credits per kind; `exact`: GitHub counted it (its response said) (`reported`: its count; the
  * credits: what the list would give). Lines of the same list, tier and prices add up.
  */
 function pricedOf(c, cost, listed) {

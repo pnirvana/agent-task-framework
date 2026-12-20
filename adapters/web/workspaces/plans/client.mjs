@@ -714,7 +714,7 @@ export default function mount(host, atf) {
     const lines = [...(s.priced ?? [])].sort((a, b) => a.exact - b.exact || String(b.listed).localeCompare(String(a.listed)));
     for (const x of lines) {
       const head = x.exact
-        ? `${x.calls} call${x.calls > 1 ? 's' : ''} Copilot counted: ${fmtC(x.reported ?? 0)} cr · GitHub’s list (${listDay(x.listed)}) would give ≈${fmtC(crSum(x.credits))} cr`
+        ? `${x.calls} call${x.calls > 1 ? 's' : ''} GitHub counted (its response said): ${fmtC(x.reported ?? 0)} cr · GitHub’s list (${listDay(x.listed)}) would give ≈${fmtC(crSum(x.credits))} cr`
         : `${x.calls} call${x.calls > 1 ? 's' : ''} ≈ estimated at GitHub’s list prices of ${listDay(x.listed)}`;
       blocks.push(el('div', { class: 'ph' }, head, tierName(x.tier) ? el('span', { class: 'dim' }, ` · ${tierName(x.tier)}`) : ''));
       for (const k of Object.keys(KIND_NAME)) {
@@ -733,7 +733,7 @@ export default function mount(host, atf) {
     if (s.unpriced) note(`${s.unpriced} call${s.unpriced > 1 ? 's' : ''} without a price: the model not on GitHub’s price list (tokens only)`);
     if (rest > 0) {
       if (s.usd) note(`${dollars(s.usd)}: as the harness priced the calls (paid per use; nothing to break down)`);
-      if ((s.credits || 0) - rep > 1e-6) note(`${fmtC(s.credits - rep)} cr as Copilot counted them (the model not on the list then)`);
+      if ((s.credits || 0) - rep > 1e-6) note(`${fmtC(s.credits - rep)} cr as GitHub counted them, its response said (the model not on the list then)`);
       if ((s.creditsEst || 0) - est > 1e-6) note(`≈${fmtC(s.creditsEst - est)} cr priced before breakdowns were kept: tokens ${fmtT(s.tokens)}`);
       if (!s.usd && !s.credits && !s.creditsEst) note('a flat subscription (or a provider without a price): tokens only');
     }
@@ -751,7 +751,7 @@ export default function mount(host, atf) {
     const tip = [];
     if (cr) {
       parts.push(el('span', { class: 'cr' }, `${s.creditsEst ? '≈' : ''}${fmtC(cr)} cr`));
-      tip.push(`${cr.toFixed(2)} AI credits (${dollars(cr / 100)})${s.creditsEst ? `, ${s.credits ? `${fmtC(s.creditsEst)} of it ` : ''}estimated from the tokens at GitHub’s list prices${s.listed ? ` of ${new Date(s.listed).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })}` : ''}` : ', as Copilot counted them'}`);
+      tip.push(`${cr.toFixed(2)} AI credits (${dollars(cr / 100)})${s.creditsEst ? `, ${s.credits ? `${fmtC(s.creditsEst)} of it ` : ''}estimated from the tokens at GitHub’s list prices${s.listed ? ` of ${new Date(s.listed).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })}` : ''}` : ', as GitHub counted them (its response to the harness said)'}`);
     }
     if (cr && kindsLine(s)) tip.push(kindsLine(s));
     if (s.usd) parts.push(el('span', { class: 'usd' }, dollars(s.usd))), tip.push(`${dollars(s.usd)} as the harness priced the calls (paid per use)`);
@@ -1012,7 +1012,7 @@ export default function mount(host, atf) {
     for (const [a, x] of ranked(U.agents))
       out.push(el('div', { class: 'px-urow' }, cell('id'), cell('tt', a, x.role === 'coordinator' ? el('span', { class: 'dim' }, ' coordinator') : '', x.person && x.person !== S.doc.me ? el('span', { class: 'dim', title: x.person }, ` · ${String(x.person).split('@')[0]}’s`) : ''), ...line(x, [x.harness, byUse(x.models).map(([k]) => k).join(', '), x.tasks?.length ? x.tasks.join(', ') : ''].filter(Boolean).join(' · '))));
     out.push(el('div', { class: 'dim px-unote' },
-      'Tokens for every model. A cost where the subscription has one, in its unit: Copilot’s AI credits (cr; 1 credit = $0.01; ≈ estimated from the tokens at GitHub’s list prices where Copilot did not count them), dollars where a provider is paid per use; a flat subscription: tokens only. ',
+      'Tokens for every model. A cost where the subscription has one, in its unit: Copilot’s AI credits (cr; 1 credit = $0.01; ≈ estimated from the tokens at GitHub’s list prices where GitHub’s response did not say them), dollars where a provider is paid per use; a flat subscription: tokens only. ',
       'Model time: how long the calls took, added up (not how long the task was open: that is in its tooltip). The bars: each row’s share of the plan’s total in what it is sorted by. ',
       'Agents write what they used to the plan when a step or their task’s status changes, coordinators whenever they write to it: a shared plan shows everyone’s.',
       u.pending ? ` Includes ${u.pending} agent${u.pending > 1 ? 's’' : '’s'} calls on this machine not written to the plan yet.` : ''));
