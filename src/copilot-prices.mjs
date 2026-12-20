@@ -129,9 +129,11 @@ export function fetchError(e, env = process.env) {
   const hint = TLS.test(code)
     ? 'a certificate Node does not trust (a proxy that inspects TLS? give Node its CA: NODE_EXTRA_CA_CERTS)'
     : ROUTE.test(code)
-      ? proxy
-        ? `no direct way out; ${proxy} is set, and Node's fetch does not use a proxy by itself (Node 24+: NODE_USE_ENV_PROXY=1)`
-        : 'no way to the host from here (DNS, a firewall, a proxy?)'
+      ? !proxy
+        ? 'no way to the host from here (DNS, a firewall, a proxy?)'
+        : env.NODE_USE_ENV_PROXY === '1'
+          ? `${proxy} and NODE_USE_ENV_PROXY=1 are set: Node ${process.version} uses a proxy from 24 on; else the proxy did not let it through (NO_PROXY?)`
+          : `no direct way out; ${proxy} is set, and Node's fetch does not use a proxy by itself (Node 24+: NODE_USE_ENV_PROXY=1 in atf-web's environment: atf-web stop, then start it with it; a restart keeps its old one)`
       : '';
   return hint ? `${what} — ${hint}` : what;
 }
