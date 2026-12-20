@@ -7414,6 +7414,14 @@ test('Copilot list prices: GitHub’s page parsed (tiers by input size, no cache
   assert.equal(Object.keys(P.loadPrices(env).models).length, 3);
   assert.equal(await P.refreshPrices({ env, fetchFn: ok, now: t0 + 29 * 3600e3 }), 'read');
   assert.equal(await P.refreshPrices({ env: { ...env, ATF_COPILOT_PRICES_URL: '' }, fetchFn: ok }), 'off');
+  // why a read failed, kept with the copy; in words to act on (Node says only "fetch failed")
+  const failed = (code, message) => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error(message), { code }) });
+  await P.refreshPrices({ env, fetchFn: async () => { throw failed('ENOTFOUND', 'getaddrinfo ENOTFOUND docs.github.com'); }, now: t0 + 60 * 3600e3 });
+  assert.match(P.loadPrices(env).error, /^ENOTFOUND: getaddrinfo ENOTFOUND docs\.github\.com — no way to the host/);
+  assert.equal(Object.keys(P.loadPrices(env).models).length, 3, 'the copy kept');
+  assert.match(P.fetchError(failed('ECONNREFUSED', 'connect ECONNREFUSED'), { HTTPS_PROXY: 'http://proxy:3128' }), /HTTPS_PROXY is set, and Node's fetch does not use a proxy by itself \(Node 24\+: NODE_USE_ENV_PROXY=1\)/);
+  assert.match(P.fetchError(failed('UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'unable to get local issuer certificate'), {}), /a certificate Node does not trust .*NODE_EXTRA_CA_CERTS/);
+  assert.equal(P.fetchError(Object.assign(new Error('x'), { name: 'TimeoutError' })), 'no answer in time');
   // a call costs its credits as Copilot counted them; else at the list; a model not on it: no price
   const U = await import('../src/usage.mjs');
   const prices = P.loadPrices(env);

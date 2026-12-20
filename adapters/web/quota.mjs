@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fetchError } from '../../src/copilot-prices.mjs';
 
 const EVERY = 5 * 60e3;
 const URL_ = 'https://api.github.com/copilot_internal/user'; // ATF_COPILOT_QUOTA_URL: another (tests)
@@ -71,7 +72,7 @@ export function quotaSource({ env = process.env, fetchFn = globalThis.fetch, ena
       const m = copilotMeter(await r.json());
       return { at: Date.now(), meters: m ? [m] : [], ...(m ? {} : { none: 'GitHub says no allowance for this login' }) };
     } catch (e) {
-      return { at: Date.now(), meters: [], error: e.name === 'TimeoutError' ? 'GitHub did not answer' : e.message };
+      return { at: Date.now(), meters: [], error: e.name === 'TimeoutError' ? 'GitHub did not answer' : fetchError(e, env) };
     }
   }
   return async function get({ force = false } = {}) {

@@ -114,6 +114,28 @@ export function priceCall(entry, rec) {
 /** A call's AI credits at a model's list prices, or null. Pure (tested). */
 export const creditsAt = (entry, rec) => priceCall(entry, rec)?.total ?? null;
 
+const TLS = /CERT|SELF_SIGNED|UNABLE_TO|ERR_TLS|DEPTH_ZERO/;
+const ROUTE = /ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT/;
+/**
+ * Why a fetch failed, in words a person can act on: Node's own says "fetch failed", its cause
+ * (a code: a certificate not trusted, a name not found, no route) is what tells. Pure (tested).
+ */
+export function fetchError(e, env = process.env) {
+  if (e?.name === 'TimeoutError' || e?.name === 'AbortError') return 'no answer in time';
+  const c = e?.cause;
+  const code = c?.code ?? e?.code ?? '';
+  const what = [code, c?.message && c.message !== code ? c.message : ''].filter(Boolean).join(': ') || e?.message || String(e);
+  const proxy = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy'].find((k) => env[k]);
+  const hint = TLS.test(code)
+    ? 'a certificate Node does not trust (a proxy that inspects TLS? give Node its CA: NODE_EXTRA_CA_CERTS)'
+    : ROUTE.test(code)
+      ? proxy
+        ? `no direct way out; ${proxy} is set, and Node's fetch does not use a proxy by itself (Node 24+: NODE_USE_ENV_PROXY=1)`
+        : 'no way to the host from here (DNS, a firewall, a proxy?)'
+      : '';
+  return hint ? `${what} — ${hint}` : what;
+}
+
 /** The list as last read on this machine: {url, fetched, tried, models}, or null. */
 export function loadPrices(env = process.env) {
   try {
@@ -148,7 +170,10 @@ export async function refreshPrices({ env = process.env, fetchFn = globalThis.fe
     if (Object.keys(models).length < 1) throw new Error('no price table on the page');
     save({ url, fetched: new Date(now).toISOString(), models }, env);
     return 'read';
-  } catch {
+  } catch (e) {
+    try {
+      save({ ...(loadPrices(env) ?? {}), tried: new Date(now).toISOString(), error: fetchError(e, env) }, env); // why, for whoever looks
+    } catch {}
     return 'failed';
   }
 }
