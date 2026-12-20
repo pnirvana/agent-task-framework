@@ -724,6 +724,14 @@ export default function mount(host, atf) {
       }
       if (!x.exact) blocks.push(el('div', { class: 'pl sum' }, el('span', {}), el('span', {}), el('span', {}), el('span', { class: 'num' }, `≈${fmtP(crSum(x.credits))} cr`)));
     }
+    // calls after a pause (5+ min since the previous: the cache likely gone, written again)
+    const q = s.paused;
+    if (q?.calls) {
+      const share = s.cacheWrite ? ` (${Math.round((q.cacheWrite / s.cacheWrite) * 100)}% of its cache writes)` : '';
+      blocks.push(el('div', { class: 'ph', title: 'calls 5 minutes or more after the previous one of the same agent or coordinator ended: the model’s cache of the conversation is likely gone by then (Anthropic’s lasts about 5 minutes unused), and the call writes all of it again. Recorded since this was added' },
+        `after a pause of 5+ min: ${q.calls} call${q.calls > 1 ? 's' : ''} · ${fmtT(q.cacheWrite)} cache-write tokens${q.credits ? ` · ≈${fmtC(q.credits)} cr` : ''}${share}`,
+        el('span', { class: 'dim' }, ` · longest pause ${pauseText(q.longest)}`)));
+    }
     // what the lines do not cover
     const covered = lines.reduce((a, x) => a + x.calls, 0);
     const rest = s.calls - covered - (s.unpriced || 0);
@@ -739,6 +747,7 @@ export default function mount(host, atf) {
     }
     return el('div', { class: 'px-uprice', style }, el('div', { style: pad }, ...blocks));
   }
+  const pauseText = (ms) => (ms < 3600e3 ? `${Math.round(ms / 60e3)} min` : `${Math.floor(ms / 3600e3)} h ${String(Math.round((ms % 3600e3) / 60e3)).padStart(2, '0')}`);
   const unlisted = (s) => {
     const ms = Object.entries(s.models ?? {}).filter(([, m]) => m.unpriced).map(([k]) => k);
     return ms.length ? `: ${ms.join(', ')}` : '';

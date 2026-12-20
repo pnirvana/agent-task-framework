@@ -155,12 +155,25 @@ const pricing = (config = {}) => ({ prices: loadPrices(), providers: config.usag
  */
 export function perModel(calls, opts = {}) {
   const out = {};
+  let before = opts.prev ? Date.parse(opts.prev) : NaN; // the actor's call before these (its last entry's end)
   for (const c of calls) {
     const m = (out[c.model || '?'] ??= { provider: c.provider ?? null, harness: c.harness ?? null, calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 });
     m.calls++;
     for (const k of TOKENS) m[k] += c[k] || 0;
     if (Number.isFinite(c.ms)) (m.ms = (m.ms ?? 0) + c.ms), (m.timed = (m.timed ?? 0) + 1);
     const cost = costOf(c, opts);
+    // after a pause: PAUSE_MS or more since the actor's previous call ended (its cache, likely
+    // gone: written again). Its cache writes apart, in tokens and at the list's prices
+    const end = Date.parse(c.ts);
+    const gap = end - (c.ms || 0) - before;
+    if (gap >= PAUSE_MS) {
+      const q = (m.paused ??= { calls: 0, cacheWrite: 0, credits: 0, longest: 0 });
+      q.calls++;
+      q.cacheWrite += c.cacheWrite || 0;
+      q.credits += cost?.at?.credits?.cacheWrite || 0;
+      q.longest = Math.max(q.longest, gap);
+    }
+    if (Number.isFinite(end)) before = end;
     if (cost) {
       const k = cost.unit === 'credits' && cost.estimated ? 'creditsEst' : cost.unit;
       m[k] = (m[k] ?? 0) + cost.amount;
@@ -169,6 +182,20 @@ export function perModel(calls, opts = {}) {
     } else if (billingOf(c.provider, { usd: c.usd, providers: opts.providers })) m.unpriced = (m.unpriced ?? 0) + 1;
   }
   return out;
+}
+
+/** A pause after which a call likely finds its cache gone (Anthropic's lasts about 5 minutes unused). */
+export const PAUSE_MS = 5 * 60e3;
+
+/** Calls after a pause added into a sum's (`paused`: {calls, cacheWrite, credits, longest}). Pure. */
+export function addPaused(sum, q) {
+  if (!q?.calls) return sum;
+  const x = (sum.paused ??= { calls: 0, cacheWrite: 0, credits: 0, longest: 0 });
+  x.calls += q.calls;
+  x.cacheWrite += q.cacheWrite || 0;
+  x.credits += q.credits || 0;
+  x.longest = Math.max(x.longest, q.longest || 0);
+  return sum;
 }
 
 // ---------- the breakdown: how its credits were worked out ----------
@@ -264,9 +291,11 @@ const taskOf = (st, actor) => {
 function eventFor(st, actor, role, calls, task, opts) {
   const t = task ? st.tasks[task] : null;
   const step = role !== 'coordinator' && t ? stepAt(t, calls.at(-1).ts) : null;
+  // its previous call: where its last entry ended (a pause before the first of these, too)
+  const prev = (st.usage ?? []).reduce((a, e) => (e.actor === actor && e.to && (!a || e.to > a) && e.to <= calls[0].ts ? e.to : a), null);
   return {
     type: 'plan.usage',
-    data: { actor, role, ...(task ? { task } : {}), ...(step != null ? { step } : {}), from: calls[0].ts, to: calls.at(-1).ts, models: perModel(calls, opts) },
+    data: { actor, role, ...(task ? { task } : {}), ...(step != null ? { step } : {}), from: calls[0].ts, to: calls.at(-1).ts, models: perModel(calls, { ...opts, prev }) },
   };
 }
 
@@ -339,6 +368,7 @@ function add(sum, m) {
   for (const k of FIELDS) if (k !== 'tokens') sum[k] += m[k] || 0;
   if (m.listed && !(sum.listed >= m.listed)) sum.listed = m.listed; // the latest list prices an estimate is at
   addPriced(sum, m.priced);
+  addPaused(sum, m.paused);
   sum.tokens += (m.input || 0) + (m.output || 0) + (m.cacheRead || 0) + (m.cacheWrite || 0);
   return sum;
 }
@@ -464,6 +494,7 @@ export function taskTimeline(st, entries, id) {
     out.push({
       ts: e.to ?? e.from, kind: 'usage', from: e.from ?? null, to: e.to ?? null, actor: e.actor ?? null, coord,
       step: coord ? null : (e.step ?? derived), derived: derived != null, pending: !!e.pending, together: coord ? null : (groups[e.step ?? derived] ?? null),
+      paused: sum.paused ?? null,
       calls: sum.calls, tokens: sum.tokens, ms: sum.timed ? sum.ms : null, credits: sum.credits, creditsEst: sum.creditsEst, usd: sum.usd, models: Object.keys(e.models ?? {}),
     });
   }

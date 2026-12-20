@@ -7676,6 +7676,13 @@ test('usage rows: model time recorded and added up; a task its steps (each with 
   assert.equal(copilotUsage({ model: 'm', inputTokens: 5, outputTokens: 1, duration: 900 }).ms, 900);
   const pm = perModel([usageRecord({ model: 'a', tokens: { input: 10 }, ms: 1000 }), usageRecord({ model: 'a', tokens: { input: 5 } })]);
   assert.deepEqual([pm.a.calls, pm.a.ms, pm.a.timed], [2, 1000, 1]);
+  // calls after a pause (5+ min since the actor's previous call ended): their cache writes apart
+  const call = (min, cw, ms = 0) => usageRecord({ model: 'a', ts: new Date(Date.UTC(2026, 11, 20, 10, 0) + min * 60e3).toISOString(), tokens: { input: 10, cacheWrite: cw }, ms });
+  const pz = perModel([call(1, 100), call(2, 10), call(9, 5000, 30e3), call(10, 20)], { prev: new Date(Date.UTC(2026, 11, 20, 9, 50)).toISOString() });
+  assert.deepEqual([pz.a.paused.calls, pz.a.paused.cacheWrite, Math.round(pz.a.paused.longest / 60e3)], [2, 5100, 11], 'the first (11 min after its previous entry) and the one at 10:09 (6.5 min: its start, not its end)');
+  assert.equal(perModel([call(1, 100), call(3, 10)]).a.paused, undefined, 'no previous: not a pause; 2 min: not one');
+  const PU = (await import('../src/usage.mjs')).summarizeUsage([{ actor: 'c', role: 'coordinator', models: pz }, { actor: 'c', role: 'coordinator', models: pz }]);
+  assert.deepEqual([PU.plan.paused.calls, PU.plan.models.a.paused.cacheWrite, PU.models.a.paused.calls], [4, 10200, 4], 'added up: the plan’s, its models’, per model');
 
   // P1 (part) with T1 (steps 1, 2) and T2; T3 on its own
   const task = (id, o = {}) => ({ id, title: id, parent: null, children: [], status: 'done', ...o });

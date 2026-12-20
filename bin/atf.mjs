@@ -3280,6 +3280,12 @@ const commands = {
     const time = (x) => (!x.timed ? '—' : `${x.timed < x.calls ? '≈' : ''}${span(x.ms)}`);
     const span = (ms) => (ms < 60e3 ? `${Math.round(ms / 1000)} s` : ms < 3600e3 ? `${Math.round(ms / 60e3)} min` : `${Math.floor(ms / 3600e3)} h ${String(Math.round((ms % 3600e3) / 60e3)).padStart(2, '0')}`);
     const row = (label, x, who = '') => `  ${label.padEnd(30).slice(0, 30)} ${tok(x.tokens).padStart(6)}  ${cost(x).padEnd(16)} ${time(x).padStart(7)}  ${String(x.calls).padStart(4)} call${x.calls === 1 ? ' ' : 's'}${who ? `  ${dim(who)}` : ''}`;
+    // calls after a pause (5+ min since the actor's previous: its cache likely gone, written again)
+    const pausedLine = (x, indent = '    ') => {
+      const q = x?.paused;
+      if (!q?.calls) return [];
+      return [dim(`${indent}after a pause of 5+ min: ${q.calls} call${q.calls > 1 ? 's' : ''} · ${tok(q.cacheWrite)} cache-write tokens${q.credits ? ` · ≈${cr(q.credits)} cr` : ''}${x.cacheWrite ? ` (${Math.round((q.cacheWrite / x.cacheWrite) * 100)}% of its cache writes)` : ''} · longest pause ${span(q.longest)}`)];
+    };
     const names = (o) => Object.entries(o ?? {}).sort((a, b) => b[1].tokens - a[1].tokens).map(([k]) => k).join(', ');
     const pend = pending ? dim(`\n(includes ${pending} agent${pending > 1 ? 's’' : '’s'} calls on this machine not in the log yet)`) : '';
     if (!pos[0]) {
@@ -3291,14 +3297,14 @@ const commands = {
           if (!x && !c) continue;
           const t = st.tasks[id];
           if (x) lines.push(row(`${'  '.repeat(depth)}${id} ${t.title}`, x, t.children?.length ? `Σ of ${t.children.join(' + ')}` : [names(x.models), names(x.agents)].filter(Boolean).join(' · ')));
-          if (c && !t.children?.length) lines.push(row(`${'  '.repeat(depth)}  ↳ coordination`, c, [names(c.models), names(c.agents)].filter(Boolean).join(' · ')));
+          if (c && !t.children?.length) lines.push(row(`${'  '.repeat(depth)}  ↳ coordination`, c, [names(c.models), names(c.agents)].filter(Boolean).join(' · ')), ...pausedLine(c, `      ${'  '.repeat(depth)}`));
           walk(id, depth + 1);
         }
       };
       walk(null, 0);
-      if (U.plan.calls) lines.push(row('the plan (coordination)', U.plan, [names(U.plan.models), names(U.plan.agents)].filter(Boolean).join(' · ')));
+      if (U.plan.calls) lines.push(row('the plan (coordination)', U.plan, [names(U.plan.models), names(U.plan.agents)].filter(Boolean).join(' · ')), ...pausedLine(U.plan));
       if (U.loose.calls) lines.push(row('agents on no task', U.loose, [names(U.loose.models), names(U.loose.agents)].filter(Boolean).join(' · ')));
-      if (U.total.calls) lines.push('', dim('per model'), ...Object.entries(U.models).sort((a, b) => b[1].tokens - a[1].tokens).map(([m, x]) => row(m, x, x.provider ?? '')));
+      if (U.total.calls) lines.push('', dim('per model'), ...Object.entries(U.models).sort((a, b) => b[1].tokens - a[1].tokens).flatMap(([m, x]) => [row(m, x, x.provider ?? ''), ...pausedLine(x)]));
       else lines.push(dim('  no model calls recorded'));
       return out({ usage: U, pending }, lines.join('\n') + pend);
     }
@@ -3315,7 +3321,7 @@ const commands = {
       for (const n of order) lines.push(row(label(n), x.steps[n], names(x.steps[n].models)));
       if (order.some((n) => n.includes('..'))) lines.push(dim('  (steps checked off together, no call between them: their work cannot be told apart)'));
     }
-    if (U.coordination[t.id]) lines.push(row('coordination about it', U.coordination[t.id], [names(U.coordination[t.id].models), names(U.coordination[t.id].agents)].filter(Boolean).join(' · ')));
+    if (U.coordination[t.id]) lines.push(row('coordination about it', U.coordination[t.id], [names(U.coordination[t.id].models), names(U.coordination[t.id].agents)].filter(Boolean).join(' · ')), ...pausedLine(U.coordination[t.id]));
     if (timeline.length) {
       const when = (ts) => {
         const d = new Date(ts);
@@ -3331,7 +3337,8 @@ const commands = {
         else {
           const to = e.step == null ? (e.coord ? 'coordination' : 'outside its steps') : `${e.together ? `steps ${e.together.replace('..', '–')} (checked off together)` : `step ${e.step}`}${e.derived ? dim(' (worked out: written without one)') : ''}`;
           const spanTxt = e.from && e.from !== e.to ? `${when(e.from)}–${when(e.to)}` : `${when(e.to)}         `;
-          lines.push(`  ${spanTxt}  ${(e.actor ?? '?').padEnd(10)} ${String(e.calls).padStart(3)} call${e.calls === 1 ? ' ' : 's'} ${tok(e.tokens).padStart(6)} ${(e.ms != null ? span(e.ms) : '—').padStart(6)}  → ${to}${e.pending ? yellow(' (on this machine, not in the log yet)') : ''}`);
+          const after = e.paused?.calls ? yellow(` (after a pause of ${span(e.paused.longest)}: ${tok(e.paused.cacheWrite)} cache writes)`) : '';
+          lines.push(`  ${spanTxt}  ${(e.actor ?? '?').padEnd(10)} ${String(e.calls).padStart(3)} call${e.calls === 1 ? ' ' : 's'} ${tok(e.tokens).padStart(6)} ${(e.ms != null ? span(e.ms) : '—').padStart(6)}  → ${to}${after}${e.pending ? yellow(' (on this machine, not in the log yet)') : ''}`);
         }
       }
     }
