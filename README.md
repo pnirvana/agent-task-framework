@@ -151,6 +151,8 @@ The coordinator waits for anything that needs it, decides, and hands over betwee
 ```sh
 atf wait --timeout 600000     # what needs you: dispatch/start agents, reviews, questions, the human's input
 atf status                    # board + "needs attention" + active agents
+atf usage                     # what the agents' model calls used, per task (tokens; a cost in each provider's unit)
+atf usage T3                  # T3 per step, with its timeline: step events and usage entries, which step each went to
 atf block T2 --for human -m "Provider: GitHub only, or Google too? I'd start with GitHub."
 atf plan ask "Ship behind a feature flag?"          # a question about the whole plan
 atf plan reply "Done: the export runs nightly now"    # an answer for the human: under "needs you" until read

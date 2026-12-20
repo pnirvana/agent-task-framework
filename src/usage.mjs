@@ -404,3 +404,33 @@ export function usageEntries(root, st, { config = {} } = {}) {
   }
   return entries;
 }
+
+/**
+ * A task's timeline, for `atf usage <task>`: its step events (steps declared, a step started,
+ * done, skipped, opened again) and the usage entries about it (`entries`: usageEntries), in
+ * time order. An entry: whose, its span, its calls, tokens, model time and costs, the step it
+ * went to (`step`: as written; `derived`: worked out from the history, it was written without
+ * one), coordination or not, pending (on this machine, not in the log yet). Pure (tested).
+ */
+export function taskTimeline(st, entries, id) {
+  const t = st?.tasks?.[id];
+  if (!t) return [];
+  const out = [];
+  for (const h of t.history ?? []) {
+    if (h.type === 'steps') out.push({ ts: h.ts, kind: 'steps', count: Number(/^(\d+) steps?/.exec(h.message ?? '')?.[1]) || null, actor: h.actor ?? null });
+    else if (h.type === 'step') out.push({ ts: h.ts, kind: 'step', step: h.step, status: h.status, title: t.steps?.[h.step - 1]?.title ?? null, actor: h.actor ?? null });
+  }
+  for (const e of entries ?? []) {
+    if (e.task !== id) continue;
+    const sum = Object.values(e.models ?? {}).reduce((a, m) => add(a, m), blank());
+    const coord = e.role === 'coordinator';
+    const derived = !coord && e.step == null ? stepAt(t, e.to ?? e.from) : null;
+    out.push({
+      ts: e.to ?? e.from, kind: 'usage', from: e.from ?? null, to: e.to ?? null, actor: e.actor ?? null, coord,
+      step: coord ? null : (e.step ?? derived), derived: derived != null, pending: !!e.pending,
+      calls: sum.calls, tokens: sum.tokens, ms: sum.timed ? sum.ms : null, credits: sum.credits, creditsEst: sum.creditsEst, usd: sum.usd, models: Object.keys(e.models ?? {}),
+    });
+  }
+  // usage before a step event of the same moment: it was written with it, about what came before
+  return out.sort((a, b) => String(a.ts).localeCompare(String(b.ts)) || (a.kind === 'usage' ? -1 : 0) - (b.kind === 'usage' ? -1 : 0));
+}

@@ -70,6 +70,7 @@ import {
   readConfig,
 } from '../src/store.mjs';
 import { readConfigFile, writeConfigFile } from '../src/toml.mjs';
+import { summarizeUsage, taskTimeline, usageEntries } from '../src/usage.mjs';
 import { configPlaces, initConfigFile, pluginConfigDir, userConfigDir } from '../src/config.mjs';
 import { agentsFor, agentsText } from '../src/agents.mjs';
 import { currentPerson, resolvePerson, personName, showPersons } from '../src/person.mjs';
@@ -383,6 +384,8 @@ Viewing
   atf status [--watch]                  board summary (--watch: live-updating)
   atf list [--status S] [--ready] [--mine] [--assignee WHO] [--team]   (--mine includes your packages)
   atf show <task>
+  atf usage [<task>]                    what the model calls used: per task; a task per step, with its
+                                        timeline (step events, usage entries: which step each went to)
   atf log [-n N] [--follow]
   atf plans [--all] [--closed]          active plans in this project / all known projects
   atf inbox [--all] [--for human]       what needs a decision, and for whom (human / coordinator)
@@ -3256,6 +3259,78 @@ const commands = {
     // filtered lists lose the tree shape, so show each task's path instead
     const line = (t) => (filtered ? renderTaskLine(t, state) + (t.path.length ? dim(`  in ${t.path.join(' › ')}`) : '') : renderTaskLine(t, state, prefixes[t.id]));
     out(ts, ts.map(line).join('\n') || 'no tasks');
+  },
+
+  // what the agents' model calls used (src/usage.mjs; atf-web: the plan's Usage): the plan per
+  // task, or a task per step with its timeline (its step events and usage entries, in time order:
+  // which step each went to, and why). Tokens always; a cost in each provider's own unit
+  usage(pos) {
+    const { root, planId } = ctx();
+    const st = loadPlan(root, planId);
+    let config = {};
+    try {
+      config = readConfig(root) ?? {};
+    } catch {}
+    const entries = usageEntries(root, st, { config });
+    const U = summarizeUsage(entries, st);
+    const pending = entries.filter((e) => e.pending).length;
+    const tok = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(n >= 1e4 ? 0 : 1)}k` : String(n || 0));
+    const cr = (n) => (n >= 100 ? Math.round(n).toLocaleString('en') : n >= 10 ? n.toFixed(1) : n.toFixed(2));
+    const cost = (x) => [(x.credits || 0) + (x.creditsEst || 0) ? `${x.creditsEst ? '≈' : ''}${cr((x.credits || 0) + (x.creditsEst || 0))} cr` : '', x.usd ? `$${x.usd.toFixed(x.usd >= 0.01 ? 2 : 4)}` : ''].filter(Boolean).join(' · ') || '—';
+    const time = (x) => (!x.timed ? '—' : `${x.timed < x.calls ? '≈' : ''}${span(x.ms)}`);
+    const span = (ms) => (ms < 60e3 ? `${Math.round(ms / 1000)} s` : ms < 3600e3 ? `${Math.round(ms / 60e3)} min` : `${Math.floor(ms / 3600e3)} h ${String(Math.round((ms % 3600e3) / 60e3)).padStart(2, '0')}`);
+    const row = (label, x, who = '') => `  ${label.padEnd(30).slice(0, 30)} ${tok(x.tokens).padStart(6)}  ${cost(x).padEnd(16)} ${time(x).padStart(7)}  ${String(x.calls).padStart(4)} call${x.calls === 1 ? ' ' : 's'}${who ? `  ${dim(who)}` : ''}`;
+    const names = (o) => Object.entries(o ?? {}).sort((a, b) => b[1].tokens - a[1].tokens).map(([k]) => k).join(', ');
+    const pend = pending ? dim(`\n(includes ${pending} agent${pending > 1 ? 's’' : '’s'} calls on this machine not in the log yet)`) : '';
+    if (!pos[0]) {
+      const lines = [`${bold(st.title)} · ${U.total.calls} model call${U.total.calls === 1 ? '' : 's'} · ${tok(U.total.tokens)} tokens · ${time(U.total)} model time · ${cost(U.total)}`];
+      const walk = (parent, depth) => {
+        for (const id of st.order.filter((k) => (st.tasks[k]?.parent ?? null) === parent)) {
+          const x = U.tasks[id];
+          const c = U.coordination[id];
+          if (!x && !c) continue;
+          const t = st.tasks[id];
+          if (x) lines.push(row(`${'  '.repeat(depth)}${id} ${t.title}`, x, t.children?.length ? `Σ of ${t.children.join(' + ')}` : [names(x.models), names(x.agents)].filter(Boolean).join(' · ')));
+          if (c && !t.children?.length) lines.push(row(`${'  '.repeat(depth)}  ↳ coordination`, c));
+          walk(id, depth + 1);
+        }
+      };
+      walk(null, 0);
+      if (U.plan.calls) lines.push(row('the plan (coordination)', U.plan));
+      if (U.loose.calls) lines.push(row('agents on no task', U.loose));
+      if (U.total.calls) lines.push('', dim('per model'), ...Object.entries(U.models).sort((a, b) => b[1].tokens - a[1].tokens).map(([m, x]) => row(m, x, x.provider ?? '')));
+      else lines.push(dim('  no model calls recorded'));
+      return out({ usage: U, pending }, lines.join('\n') + pend);
+    }
+    const t = requireTask(st, pos[0]);
+    const x = U.tasks[t.id];
+    const timeline = taskTimeline(st, entries, t.id);
+    const lines = [`${bold(`${t.id} ${t.title}`)}${t.steps?.length ? ` · ${t.steps.length} steps` : ''}${x ? ` · ${x.calls} model call${x.calls === 1 ? '' : 's'} · ${tok(x.tokens)} tokens · ${time(x)} · ${cost(x)}` : ' · no model calls on it'}`];
+    if (x?.steps) {
+      const order = Object.keys(x.steps).sort((a, b) => (a === '-' ? 1 : b === '-' ? -1 : a - b));
+      for (const n of order) lines.push(row(n === '-' ? (t.steps?.length ? 'outside its steps' : 'its work (no steps)') : `step ${n} ${t.steps?.[n - 1]?.title ?? ''}`, x.steps[n], names(x.steps[n].models)));
+    }
+    if (U.coordination[t.id]) lines.push(row('coordination about it', U.coordination[t.id]));
+    if (timeline.length) {
+      const when = (ts) => {
+        const d = new Date(ts);
+        return Number.isNaN(+d) ? '?' : d.toLocaleTimeString('en-GB', { hour12: false });
+      };
+      lines.push('', dim('timeline'));
+      let day = null;
+      for (const e of timeline) {
+        const d = e.ts ? new Date(e.ts).toDateString() : null;
+        if (d && d !== day) lines.push(dim(`  ${new Date(e.ts).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}`)), (day = d);
+        if (e.kind === 'steps') lines.push(`  ${when(e.ts)}           ${cyan(`steps declared${e.count ? ` (${e.count})` : ''}`)}${e.actor ? dim(` by ${e.actor}`) : ''}`);
+        else if (e.kind === 'step') lines.push(`  ${when(e.ts)}           ${cyan(`step ${e.step} ${e.status === 'in_progress' ? 'started' : e.status === 'todo' ? 'open again' : e.status}`)}${e.title ? dim(` ${e.title}`) : ''}`);
+        else {
+          const to = e.step == null ? (e.coord ? 'coordination' : 'outside its steps') : `step ${e.step}${e.derived ? dim(' (worked out: written without one)') : ''}`;
+          const spanTxt = e.from && e.from !== e.to ? `${when(e.from)}–${when(e.to)}` : `${when(e.to)}         `;
+          lines.push(`  ${spanTxt}  ${(e.actor ?? '?').padEnd(10)} ${String(e.calls).padStart(3)} call${e.calls === 1 ? ' ' : 's'} ${tok(e.tokens).padStart(6)} ${(e.ms != null ? span(e.ms) : '—').padStart(6)}  → ${to}${e.pending ? yellow(' (on this machine, not in the log yet)') : ''}`);
+        }
+      }
+    }
+    out({ task: t.id, usage: x ?? null, coordination: U.coordination[t.id] ?? null, timeline }, lines.join('\n'));
   },
 
   show(pos) {

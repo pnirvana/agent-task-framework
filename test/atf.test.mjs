@@ -7585,6 +7585,17 @@ test('usage: the harnesses record each call; the plan log gets what an agent use
   assert.equal(sum.models['gpt-6.1-sol'].usd, 0);
   assert.equal(sum.agents.lead.role, 'coordinator');
   assert.ok(sum.total.credits > 0 && sum.total.creditsEst > 0);
+  // atf usage: the plan per task; a task per step, with its timeline (step events and usage entries in time order, which step each went to)
+  const all = run(['usage']);
+  assert.equal(all.usage.total.calls, sum.total.calls, 'the same sums as the Usage view');
+  const one = run(['usage', 'T1']);
+  const kinds = one.timeline.map((e) => (e.kind === 'usage' ? `usage:${e.coord ? 'coord' : e.step}` : e.kind === 'step' ? `step${e.step}:${e.status}` : e.kind));
+  assert.deepEqual(kinds.filter((k) => !k.startsWith('usage:coord')).slice(0, 6), ['steps', 'usage:1', 'step1:in_progress', 'usage:1', 'step1:done', 'step2:in_progress'], 'in time order: usage written with a step event comes first');
+  assert.ok(one.timeline.some((e) => e.kind === 'usage' && e.coord), 'the coordination about it too');
+  const txt = execFileSync('node', [ATF, 'usage', 'T1'], { cwd: dir, env: { ...process.env, ATF_DIR: '', ATF_PLAN: '', ATF_ACTOR: 'lead', ATF_ROLE: 'coordinator', XDG_STATE_HOME: path.join(dir, 'xdg-state'), XDG_CONFIG_HOME: path.join(dir, 'xdg-config'), ATF_HERDR_SOCKET: '', NO_COLOR: '1' } }).toString();
+  assert.match(txt, /^T1 Build · 2 steps · \d+ model calls/);
+  assert.match(txt, /\n {2}step 1 Plan +\S+/);
+  assert.match(txt, /timeline\n[\s\S]*steps declared \(2\)[\s\S]*→ step 1[\s\S]*step 1 done/);
   // the cockpit's payload leaves it out (the Plans workspace reads it)
   assert.match(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../adapters/web/server.mjs'), 'utf8'), /PLAN_DROP = new Set\([^)]*'usage'/);
 });
