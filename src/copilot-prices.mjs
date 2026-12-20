@@ -114,6 +114,9 @@ export function priceCall(entry, rec) {
 /** A call's AI credits at a model's list prices, or null. Pure (tested). */
 export const creditsAt = (entry, rec) => priceCall(entry, rec)?.total ?? null;
 
+// Node's fetch uses the system's proxy when this process started with NODE_USE_ENV_PROXY=1
+// (atf-web starts its server so, then takes it out of its environment: as it was at the start)
+const PROXY_ON = process.env.NODE_USE_ENV_PROXY === '1';
 const TLS = /CERT|SELF_SIGNED|UNABLE_TO|ERR_TLS|DEPTH_ZERO/;
 const ROUTE = /ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT/;
 /**
@@ -131,9 +134,11 @@ export function fetchError(e, env = process.env) {
     : ROUTE.test(code)
       ? !proxy
         ? 'no way to the host from here (DNS, a firewall, a proxy?)'
-        : env.NODE_USE_ENV_PROXY === '1'
-          ? `${proxy} and NODE_USE_ENV_PROXY=1 are set: Node ${process.version} uses a proxy from 24 on; else the proxy did not let it through (NO_PROXY?)`
-          : `no direct way out; ${proxy} is set, and Node's fetch does not use a proxy by itself (Node 24+: NODE_USE_ENV_PROXY=1 in atf-web's environment: atf-web stop, then start it with it; a restart keeps its old one)`
+        : env.NODE_USE_ENV_PROXY === '1' || (env === process.env && PROXY_ON)
+          ? `through the proxy (${proxy}), which did not let it through (its password? NO_PROXY?)`
+          : Number(process.versions.node.split('.')[0]) < 24
+            ? `no direct way out; ${proxy} is set, and Node ${process.version} cannot send fetch through it (Node 24+ can: atf-web then does)`
+            : `no direct way out; ${proxy} is set, and this process was started without the proxy for Node's fetch (atf-web started by an older atf-web: atf-web stop, then atf-web)`
       : '';
   return hint ? `${what} — ${hint}` : what;
 }

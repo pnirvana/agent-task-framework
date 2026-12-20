@@ -360,6 +360,15 @@ login, or GitHub refusing: nothing, or "Copilot ?". `[web] quota = false` (Setti
 not asked. Other subscriptions' windows (Codex's, Claude's 5-hour and weekly) can be more
 sources returning the same meter shape.
 
+Behind a proxy (`HTTPS_PROXY`/`HTTP_PROXY`, a password in its URL too), its calls to GitHub
+(the allowance, Copilot's price list) go through it: Node's fetch uses the system's proxy
+only when started with `NODE_USE_ENV_PROXY=1` (Node 24+), so atf-web starts its server so
+(`proxyEnv`; started otherwise, by hand or systemd: it starts itself again with it), and
+takes it out of its environment once started: the session daemon, its agents and shells
+start as they would have. `NO_PROXY` gets `localhost,127.0.0.1,::1` where missing (Node
+would send even those through the proxy: the ports atf-web forwards to). A read that fails
+says why in its tooltip (a certificate not trusted, the proxy refusing, no way out).
+
 ## 8. Changes and diffs
 
 v1 shows the Changes view as the board does (per plan, tasks and their files with line

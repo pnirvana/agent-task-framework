@@ -7419,8 +7419,8 @@ test('Copilot list prices: GitHub’s page parsed (tiers by input size, no cache
   await P.refreshPrices({ env, fetchFn: async () => { throw failed('ENOTFOUND', 'getaddrinfo ENOTFOUND docs.github.com'); }, now: t0 + 60 * 3600e3 });
   assert.match(P.loadPrices(env).error, /^ENOTFOUND: getaddrinfo ENOTFOUND docs\.github\.com — no way to the host/);
   assert.equal(Object.keys(P.loadPrices(env).models).length, 3, 'the copy kept');
-  assert.match(P.fetchError(failed('ECONNREFUSED', 'connect ECONNREFUSED'), { HTTPS_PROXY: 'http://proxy:3128' }), /HTTPS_PROXY is set, and Node's fetch does not use a proxy by itself \(Node 24\+: NODE_USE_ENV_PROXY=1 in atf-web's environment/);
-  assert.match(P.fetchError(failed('ECONNREFUSED', 'connect ECONNREFUSED'), { HTTPS_PROXY: 'http://proxy:3128', NODE_USE_ENV_PROXY: '1' }), /HTTPS_PROXY and NODE_USE_ENV_PROXY=1 are set: Node v\d+/, 'set: not told to set it again');
+  assert.match(P.fetchError(failed('ECONNREFUSED', 'connect ECONNREFUSED'), { HTTPS_PROXY: 'http://proxy:3128' }), /HTTPS_PROXY is set, and (this process was started without the proxy|Node v\d+ cannot)/);
+  assert.match(P.fetchError(failed('ECONNREFUSED', 'connect ECONNREFUSED'), { HTTPS_PROXY: 'http://proxy:3128', NODE_USE_ENV_PROXY: '1' }), /through the proxy \(HTTPS_PROXY\), which did not let it through/, 'on: not told to turn it on');
   assert.match(P.fetchError(failed('UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'unable to get local issuer certificate'), {}), /a certificate Node does not trust .*NODE_EXTRA_CA_CERTS/);
   assert.equal(P.fetchError(Object.assign(new Error('x'), { name: 'TimeoutError' })), 'no answer in time');
   // a call costs its credits as Copilot counted them; else at the list; a model not on it: no price
@@ -7612,6 +7612,18 @@ test('top bar quota: Copilot’s allowance as GitHub tells its editors (a limit,
   assert.match((await quotaSource({ env: { PI_CODING_AGENT_DIR: path.join(dir, 'none'), XDG_DATA_HOME: path.join(dir, 'none') }, fetchFn })()).none, /no Copilot login/);
   assert.equal(asked.length, 2);
   assert.match((await quotaSource({ env, fetchFn: async () => ({ ok: false, status: 401 }) })()).error, /401/);
+  // atf-web behind a proxy: its server started with Node's proxy on (NODE_USE_ENV_PROXY, Node 24+), this machine's own names never through it
+  const { proxyEnv } = await import('../adapters/web/server.mjs');
+  const pe = proxyEnv({ HTTPS_PROXY: 'http://lea:pw@proxy.corp.test:3128', no_proxy: 'corp.test,localhost' }, '26.1.0');
+  assert.deepEqual([pe.NODE_USE_ENV_PROXY, pe.ATF_WEB_ENV_PROXY, pe.no_proxy, pe.NO_PROXY], ['1', '1', 'corp.test,localhost,127.0.0.1,::1', undefined]);
+  assert.equal(proxyEnv(pe, '26.1.0'), pe, 'once is enough: no change, no start again');
+  const none = { PATH: '/bin' };
+  assert.equal(proxyEnv(none, '26.1.0'), none, 'no proxy: as it is');
+  const old = { HTTPS_PROXY: 'http://proxy:3128' };
+  assert.equal(proxyEnv(old, '22.12.0'), old, 'a Node without it: as it is');
+  const off = { HTTPS_PROXY: 'http://proxy:3128', NODE_USE_ENV_PROXY: '0' };
+  assert.equal(proxyEnv(off, '26.1.0'), off, 'turned off by you: left off');
+  assert.equal(proxyEnv({ HTTPS_PROXY: 'x', NODE_USE_ENV_PROXY: '1' }, '26.1.0').ATF_WEB_ENV_PROXY, undefined, 'on by you: yours (only NO_PROXY added to)');
 });
 
 test('usage rows: model time recorded and added up; a task its steps (each with its models and agents), a part its tasks; sorted within each part by cost (one unit), tokens or model time', async () => {

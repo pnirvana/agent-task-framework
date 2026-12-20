@@ -168,6 +168,31 @@ const gzipped = new Map(); // a vendor file → {tag, data}: compressed once
 
 
 /** The token in the URL atf-web prints: ~/.config/atf/web-token (0600), made once. */
+/**
+ * atf-web's environment with the system's proxy on for Node's fetch: Node uses HTTPS_PROXY /
+ * HTTP_PROXY (and NO_PROXY, and a password in the URL) only when started with
+ * NODE_USE_ENV_PROXY=1 (Node 24+), read once at its start. So atf-web starts its server with it
+ * where a proxy is set (its calls to GitHub: the Copilot allowance, the price list); the server
+ * then takes it out of its own environment again (ATF_WEB_ENV_PROXY: it was atf-web's), so the
+ * session daemon, its agents and shells start as they would have. Set by you: left as it is.
+ * NO_PROXY gets this machine's own names added where missing (they inherit that: never what
+ * anyone wants through a proxy). Pure (tested).
+ */
+export function proxyEnv(env = process.env, version = process.versions.node) {
+  const proxy = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy'].some((k) => env[k]);
+  if (!proxy || Number(String(version).split('.')[0]) < 24) return env;
+  if (env.NODE_USE_ENV_PROXY != null && env.NODE_USE_ENV_PROXY !== '1') return env; // yours: off
+  const add = env.NODE_USE_ENV_PROXY == null ? { NODE_USE_ENV_PROXY: '1', ATF_WEB_ENV_PROXY: '1' } : {};
+  // this machine itself never through the proxy (Node's would take even 127.0.0.1 there): its
+  // ports atf-web forwards to, its own; NO_PROXY with them (kept: fetch reads it when it asks)
+  const k = env.NO_PROXY != null || env.no_proxy == null ? 'NO_PROXY' : 'no_proxy';
+  const have = String(env[k] ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+  const local = LOCAL_HOSTS.filter((h) => !have.includes(h));
+  if (!local.length && !Object.keys(add).length) return env;
+  return { ...env, ...add, ...(local.length ? { [k]: [...have, ...local].join(',') } : {}) };
+}
+const LOCAL_HOSTS = ['localhost', '127.0.0.1', '::1'];
+
 export function webToken(file = path.join(userConfigDir(), 'web-token')) {
   try {
     const t = fs.readFileSync(file, 'utf8').trim();
@@ -2057,7 +2082,7 @@ if (process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.
     const log = logOf(p);
     fs.mkdirSync(path.dirname(log), { recursive: true });
     const fd = fs.openSync(log, 'a');
-    const child = spawn(process.execPath, [SELF, ...serveArgs(only), '--foreground', '--detached'], { detached: true, stdio: ['ignore', fd, fd], env: process.env });
+    const child = spawn(process.execPath, [SELF, ...serveArgs(only), '--foreground', '--detached'], { detached: true, stdio: ['ignore', fd, fd], env: proxyEnv() });
     child.unref();
     let exited = null;
     child.on('exit', (code) => (exited = code ?? 1));
@@ -2147,6 +2172,19 @@ if (process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.
   }
   const detached = argv.includes('--detached');
   process.on('SIGHUP', () => {}); // survive the terminal that started it
+  if (proxyEnv() !== process.env) {
+    // a proxy, and this server started without NODE_USE_ENV_PROXY (by hand, systemd, an older
+    // atf-web's restart): this command again with it, this process waiting for it (signals passed on)
+    const child = spawn(process.execPath, [SELF, ...argv], { stdio: 'inherit', env: proxyEnv() });
+    for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => child.kill(sig));
+    child.on('exit', (code, sig) => process.exit(code ?? (sig ? 1 : 0)));
+    await new Promise(() => {});
+  }
+  if (process.env.ATF_WEB_ENV_PROXY) {
+    // on for this process (read when it started); not for the session daemon, agents and shells it starts
+    delete process.env.NODE_USE_ENV_PROXY;
+    delete process.env.ATF_WEB_ENV_PROXY;
+  }
   const stopStats = argv.includes('--no-stats') ? () => {} : startStats(); // ~/.local/state/atf/web-stats.log (./stats.mjs)
   const stamp = () => new Date().toLocaleTimeString();
   let w = null;
@@ -2169,10 +2207,10 @@ if (process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.
     const args = [SELF, ...serveArgs(only), '--foreground', ...(detached ? ['--detached'] : [])];
     if (detached) {
       const fd = fs.openSync(logOf(port), 'a');
-      spawn(process.execPath, args, { detached: true, stdio: ['ignore', fd, fd], env: process.env }).unref();
+      spawn(process.execPath, args, { detached: true, stdio: ['ignore', fd, fd], env: proxyEnv() }).unref();
       process.exit(0);
     }
-    const child = spawn(process.execPath, args, { stdio: 'inherit' });
+    const child = spawn(process.execPath, args, { stdio: 'inherit', env: proxyEnv() });
     // ctrl-c reaches it too (the terminal's process group); a TERM sent here is passed on
     process.removeAllListeners('SIGINT').on('SIGINT', () => {});
     process.removeAllListeners('SIGTERM').on('SIGTERM', () => child.kill('SIGTERM'));
