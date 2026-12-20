@@ -7463,11 +7463,11 @@ test('usage: the harnesses record each call; the plan log gets what an agent use
     assert.equal(U.pendingCalls(root, plan, 'w1').calls.length, 1, 'in its own file, not in the log yet');
     assert.equal(state().usage.length, 0);
 
-    // its step starts: what it used before goes in the log with it (before its steps)
+    // its step starts: what it used before goes in the log with it (its steps declared: step 1's)
     run(['step', 'T1', '1', 'start', '--as', 'w1'], { ATF_ACTOR: 'w1', ATF_ROLE: 'subagent' });
     let st = state();
     assert.equal(st.usage.length, 1);
-    assert.deepEqual([st.usage[0].actor, st.usage[0].task, st.usage[0].step, st.usage[0].models['gpt-6-luna'].credits], ['w1', 'T1', null, 0.20303]);
+    assert.deepEqual([st.usage[0].actor, st.usage[0].task, st.usage[0].step, st.usage[0].models['gpt-6-luna'].credits], ['w1', 'T1', 1, 0.20303], 'its steps declared: the first one not done');
     assert.equal(U.pendingCalls(root, plan, 'w1').calls.length, 0, 'marked as written');
 
     // GitHub's list prices as read on this machine (src/copilot-prices.mjs)
@@ -7563,8 +7563,20 @@ test('usage: the harnesses record each call; the plan log gets what an agent use
   const st = JSON.parse(fs.readFileSync(path.join(root, 'plans', plan, 'state.json'), 'utf8'));
   const sum = U.summarizeUsage(U.usageEntries(root, st), st);
   const t1 = sum.tasks.T1;
-  assert.deepEqual(Object.keys(t1.steps).sort(), ['-', '1', '2'], 'before its steps, step 1, step 2 (and after: none)');
-  assert.equal(t1.steps['1'].calls, 4);
+  assert.deepEqual(Object.keys(t1.steps).sort(), ['1', '2'], 'step 1 (from its steps declared), step 2');
+  assert.equal(t1.steps['1'].calls, 5);
+  // the step going on when a call ended: one started (not finished), else the first not done yet
+  // (the skill's way: each checked off, none started); none before its steps were declared, or after the last
+  const h = (...xs) => ({ steps: [{ n: 1 }, { n: 2 }, { n: 3 }], history: xs.map(([ts, type, step, status]) => ({ ts: `2026-12-20T10:0${ts}:00Z`, type, step, status })) });
+  const at = (m) => `2026-12-20T10:0${m}:30Z`;
+  const ticked = h([1, 'steps'], [3, 'step', 1, 'done'], [5, 'step', 2, 'done'], [7, 'step', 3, 'done']);
+  assert.deepEqual([0, 2, 4, 6, 8].map((m) => U.stepAt(ticked, at(m))), [null, 1, 2, 3, null]);
+  const started = h([1, 'steps'], [2, 'step', 2, 'in_progress'], [4, 'step', 2, 'done'], [6, 'step', 1, 'todo']);
+  assert.deepEqual([1, 3, 5, 7].map((m) => U.stepAt(started, at(m))), [1, 2, 1, 1], 'started: that one; done: back to the first not done');
+  assert.equal(U.stepAt({ steps: [], history: [] }, at(1)), null, 'no steps');
+  // an entry written without its step (before this rule): worked out from the history when added up
+  const old = U.summarizeUsage([{ actor: 'w', role: 'agent', task: 'T9', step: null, from: at(4), to: at(4), models: { m: { calls: 1, input: 5, output: 1 } } }], { order: ['T9'], tasks: { T9: { ...ticked, id: 'T9', children: [] } } });
+  assert.deepEqual(Object.keys(old.tasks.T9.steps), ['2']);
   assert.equal(t1.agents.w1.calls, 1 + 4 + 2 + 1);
   assert.equal(sum.coordination.T1.calls, 1, 'the coordinator’s about T1: apart');
   assert.equal(sum.plan.calls, 1, 'about no task: the coordinator’s plan note');

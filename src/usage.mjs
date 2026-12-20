@@ -200,14 +200,30 @@ export function addPriced(sum, lines) {
   return sum;
 }
 
-/** The step of task `t` going on at `ts`: the last one started by then, or null (before its steps). */
+/**
+ * The step of task `t` going on at `ts`, as its history says by then: one started and not
+ * finished (the latest), else the first not done yet (agents mostly check a step off without
+ * starting it: `atf step T3 2`, the skill's way); null before its steps were declared, or after
+ * the last is done. Pure (tested).
+ */
 export function stepAt(t, ts) {
-  let n = null;
+  let declared = false;
+  let started = null;
+  const finished = new Set();
   for (const h of t?.history ?? []) {
     if (String(h.ts) > String(ts)) break;
-    if (h.type === 'step' && h.status === 'in_progress') n = h.step;
+    if (h.type === 'steps') declared = true;
+    if (h.type !== 'step') continue;
+    declared = true;
+    if (h.status === 'in_progress') (started = h.step), finished.delete(h.step);
+    else if (h.status === 'done' || h.status === 'skipped') {
+      finished.add(h.step);
+      if (started === h.step) started = null;
+    } else finished.delete(h.step); // open again
   }
-  return n;
+  if (started != null) return started;
+  if (!declared) return null;
+  return (t.steps ?? []).find((x) => !finished.has(x.n))?.n ?? null;
 }
 
 /** The leaf task an actor works on: the one it has in progress (the latest started), else the one it last started (in review, sent back), or null. */
@@ -341,7 +357,10 @@ export function summarizeUsage(entries, st = null) {
       into((t.models ??= {}), model, m);
       into((t.agents ??= {}), e.actor || '?', m).harness ??= m.harness ?? null;
       // its steps: each with its models and agents; '-' outside its steps (before the first, none)
-      const sp = into((t.steps ??= {}), e.step == null ? '-' : String(e.step), m);
+      // an entry without a step: worked out again from the task's history (written before a step
+      // checked off without a start counted: all of it was "outside its steps")
+      const n = e.step ?? (st?.tasks?.[e.task] ? stepAt(st.tasks[e.task], e.to ?? e.from) : null);
+      const sp = into((t.steps ??= {}), n == null ? '-' : String(n), m);
       into((sp.models ??= {}), model, m);
       into((sp.agents ??= {}), e.actor || '?', m);
     }

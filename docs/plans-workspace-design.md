@@ -81,7 +81,7 @@ Three columns.
     spread over the bins its span covers (`plan.mjs` usageSeries, usageScatter). Agents' work
     blue, coordination orange, checked for colour blindness on the dark surface. Then the
     plan's tree, each level its parts added up: a part its tasks (`h`/▸ folds it), a task its steps
-    (`l` or ▸; "outside its steps": before the first, or none), a step its models and agents
+    (`l` or ▸; a call counts to the step going on when it ended: one started and not finished, else the first not done yet, as agents mostly check steps off without starting them; "outside its steps": before they were declared, after the last, or none), a step its models and agents
     (`l` again), then the task's models and agents; a model's row opens (a click, `l` a third time) to how its cost was worked out: per list, tier and prices, each kind's tokens × its price = its credits (kept with the usage when it was priced, so they add up whatever the list says since; usage from before: its tokens), and for calls GitHub counted (its response to the harness said: pi, opencode or Copilot CLI alike), its count beside what the list would give. A task's cost tooltip: its credits by token kind. The coordination about a task on a line
     of its own under it, not added to it (an open part's: about the part itself; folded: its
     tasks' too). Last the coordination about no task, an agent's calls on no task. Sorted in
