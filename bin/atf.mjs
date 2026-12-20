@@ -3291,13 +3291,13 @@ const commands = {
           if (!x && !c) continue;
           const t = st.tasks[id];
           if (x) lines.push(row(`${'  '.repeat(depth)}${id} ${t.title}`, x, t.children?.length ? `Σ of ${t.children.join(' + ')}` : [names(x.models), names(x.agents)].filter(Boolean).join(' · ')));
-          if (c && !t.children?.length) lines.push(row(`${'  '.repeat(depth)}  ↳ coordination`, c));
+          if (c && !t.children?.length) lines.push(row(`${'  '.repeat(depth)}  ↳ coordination`, c, [names(c.models), names(c.agents)].filter(Boolean).join(' · ')));
           walk(id, depth + 1);
         }
       };
       walk(null, 0);
-      if (U.plan.calls) lines.push(row('the plan (coordination)', U.plan));
-      if (U.loose.calls) lines.push(row('agents on no task', U.loose));
+      if (U.plan.calls) lines.push(row('the plan (coordination)', U.plan, [names(U.plan.models), names(U.plan.agents)].filter(Boolean).join(' · ')));
+      if (U.loose.calls) lines.push(row('agents on no task', U.loose, [names(U.loose.models), names(U.loose.agents)].filter(Boolean).join(' · ')));
       if (U.total.calls) lines.push('', dim('per model'), ...Object.entries(U.models).sort((a, b) => b[1].tokens - a[1].tokens).map(([m, x]) => row(m, x, x.provider ?? '')));
       else lines.push(dim('  no model calls recorded'));
       return out({ usage: U, pending }, lines.join('\n') + pend);
@@ -3315,7 +3315,7 @@ const commands = {
       for (const n of order) lines.push(row(label(n), x.steps[n], names(x.steps[n].models)));
       if (order.some((n) => n.includes('..'))) lines.push(dim('  (steps checked off together, no call between them: their work cannot be told apart)'));
     }
-    if (U.coordination[t.id]) lines.push(row('coordination about it', U.coordination[t.id]));
+    if (U.coordination[t.id]) lines.push(row('coordination about it', U.coordination[t.id], [names(U.coordination[t.id].models), names(U.coordination[t.id].agents)].filter(Boolean).join(' · ')));
     if (timeline.length) {
       const when = (ts) => {
         const d = new Date(ts);

@@ -7727,6 +7727,15 @@ test('usage rows: model time recorded and added up; a task its steps (each with 
   assert.ok(kinds(usageRows(U, p)).includes('coordT2'), 'the coordination about a task under it');
   assert.ok(!kinds(usageRows(U, p)).includes('coordP1'), 'an open part: its tasks’ coordination under them, not again');
   assert.equal(usageRows(U, p, { folded: new Set(['P1']) }).rows.find((x) => x.kind === 'coord').sum.calls, 1, 'a folded part: all of it');
+  // the coordination (about a task, the plan) and agents on no task: open to their models and agents
+  const U2 = summarizeUsage([...entries, { actor: 'lead', role: 'coordinator', models: m('opus', 90, { credits: 2 }) }, { actor: 'w9', role: 'agent', models: m('luna', 10) }], p);
+  assert.deepEqual([U2.coordination.T2.models.sonnet.calls, U2.coordination.T2.agents.lead.calls, U2.plan.models.opus.tokens, U2.loose.agents.w9.calls], [1, 1, 90, 1]);
+  const co = usageRows(U2, p).rows.find((x) => x.kind === 'coord' && x.id === 'T2');
+  assert.deepEqual([co.key, co.can, co.open], ['T2~c', true, false]);
+  const k2 = kinds(usageRows(U2, p, { open: new Set(['T2~c', 'T2~c@sonnet', '~plan', '~loose']) }));
+  assert.deepEqual(k2.slice(k2.indexOf('coordT2'), k2.indexOf('coordT2') + 4), ['coordT2', 'modelsonnet', 'pricesonnet', 'agentlead'], 'open: its models (a model: its cost worked out) and coordinators');
+  assert.deepEqual(k2.slice(-6), ['plan', 'modelopus', 'agentlead', 'loose', 'modelluna', 'agentw9']);
+  assert.equal(usageRows(U2, p, { folded: new Set(['P1']), open: new Set(['P1~c']) }).rows.find((x) => x.kind === 'coord').can, false, 'a part’s added up: not opened');
 });
 
 test('usage over time: each entry spread over the bins its span covers (round sizes, local hours), agents’ work and coordination apart; the scatter: tasks by model time and cost in one unit', async () => {

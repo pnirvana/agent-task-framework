@@ -734,6 +734,16 @@ export function usageRows(U, p, { sort = 'order', open = new Set(), folded = new
       if (key && open.has(key)) rows.push({ kind: 'price', id, name, depth: depth + 1, sum });
     }
   };
+  // coordination (about a task, the plan) and agents on no task: open to their models and agents
+  // (key `${id}~c`, `~plan`, `~loose`; a part's added up from its tasks: without them, not opened)
+  const apart = (kind, id, depth, sum) => {
+    const key = kind === 'coord' ? `${id}~c` : `~${kind}`;
+    const can = !!sum.models;
+    rows.push({ kind, id, depth, sum, key, can, open: can && open.has(key) });
+    if (!can || !open.has(key)) return;
+    named(sum.models, depth + 1, 'model', id, key);
+    named(sum.agents, depth + 1, 'agent', id);
+  };
   const walk = (ids, depth) => {
     for (const id of order(ids, (k) => usageValue(U.tasks[k], by, unit))) {
       const s = U.tasks[id] ?? null;
@@ -741,7 +751,7 @@ export function usageRows(U, p, { sort = 'order', open = new Set(), folded = new
       rows.push({ kind: 'task', id, depth, sum: s, parent, open: parent ? !folded.has(id) : open.has(id) });
       // the coordination about it; an open part's: about the part itself (its tasks' show under them)
       const c = parent && !folded.has(id) ? less(U.coordination[id], p.tasks[id].children.map((k) => U.coordination[k])) : U.coordination[id];
-      if (c?.calls > 0) rows.push({ kind: 'coord', id, depth, sum: c });
+      if (c?.calls > 0) apart('coord', id, depth, c);
       if (parent) {
         if (!folded.has(id)) walk(kids(id), depth + 1);
         continue;
@@ -760,8 +770,8 @@ export function usageRows(U, p, { sort = 'order', open = new Set(), folded = new
     }
   };
   walk(kids(null), 0);
-  if (U.plan?.calls) rows.push({ kind: 'plan', depth: 0, sum: U.plan });
-  if (U.loose?.calls) rows.push({ kind: 'loose', depth: 0, sum: U.loose });
+  if (U.plan?.calls) apart('plan', null, 0, U.plan);
+  if (U.loose?.calls) apart('loose', null, 0, U.loose);
   return { unit, by, dir, rows };
 }
 

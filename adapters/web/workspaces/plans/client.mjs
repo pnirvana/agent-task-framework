@@ -981,7 +981,8 @@ export default function mount(host, atf) {
         out.push(el('div', { class: `px-urow t${row.parent ? ' parent' : ''}`, style: guides(row.depth), title: row.parent ? `${id}: its tasks added up (${t.children.join(', ')}); its own agents’ work: none. The coordination about it: apart` : '', 'data-key': `t-${id}`, 'data-pick': id, onclick: () => pickRow(`t-${id}`) },
           el('span', { class: 'id mono', style: pad }, tw, id), cell('tt', t.title), ...(s ? line(s, what, row.parent ? null : t, row.parent) : none())));
       } else if (row.kind === 'coord') {
-        out.push(el('div', { class: 'px-urow sub co', style: guides(row.depth) }, cell('id'), cell('tt', el('span', { style: pad }, '↳ coordination about it')), ...line(s, '')));
+        const tw = row.can ? el('span', { class: 'tw', title: 'its models and coordinators' }, row.open ? '▾' : '▸') : '';
+        out.push(el('div', { class: 'px-urow sub co', style: guides(row.depth), ...(row.can ? { onclick: () => toggleSteps(row.key) } : {}) }, cell('id'), cell('tt', el('span', { style: pad }, tw, '↳ coordination about it')), ...line(s, row.can ? byUse(s.models).map(([k]) => k).join(', ') : '')));
       } else if (row.kind === 'step') {
         const k = `${row.id}#${row.n}`;
         const [a, z] = String(row.n).split('..');
@@ -997,7 +998,8 @@ export default function mount(host, atf) {
       } else if (row.kind === 'agent') {
         out.push(el('div', { class: 'px-urow sub', style: guides(row.depth) }, cell('id'), cell('tt', el('span', { style: pad }, el('span', { class: 'dim' }, 'agent '), row.name)), ...line(s, s.harness ?? '')));
       } else {
-        out.push(el('div', { class: 'px-urow t none' }, cell('id'), cell('tt dim', row.kind === 'plan' ? 'the plan: coordination about no task' : 'agents, on no task (none started)'), ...line(s, '')));
+        const tw = row.can ? el('span', { class: 'tw', title: row.kind === 'plan' ? 'its models and coordinators' : 'their models and agents' }, row.open ? '▾' : '▸') : cell('tw');
+        out.push(el('div', { class: 'px-urow t none', ...(row.can ? { onclick: () => toggleSteps(row.key) } : {}) }, el('span', { class: 'id mono' }, tw), cell('tt dim', row.kind === 'plan' ? 'the plan: coordination about no task' : 'agents, on no task (none started)'), ...line(s, row.can ? [byUse(s.models).map(([k]) => k).join(', '), byUse(s.agents).map(([k]) => k).join(', ')].filter(Boolean).join(' · ') : '')));
       }
     }
     if (!rows.length) out.push(el('div', { class: 'dim px-unote' }, 'None on a task.'));
@@ -1333,8 +1335,10 @@ export default function mount(host, atf) {
       if (t.children.length) return void (open === S.ufold.has(id) && toggleUPart(id));
       // again: each model's cost worked out
       const T = S.usage?.data?.tasks?.[id];
-      const steps = Object.keys(T?.steps ?? {}).map((n) => `${id}#${n}`);
-      const models = [...Object.keys(T?.models ?? {}).map((m) => `${id}@${m}`), ...Object.entries(T?.steps ?? {}).flatMap(([n, x]) => Object.keys(x.models ?? {}).map((m) => `${id}#${n}@${m}`))];
+      // the coordination about it opens with the steps, its models' costs with theirs
+      const C = S.usage?.data?.coordination?.[id];
+      const steps = [...Object.keys(T?.steps ?? {}).map((n) => `${id}#${n}`), ...(C?.models ? [`${id}~c`] : [])];
+      const models = [...Object.keys(T?.models ?? {}).map((m) => `${id}@${m}`), ...Object.entries(T?.steps ?? {}).flatMap(([n, x]) => Object.keys(x.models ?? {}).map((m) => `${id}#${n}@${m}`)), ...Object.keys(C?.models ?? {}).map((m) => `${id}~c@${m}`)];
       const any = (ks) => ks.some((k) => S.uopen.has(k));
       const shut = (ks) => ks.forEach((k) => S.uopen.delete(k));
       if (open) !S.uopen.has(id) ? S.uopen.add(id) : !any(steps) ? steps.forEach((k) => S.uopen.add(k)) : models.forEach((k) => S.uopen.add(k));

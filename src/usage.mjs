@@ -374,13 +374,18 @@ export function summarizeUsage(entries, st = null) {
       if (e.person) a.person ??= e.person;
       into((a.models ??= {}), model, m);
       if (e.task) (a.tasks ??= new Set()).add(e.task);
+      // coordination and agents on no task: with their models and agents too (the view opens them)
+      const apart = (x) => {
+        add(x, m);
+        into((x.models ??= {}), model, m);
+        into((x.agents ??= {}), e.actor || '?', m).harness ??= m.harness ?? null;
+      };
       if (coord) {
-        if (e.task) into(out.coordination, e.task, m);
-        else add(out.plan, m);
+        apart(e.task ? (out.coordination[e.task] ??= blank()) : out.plan);
         continue;
       }
       if (!e.task) {
-        add(out.loose, m); // an agent's on no task (none started): not coordination
+        apart(out.loose); // an agent's on no task (none started): not coordination
         continue;
       }
       const t = into(out.tasks, e.task, m);
