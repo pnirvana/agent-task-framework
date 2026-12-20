@@ -194,3 +194,19 @@ Three columns.
 
 - Dependencies drawn: what blocks what, the critical path.
 - The search over every plan (the index's filter): which plan was that in?
+- A potential cost improvement, to weigh against the usage of real plans: shorter coordinator
+  sessions, ATF as their memory. A coordinator kept running all day (delegating, answering
+  questions about the plan, replanning) carries a long conversation, and every call sends it
+  again. Where the provider caches it for a short time only, a wake after a pause writes all of
+  it again (the Usage view's "after a pause of 5+ min" shows what that costs); a fresh session
+  from what ATF keeps (the brief, the latest checkpoint, the open items, the decisions relayed)
+  would send far less. Questions about the plan could go to a short session that reads ATF,
+  not to the day-long coordinator. What it needs: the coordinator records its decisions and
+  replans as they happen and writes a checkpoint before it waits (else a fresh one lacks what
+  only the chat held); atf-web suggests a fresh start, the human decides (`atf coordinate
+  --fresh` exists). The caveats: it would be tuned to how one model and provider cache and
+  bill (how long a cache lasts, what writing and reading it cost, how a harness compacts), and
+  others chosen as coordinator work and bill differently: where caching is long or cheap, a
+  resumed session may cost less than a fresh one. And a fresh coordinator is only as good as
+  what ATF holds: thin checkpoints, a worse coordinator. Measured first, per model, before
+  anything is built.
