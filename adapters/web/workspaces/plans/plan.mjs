@@ -747,7 +747,7 @@ export function usageRows(U, p, { sort = 'order', open = new Set(), folded = new
         continue;
       }
       if (!s || !open.has(id)) continue;
-      const steps = Object.entries(s.steps ?? {}).sort((a, b) => (a[0] === '-' ? -1 : b[0] === '-' ? 1 : a[0] - b[0]));
+      const steps = Object.entries(s.steps ?? {}).sort((a, b) => (a[0] === '-' ? -1 : b[0] === '-' ? 1 : parseInt(a[0]) - parseInt(b[0]))); // '2..4': steps checked off together
       for (const [n, x] of order(steps, (q) => usageValue(q[1], by, unit))) {
         const k = `${id}#${n}`;
         rows.push({ kind: 'step', id, n, depth: depth + 1, sum: x, open: open.has(k) });

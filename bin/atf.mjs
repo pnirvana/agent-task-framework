@@ -3307,8 +3307,13 @@ const commands = {
     const timeline = taskTimeline(st, entries, t.id);
     const lines = [`${bold(`${t.id} ${t.title}`)}${t.steps?.length ? ` · ${t.steps.length} steps` : ''}${x ? ` · ${x.calls} model call${x.calls === 1 ? '' : 's'} · ${tok(x.tokens)} tokens · ${time(x)} · ${cost(x)}` : ' · no model calls on it'}`];
     if (x?.steps) {
-      const order = Object.keys(x.steps).sort((a, b) => (a === '-' ? 1 : b === '-' ? -1 : a - b));
-      for (const n of order) lines.push(row(n === '-' ? (t.steps?.length ? 'outside its steps' : 'its work (no steps)') : `step ${n} ${t.steps?.[n - 1]?.title ?? ''}`, x.steps[n], names(x.steps[n].models)));
+      const order = Object.keys(x.steps).sort((a, b) => (a === '-' ? 1 : b === '-' ? -1 : parseInt(a) - parseInt(b)));
+      const label = (n) => {
+        const [a, z] = n.split('..');
+        return n === '-' ? (t.steps?.length ? 'outside its steps' : 'its work (no steps)') : z ? `steps ${a}–${z} together` : `step ${n} ${t.steps?.[n - 1]?.title ?? ''}`;
+      };
+      for (const n of order) lines.push(row(label(n), x.steps[n], names(x.steps[n].models)));
+      if (order.some((n) => n.includes('..'))) lines.push(dim('  (steps checked off together, no call between them: their work cannot be told apart)'));
     }
     if (U.coordination[t.id]) lines.push(row('coordination about it', U.coordination[t.id]));
     if (timeline.length) {
@@ -3324,7 +3329,7 @@ const commands = {
         if (e.kind === 'steps') lines.push(`  ${when(e.ts)}           ${cyan(`steps declared${e.count ? ` (${e.count})` : ''}`)}${e.actor ? dim(` by ${e.actor}`) : ''}`);
         else if (e.kind === 'step') lines.push(`  ${when(e.ts)}           ${cyan(`step ${e.step} ${e.status === 'in_progress' ? 'started' : e.status === 'todo' ? 'open again' : e.status}`)}${e.title ? dim(` ${e.title}`) : ''}`);
         else {
-          const to = e.step == null ? (e.coord ? 'coordination' : 'outside its steps') : `step ${e.step}${e.derived ? dim(' (worked out: written without one)') : ''}`;
+          const to = e.step == null ? (e.coord ? 'coordination' : 'outside its steps') : `${e.together ? `steps ${e.together.replace('..', '–')} (checked off together)` : `step ${e.step}`}${e.derived ? dim(' (worked out: written without one)') : ''}`;
           const spanTxt = e.from && e.from !== e.to ? `${when(e.from)}–${when(e.to)}` : `${when(e.to)}         `;
           lines.push(`  ${spanTxt}  ${(e.actor ?? '?').padEnd(10)} ${String(e.calls).padStart(3)} call${e.calls === 1 ? ' ' : 's'} ${tok(e.tokens).padStart(6)} ${(e.ms != null ? span(e.ms) : '—').padStart(6)}  → ${to}${e.pending ? yellow(' (on this machine, not in the log yet)') : ''}`);
         }

@@ -66,9 +66,12 @@ For each task:
 3. Report at real milestones, not on every step, roughly every few minutes of work:
    `atf progress T3 "migrations written, wiring handlers" --pct 40`
    When the work has distinct parts (deploy four services, migrate three schemas),
-   declare them when you start: `atf steps T3 "deploy gateway" "deploy refund" …`, and
-   check each off as it is done: `atf step T3 2` (the board shows `2/4 · <the current
-   step>`, and the task's percent follows). **The steps are all the work still to do:**
+   declare them when you start: `atf steps T3 "deploy gateway" "deploy refund" …`, start
+   each as you begin it: `atf step T3 2 start`, and check it off the moment it is done,
+   before you begin the next: `atf step T3 2` (the board shows `2/4 · <the current step>`,
+   and the task's percent follows). Never check several off together at the end: what
+   each step used (model time, tokens, credits) is measured between these, and steps
+   checked off together cannot be told apart. **The steps are all the work still to do:**
    work you find on the way (a failing test to fix, a follow-up the task needs) gets a
    step before you start it: `atf steps T3 --add "fix the flaky refund test"`. Never work
    on with every step done (the board then shows the task as finished while you still

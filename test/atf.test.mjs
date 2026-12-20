@@ -7575,8 +7575,22 @@ test('usage: the harnesses record each call; the plan log gets what an agent use
   assert.deepEqual([1, 3, 5, 7].map((m) => U.stepAt(started, at(m))), [1, 2, 1, 1], 'started: that one; done: back to the first not done');
   assert.equal(U.stepAt({ steps: [], history: [] }, at(1)), null, 'no steps');
   // an entry written without its step (before this rule): worked out from the history when added up
-  const old = U.summarizeUsage([{ actor: 'w', role: 'agent', task: 'T9', step: null, from: at(4), to: at(4), models: { m: { calls: 1, input: 5, output: 1 } } }], { order: ['T9'], tasks: { T9: { ...ticked, id: 'T9', children: [] } } });
-  assert.deepEqual(Object.keys(old.tasks.T9.steps), ['2']);
+  const was = (m) => ({ actor: 'w', role: 'agent', task: 'T9', step: null, from: at(m), to: at(m), models: { m: { calls: 1, input: 5, output: 1 } } });
+  const old = U.summarizeUsage([was(4), was(6)], { order: ['T9'], tasks: { T9: { ...ticked, id: 'T9', children: [] } } });
+  assert.deepEqual(Object.keys(old.tasks.T9.steps), ['2', '3']);
+  // steps checked off together (no call between the ticks): one row, their work cannot be told apart
+  const batch = { id: 'T7', children: [], steps: [{ n: 1 }, { n: 2 }, { n: 3 }], history: [[1, 'steps'], [5, 'step', 1, 'done'], [5, 'step', 2, 'done'], [5, 'step', 3, 'done']].map(([m, type, step, status]) => ({ ts: `2026-12-20T10:0${m}:00Z`, type, step, status })) };
+  const use = (m, step) => ({ actor: 'w', role: 'agent', task: 'T7', step, from: at(m), to: at(m), models: { m: { calls: 2, input: 5, output: 1 } } });
+  assert.deepEqual(U.stepGroups(batch, [use(4, 1)]), { 1: '1..3', 2: '1..3', 3: '1..3' });
+  const sb = U.summarizeUsage([use(4, 1), use(6, null)], { order: ['T7'], tasks: { T7: batch } });
+  assert.deepEqual(Object.keys(sb.tasks.T7.steps).sort(), ['-', '1..3']);
+  // a call between two ticks: apart
+  const apart = { ...batch, history: batch.history.map((h, i) => (i === 3 ? { ...h, ts: '2026-12-20T10:08:00Z' } : h)) };
+  assert.deepEqual(U.stepGroups(apart, [use(4, 1), use(7, 3)]), { 1: '1..2', 2: '1..2' }, 'step 3 had its own work');
+  assert.deepEqual(U.stepGroups(ticked, [use(2, 1), use(4, 2), use(6, 3)]), {}, 'each with its own work: none');
+  // the Usage view's row for them sorts with the steps
+  const { usageRows: rowsOf } = await import('../adapters/web/workspaces/plans/plan.mjs');
+  assert.deepEqual(rowsOf(sb, { order: ['T7'], tasks: { T7: batch } }, { open: new Set(['T7']) }).rows.filter((r) => r.kind === 'step').map((r) => r.n), ['-', '1..3']);
   assert.equal(t1.agents.w1.calls, 1 + 4 + 2 + 1);
   assert.equal(sum.coordination.T1.calls, 1, 'the coordinator’s about T1: apart');
   assert.equal(sum.plan.calls, 1, 'about no task: the coordinator’s plan note');

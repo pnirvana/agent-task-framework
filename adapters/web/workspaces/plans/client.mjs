@@ -984,9 +984,11 @@ export default function mount(host, atf) {
         out.push(el('div', { class: 'px-urow sub co', style: guides(row.depth) }, cell('id'), cell('tt', el('span', { style: pad }, '↳ coordination about it')), ...line(s, '')));
       } else if (row.kind === 'step') {
         const k = `${row.id}#${row.n}`;
-        const label = row.n === '-' ? (t.steps?.length ? 'outside its steps' : 'its work (no steps)') : `step ${row.n} · ${t.steps?.[row.n - 1]?.title ?? ''}`;
+        const [a, z] = String(row.n).split('..');
+        const label = row.n === '-' ? (t.steps?.length ? 'outside its steps' : 'its work (no steps)') : z ? `steps ${a}–${z} together` : `step ${row.n} · ${t.steps?.[row.n - 1]?.title ?? ''}`;
         const tw = el('span', { class: 'tw', title: 'its models and agents', onclick: (e) => (e.stopPropagation(), toggleSteps(k)) }, row.open ? '▾' : '▸');
-        out.push(el('div', { class: 'px-urow sub st', style: guides(row.depth), onclick: () => toggleSteps(k) }, cell('id'), cell('tt', el('span', { style: pad }, tw, label)), ...line(s, Object.keys(s.models ?? {}).join(', '))));
+        const why = z ? `steps ${a}–${z} were checked off together, with no model call between them: their work cannot be told apart (the agent checked them off at the end)` : '';
+        out.push(el('div', { class: 'px-urow sub st', style: guides(row.depth), title: why, onclick: () => toggleSteps(k) }, cell('id'), cell('tt', el('span', { style: pad }, tw, label)), ...line(s, Object.keys(s.models ?? {}).join(', '))));
       } else if (row.kind === 'model') {
         const tw = el('span', { class: 'tw', title: 'how its cost was worked out' }, row.open ? '▾' : '▸');
         out.push(el('div', { class: 'px-urow sub md', style: guides(row.depth), onclick: () => toggleSteps(row.key) }, cell('id'), cell('tt', el('span', { style: pad }, tw, el('span', { class: 'dim' }, 'model '), row.name)), ...line(s, '')));

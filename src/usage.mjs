@@ -226,6 +226,33 @@ export function stepAt(t, ts) {
   return (t.steps ?? []).find((x) => !finished.has(x.n))?.n ?? null;
 }
 
+/**
+ * Steps checked off together: consecutive "done" (or skipped) ticks of a task with no call of
+ * its agents in between (no usage entry of it ending between them) cannot be told apart, the
+ * work of all of them went to the first. {step number: its group's key "1..3"}, only steps in a
+ * group of two or more. `entries`: the task's usage entries (plan.usage data). Pure (tested).
+ */
+export function stepGroups(t, entries) {
+  const ticks = (t?.history ?? []).filter((h) => h.type === 'step' && (h.status === 'done' || h.status === 'skipped')).sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
+  const ends = (entries ?? []).filter((e) => e.role !== 'coordinator').map((e) => String(e.to ?? e.from));
+  const out = {};
+  let group = [];
+  const close = () => {
+    if (group.length > 1) {
+      const key = `${Math.min(...group)}..${Math.max(...group)}`;
+      for (const n of group) out[n] = key;
+    }
+  };
+  for (let i = 0; i < ticks.length; i++) {
+    const prev = ticks[i - 1];
+    const between = prev && ends.some((x) => x > String(prev.ts) && x < String(ticks[i].ts));
+    if (!prev || between || group.includes(ticks[i].step)) close(), (group = []);
+    group.push(ticks[i].step);
+  }
+  close();
+  return out;
+}
+
 /** The leaf task an actor works on: the one it has in progress (the latest started), else the one it last started (in review, sent back), or null. */
 const taskOf = (st, actor) => {
   const mine = Object.values(st.tasks).filter((t) => (t.assignee === actor || t.owner === actor) && !t.children?.length && t.started_at);
@@ -327,6 +354,9 @@ const into = (map, key, m) => add((map[key] ??= blank()), m);
  */
 export function summarizeUsage(entries, st = null) {
   const out = { total: blank(), tasks: {}, coordination: {}, plan: blank(), loose: blank(), models: {}, agents: {}, first: null, last: null, points: [] };
+  // per task: its steps checked off together (one row: their work cannot be told apart)
+  const groups = {};
+  const groupOf = (id) => (groups[id] ??= st?.tasks?.[id] ? stepGroups(st.tasks[id], entries.filter((x) => x.task === id)) : {});
   for (const e of entries) {
     if (e.from && (!out.first || e.from < out.first)) out.first = e.from;
     if (e.to && (!out.last || e.to > out.last)) out.last = e.to;
@@ -360,7 +390,7 @@ export function summarizeUsage(entries, st = null) {
       // an entry without a step: worked out again from the task's history (written before a step
       // checked off without a start counted: all of it was "outside its steps")
       const n = e.step ?? (st?.tasks?.[e.task] ? stepAt(st.tasks[e.task], e.to ?? e.from) : null);
-      const sp = into((t.steps ??= {}), n == null ? '-' : String(n), m);
+      const sp = into((t.steps ??= {}), n == null ? '-' : (groupOf(e.task)[n] ?? String(n)), m);
       into((sp.models ??= {}), model, m);
       into((sp.agents ??= {}), e.actor || '?', m);
     }
@@ -420,6 +450,7 @@ export function taskTimeline(st, entries, id) {
     if (h.type === 'steps') out.push({ ts: h.ts, kind: 'steps', count: Number(/^(\d+) steps?/.exec(h.message ?? '')?.[1]) || null, actor: h.actor ?? null });
     else if (h.type === 'step') out.push({ ts: h.ts, kind: 'step', step: h.step, status: h.status, title: t.steps?.[h.step - 1]?.title ?? null, actor: h.actor ?? null });
   }
+  const groups = stepGroups(t, (entries ?? []).filter((e) => e.task === id));
   for (const e of entries ?? []) {
     if (e.task !== id) continue;
     const sum = Object.values(e.models ?? {}).reduce((a, m) => add(a, m), blank());
@@ -427,7 +458,7 @@ export function taskTimeline(st, entries, id) {
     const derived = !coord && e.step == null ? stepAt(t, e.to ?? e.from) : null;
     out.push({
       ts: e.to ?? e.from, kind: 'usage', from: e.from ?? null, to: e.to ?? null, actor: e.actor ?? null, coord,
-      step: coord ? null : (e.step ?? derived), derived: derived != null, pending: !!e.pending,
+      step: coord ? null : (e.step ?? derived), derived: derived != null, pending: !!e.pending, together: coord ? null : (groups[e.step ?? derived] ?? null),
       calls: sum.calls, tokens: sum.tokens, ms: sum.timed ? sum.ms : null, credits: sum.credits, creditsEst: sum.creditsEst, usd: sum.usd, models: Object.keys(e.models ?? {}),
     });
   }
