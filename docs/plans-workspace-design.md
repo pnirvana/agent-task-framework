@@ -56,7 +56,7 @@ Three columns.
     tasks' time added up, a table of its tasks. Its chips show the whole plan or its last 7 days, 24 h or 3 h. The lanes keep
     the plan's order (nothing sorted by length); live, only open bars grow. Blocked
     stretches recorded before the log said on whom count as on the coordinator.
-  - **Usage** (`$`): what its agents' model calls used. Tokens for every model; a cost where
+  - **Usage** (`$`): what its agents' model calls used, as ATF's plugins for pi and for the experimental opencode and Copilot CLI record it; agents in another harness (Claude Code, also experimental) record none. Tokens for every model; a cost where
     the subscription has one, in its own unit and never added to another: Copilot's AI
     credits (token-based billing, 1 credit = $0.01; exact where the harness got them from
     Copilot's response, else ≈ estimated from the tokens at GitHub's list prices: its docs

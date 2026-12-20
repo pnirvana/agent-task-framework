@@ -251,7 +251,7 @@ leave it in each.
   document of the plan (its own, written elsewhere, files only named in a hand-in, a
   question or a reply), each with the tasks that wrote, changed, attached or named it, a
   filter on their names (Enter: their content), and one only named made a plan document
-  with a click, or **Usage** (`$`): what its agents' model calls used: tokens, and a cost in each subscription's unit (Copilot's AI credits, exact or ≈ estimated at GitHub's list prices, read once a day; dollars where paid per use; none for a flat subscription), per task and step, the coordination apart, per model and agent; a shared plan's from everyone (in its log), or **Search** (`/`): its tasks (by id, title, description, people) and everything in
+  with a click, or **Usage** (`$`): what its agents' model calls used (pi's, opencode's and Copilot CLI's; not Claude Code's): tokens, and a cost in each subscription's unit (Copilot's AI credits, exact or ≈ estimated at GitHub's list prices, read once a day; dollars where paid per use; none for a flat subscription), per task and step, the coordination apart, per model and agent; a shared plan's from everyone (in its log), or **Search** (`/`): its tasks (by id, title, description, people) and everything in
   the plan, full text: its log (every event), its documents, the files its agents wrote,
   its scratch folder and its runs' output, by source with counts; every word in a file or
   an event, any case, `"quotes"` for a phrase; a hit opens on the right at its line, the
