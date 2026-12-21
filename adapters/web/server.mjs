@@ -1248,8 +1248,8 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     res.on('close', () => reqs.has(id) && (reqs.get(id).state = 'done'));
   }
 
-  // the top bar's meters ([web] quota: on unless false)
-  const quota = quotaSource({ enabled: () => readScope('user').data?.web?.quota !== false });
+  // the top bar's meters ([web] quota: on unless false; quota_view: bar or pie)
+  const quota = quotaSource({ enabled: () => readScope('user').data?.web?.quota !== false, view: () => readScope('user').data?.web?.quota_view });
   // GitHub's list prices, for the credits Copilot did not count (src/copilot-prices.mjs): read
   // again once a day; looked at every hour, so a read that failed is tried again
   refreshPrices().catch(() => {});

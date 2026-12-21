@@ -7649,6 +7649,16 @@ test('top bar quota: Copilot’s allowance as GitHub tells its editors (a limit,
   assert.equal(asked.length, 2, 'a click asks again');
   on = false;
   assert.deepEqual(await get(), { off: true, meters: [] }, '[web] quota = false: not asked');
+  // [web] quota_view: bar unless pie; a change applies without asking GitHub again
+  let view;
+  let n = 0;
+  const shown = quotaSource({ env, fetchFn: async () => (n++, { ok: true, json: async () => free }), view: () => view });
+  assert.equal((await shown()).view, 'bar');
+  view = 'pie';
+  assert.equal((await shown()).view, 'pie');
+  view = 'round';
+  assert.equal((await shown()).view, 'bar', 'an unknown one: the bar');
+  assert.equal(n, 1);
   // no login on this machine: nothing asked; GitHub refusing: said
   assert.match((await quotaSource({ env: { PI_CODING_AGENT_DIR: path.join(dir, 'none'), XDG_DATA_HOME: path.join(dir, 'none') }, fetchFn })()).none, /no Copilot login/);
   assert.equal(asked.length, 2);

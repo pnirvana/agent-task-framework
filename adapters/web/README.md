@@ -347,7 +347,8 @@ Everything you do is written as the human (`human`) through the same functions a
 board and the CLI (`src/actions.mjs`); the coordinator decides what follows, as with the
 board. Copilot's allowance: the top bar shows how much of it is used (as GitHub tells its
 editors, asked with the Copilot login pi or opencode saved on this machine; `[web] quota =
-false` turns it off). Notifications: the bell in the top bar turns on the browser's notifications for
+false` turns it off; `[web] quota_view = "pie"` shows a small pie with the share used, e.g.
+55%, instead of the bar). Notifications: the bell in the top bar turns on the browser's notifications for
 what needs you while the page is in the background; the tab title counts it.
 
 ## Not yet
