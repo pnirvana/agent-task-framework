@@ -1795,6 +1795,13 @@ function quotaMeters() {
       reset ? `starts again ${reset}` : '',
       `as GitHub tells its editors${m.at ? `, at ${new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''} · a click: ask again`,
     ].filter(Boolean).join('\n');
+    // as a pie ([web] quota_view): the share used, short; the numbers are in the tooltip
+    if (q.view === 'pie' && share != null) {
+      const pct = share > 0 && share < 0.01 ? '<1%' : `${share < 1 ? Math.min(99, Math.round(share * 100)) : 100}%`;
+      return h('button', { class: `pill meter ${level}`, title, onclick: () => loadQuota(true) },
+        h('span', { class: 'mpie', style: `--used:${(share * 100).toFixed(1)}%` }),
+        h('b', {}, m.exhausted ? 'used up' : pct));
+    }
     return h('button', { class: `pill meter ${level}`, title, onclick: () => loadQuota(true) },
       h('span', { class: 'lbl' }, m.label),
       share != null ? h('span', { class: 'mbar' }, h('i', { style: `width:${(share * 100).toFixed(1)}%` })) : '',
@@ -3889,6 +3896,7 @@ initSettings({
   projects: () => projects().map((pr) => ({ root: pr.root, name: pr.name, dir: shortPath(pr.dir) })),
   themes: THEMES,
   applyTheme,
+  quotaChanged: () => loadQuota(), // the allowance on or off, a bar or a pie
   look,
   setLook,
   openScope: (scope, root) => openSettings(scope, root),

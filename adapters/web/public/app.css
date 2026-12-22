@@ -95,6 +95,9 @@ kbd { font: 11px var(--mono); color: var(--subtext0); background: var(--surface0
 .summary .pill.meter .mbar { width: 44px; height: 5px; border-radius: 3px; background: var(--surface2); overflow: hidden; }
 .summary .pill.meter .mbar i { display: block; height: 100%; background: var(--ok, var(--green)); }
 .summary .pill.meter.warm .mbar i { background: var(--yellow); }
+.summary .pill.meter .mpie { --pie: var(--ok, var(--green)); width: 14px; height: 14px; border-radius: 50%; background: conic-gradient(var(--pie) var(--used), var(--surface2) 0); }
+.summary .pill.meter.warm .mpie { --pie: var(--yellow); }
+.summary .pill.meter.hot .mpie { --pie: var(--red); }
 .summary .pill.meter.hot { border-color: var(--red); }
 .summary .pill.meter.hot .mbar i { background: var(--red); }
 .summary .pill.meter.hot b { color: var(--red); }

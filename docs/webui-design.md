@@ -355,7 +355,8 @@ saved on the machine (its GitHub token; sent to GitHub only, never to the page),
 every 5 minutes; a click asks again. The allowance that counts: premium (AI credits under
 token-based billing) if the plan has one, else chat. Shown "used / limit cr" with a bar
 (yellow from 75 %, red from 90 % or used up), "used cr · pooled" when the seat has no limit
-of its own; the tooltip says the plan, what is left, overage, when it starts again. No
+of its own; `[web] quota_view = "pie"` (Settings): a small pie with the share used ("55%")
+instead of the bar and the numbers; the tooltip says the plan, what is left, overage, when it starts again. No
 login, or GitHub refusing: nothing, or "Copilot ?". `[web] quota = false` (Settings):
 not asked. Other subscriptions' windows (Codex's, Claude's 5-hour and weekly) can be more
 sources returning the same meter shape.

@@ -199,6 +199,7 @@ async function edit(v, p, value) {
     }, 1600);
     if (v.scope === 'user' && k === 'web.theme') ctx.applyTheme(value || 'macchiato');
     if (v.scope === 'user' && k === 'web.vi_mode') setVi(value === true);
+    if (v.scope === 'user' && (k === 'web.quota' || k === 'web.quota_view')) ctx.quotaChanged?.();
     if (v.scope === 'user' && k === 'web.prefix') ctx.prefixChanged?.(value);
     if (v.scope === 'user' && k === 'web.workspaces_off') ctx.workspacesChanged?.();
     if (p[0] === 'web' && p[1] === 'workspaces' && p.length === 4) ctx.workspaceSettingsChanged?.(p[2]);
@@ -561,6 +562,7 @@ async function save(v, text) {
     rt.fileMode = false;
     toast(`saved: ${r.file}`);
     if (v.scope === 'user' && at(r.data, ['web', 'theme']) !== themeWas) ctx.applyTheme(at(r.data, ['web', 'theme']) || 'macchiato');
+    if (v.scope === 'user') ctx.quotaChanged?.();
     redraw(v);
   } catch (e) {
     toast(e.message, true);

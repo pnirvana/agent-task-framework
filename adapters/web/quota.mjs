@@ -59,8 +59,12 @@ export function copilotMeter(j) {
   };
 }
 
-/** The meters, asked again after 5 minutes (or `force`); an error is kept as such. */
-export function quotaSource({ env = process.env, fetchFn = globalThis.fetch, enabled = () => true } = {}) {
+/**
+ * The meters, asked again after 5 minutes (or `force`); an error is kept as such. `view()`: how
+ * the page shows them ([web] quota_view: 'bar' or 'pie'), said with each answer, so a change
+ * applies without asking GitHub.
+ */
+export function quotaSource({ env = process.env, fetchFn = globalThis.fetch, enabled = () => true, view = () => 'bar' } = {}) {
   let last = null; // {at, meters, error}
   let asking = null;
   async function ask() {
@@ -77,9 +81,10 @@ export function quotaSource({ env = process.env, fetchFn = globalThis.fetch, ena
   }
   return async function get({ force = false } = {}) {
     if (!enabled()) return { off: true, meters: [] };
-    if (!force && last && Date.now() - last.at < EVERY) return last;
+    const shown = () => ({ ...last, view: view() === 'pie' ? 'pie' : 'bar' });
+    if (!force && last && Date.now() - last.at < EVERY) return shown();
     asking ??= ask().finally(() => (asking = null));
     last = await asking;
-    return last;
+    return shown();
   };
 }
