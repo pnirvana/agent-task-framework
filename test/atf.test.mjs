@@ -3568,6 +3568,8 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     const ov = await get('/api/overview');
     const pr = ov.projects.find((p) => p.dir === fs.realpathSync(dir));
     const plan = pr.plans[0];
+    // you, for the top bar: with the short name others see, not only git's full one
+    assert.deepEqual([ov.person.email, ov.person.shown, ov.person.source], ['lead@example.test', 'lea', 'git']);
     assert.equal(plan.open, true);
     const kinds = plan.attention.mine.map((i) => `${i.kind}:${i.task ?? ''}`);
     for (const k of ['your-review:T1', 'question:T2', 'no-coordinator:']) assert.ok(kinds.includes(k), `${k} in ${kinds}`);

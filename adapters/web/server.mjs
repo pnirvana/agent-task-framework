@@ -649,7 +649,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       .map((x) => ({ ...sessionAgent(x), dir: path.dirname(x.meta.root), root: real(x.meta.root) }));
     // who you are here (git's user.email / user.name, else [person] in your ATF config)
     const you = currentPerson(os.homedir());
-    return { human: HUMAN, now: Date.now(), home: os.homedir(), team: teamEnabled(), person: you ? { email: you.email, name: you.name ?? null } : null, projects, shells: shellsOf(), drafts, sessions: sessions.length };
+    return { human: HUMAN, now: Date.now(), home: os.homedir(), team: teamEnabled(), person: you ? { email: you.email, name: you.name ?? null, shown: you.shown ?? null, source: you.source } : null, projects, shells: shellsOf(), drafts, sessions: sessions.length };
   }
 
   // ---------- shells: the user's own terminals on this machine, in the daemon too ----------
