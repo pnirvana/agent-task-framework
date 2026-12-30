@@ -1043,8 +1043,16 @@ const ws = createWorkspaces({
       const p = plan ? planByKey(plan) : currentPlan();
       return p ? openCoordinator(p) : toast('no open plan', true);
     },
-    // a panel of its own on the rail (hidden and shown by the workspace: toggle()), alt+shift+1…
-    panel: (p) => typeof p?.id === 'string' && typeof p.toggle === 'function' && typeof p.shown === 'function' && (wsPanels.push({ ...p, ws: name }), renderRail()),
+    // a panel of its own on the rail (hidden and shown by the workspace: toggle()), alt+shift+1…;
+    // the same id again replaces it, in its place. Returns changed(): the workspace showed or
+    // hid it itself (a key, a button of its own), the rail follows
+    panel: (p) => {
+      if (typeof p?.id !== 'string' || typeof p.toggle !== 'function' || typeof p.shown !== 'function') return false;
+      const i = wsPanels.findIndex((x) => x.ws === name && x.id === p.id);
+      wsPanels.splice(i < 0 ? wsPanels.length : i, i < 0 ? 0 : 1, { ...p, ws: name });
+      renderRail();
+      return () => renderRail();
+    },
     // a key of its own (a single character, no modifiers): only while it is shown, never the frame's
     key: (key, label, run) => {
       if (typeof key !== 'string' || key.length !== 1 || FRAME_KEYS.has(key) || typeof run !== 'function') return console.warn(`atf: workspace ${name}: the key ${JSON.stringify(key)} is not one it can take`);
